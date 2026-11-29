@@ -77,8 +77,8 @@
             market: 'MCX',
             tz: 'Asia/Kolkata',
             start: '09:00',
-            end: '23:30',
-            desc: '09:00 – 23:30 IST (Full commodity)',
+            end: '23:55',
+            desc: '09:00 – 23:55 IST (Full commodity • summer & winter)',
             color: '#00897b'
         },
         {
@@ -88,8 +88,8 @@
             market: 'MCX',
             tz: 'Asia/Kolkata',
             start: '17:00',
-            end: '23:30',
-            desc: '17:00 – 23:30 IST (Gold/Crude US session)',
+            end: '23:55',
+            desc: '17:00 – 23:55 IST (Gold/Crude US session)',
             color: '#d81b60'
         },
 
@@ -450,7 +450,7 @@
                 enabled: false,
                 timezone: isMcx ? 'Asia/Kolkata' : 'Asia/Kolkata',
                 startTime: isMcx ? '09:00' : '09:15',
-                endTime: isMcx ? '23:30' : '15:30',
+                endTime: isMcx ? '23:55' : '15:30',
                 filterDates: false,
                 startDate: '',
                 endDate: '',
@@ -462,7 +462,7 @@
         filterBars(bars, resolution, symbolInfo, isMcx) {
             if (!bars || bars.length === 0) return bars;
             const symName = symbolInfo ? symbolInfo.name : this.getActiveSymbol();
-            const isMcxSymbol = isMcx !== undefined ? isMcx : (symbolInfo && (symbolInfo.exchange === 'MCX' || (symbolInfo.name && (symbolInfo.name.includes('CRUDE') || symbolInfo.name.includes('GOLD') || symbolInfo.name.includes('SILVER') || symbolInfo.name.includes('NATURALGAS')))));
+            const isMcxSymbol = isMcx !== undefined ? isMcx : (symbolInfo && (symbolInfo.exchange === 'MCX' || (symbolInfo.name && (symbolInfo.name.includes('CRUDE') || symbolInfo.name.includes('GOLD') || symbolInfo.name.includes('SILVER') || symbolInfo.name.includes('NATURALGAS') || symbolInfo.name.includes('NATGAS') || symbolInfo.name.includes('COPPER') || symbolInfo.name.includes('ZINC')))));
 
             const settings = this.getSettingsForSymbol(symName, isMcxSymbol);
             // ONLY filter if explicitly selected and enabled by user!
@@ -475,7 +475,7 @@
             const extractor = getTimezoneMinsExtractor(tz);
 
             const startMins = parseTimeMins(settings.startTime) ?? (isMcxSymbol ? 540 : 555);
-            const endMins = parseTimeMins(settings.endTime) ?? (isMcxSymbol ? 1410 : 930);
+            const endMins = parseTimeMins(settings.endTime) ?? (isMcxSymbol ? 1435 : 930);
 
             // Optional calendar date filter
             let startTs = null;

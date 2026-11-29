@@ -166,7 +166,7 @@ window.getMarketStatus = function(symbol) {
         }
     }
 
-    // 3. Indian Commodities (MCX: CRUDEOIL, GOLD, GOLDM, SILVER, SILVERM, NATURALGAS, COPPER, ZINC)
+    // 3. Indian Commodities (MCX: 09:00-23:30 US DST / 09:00-23:55 US Winter)
     const isMcx = clean.includes('MCX') || clean.includes('CRUDE') || 
                   clean.includes('GOLD') || clean.includes('SILVER') || 
                   clean.includes('NATURALGAS') || clean.includes('NATGAS') ||
@@ -188,10 +188,21 @@ window.getMarketStatus = function(symbol) {
             if (p.type === 'minute') minute = parseInt(p.value, 10);
         });
 
+        // MCX tracks US Daylight Saving: closes 23:55 IST in EST (winter), 23:30 IST in EDT (summer)
+        let isUsDst = false;
+        try {
+            const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'short' }).formatToParts(now);
+            const tzName = (nyParts.find(p => p.type === 'timeZoneName') || {}).value || '';
+            isUsDst = tzName.includes('EDT');
+        } catch (_) {}
+        const closeHour = 23;
+        const closeMin = isUsDst ? 30 : 55;
+        const closeStr = isUsDst ? '23:30' : '23:55';
+
         if (weekday === 'Sat' || weekday === 'Sun') {
             return {
                 isOpen: false,
-                session: '0900-2330:23456',
+                session: '0900-2355:23456',
                 timezone: 'Asia/Kolkata',
                 market: 'MCX',
                 reason: 'MCX Weekend Closed'
@@ -199,21 +210,21 @@ window.getMarketStatus = function(symbol) {
         }
 
         const curMins = hour * 60 + minute;
-        const openMins = 9 * 60;        // 09:00 IST = 540
-        const closeMins = 23 * 60 + 30; // 23:30 IST = 1410
+        const openMins = 9 * 60;                 // 09:00 IST = 540
+        const closeMins = closeHour * 60 + closeMin; // 1410 (summer) / 1435 (winter)
 
         if (curMins >= openMins && curMins < closeMins) {
             return {
                 isOpen: true,
-                session: '0900-2330:23456',
+                session: '0900-2355:23456',
                 timezone: 'Asia/Kolkata',
                 market: 'MCX',
-                reason: 'MCX Live Session Active (09:00 - 23:30 IST)'
+                reason: `MCX Live Session Active (09:00 - ${closeStr} IST)`
             };
         } else {
             return {
                 isOpen: false,
-                session: '0900-2330:23456',
+                session: '0900-2355:23456',
                 timezone: 'Asia/Kolkata',
                 market: 'MCX',
                 reason: 'MCX Market Closed'
@@ -569,12 +580,19 @@ function getBarLimitCacheKey(symbolInfo, resolution) {
     return `${clean}_${resolution}`;
 }
 
+function isMcxSymbolInfo(symbolInfo) {
+    if (!symbolInfo) return false;
+    if (symbolInfo.exchange === 'MCX') return true;
+    const n = String(symbolInfo.name || '').toUpperCase();
+    return n.includes('CRUDE') || n.includes('GOLD') || n.includes('SILVER') || n.includes('NATURALGAS') || n.includes('NATGAS') || n.includes('COPPER') || n.includes('ZINC');
+}
+
 function safeHistoryCallback(bars, cb, resolution, symbolInfo = null) {
     let safeBars = bars;
     const resString = resolution ? resolution.toString() : 'undefined';
     const sfx = resolution ? resolutionToSuffix(resolution) : 'undefined';
     const isDWM = resolution && (resString.includes('D') || resString.includes('W') || resString.includes('M') || sfx === 'D');
-    const isMcx = symbolInfo && (symbolInfo.exchange === 'MCX' || (symbolInfo.name && (symbolInfo.name.includes('CRUDE') || symbolInfo.name.includes('GOLD') || symbolInfo.name.includes('SILVER') || symbolInfo.name.includes('NATURALGAS'))));
+    const isMcx = isMcxSymbolInfo(symbolInfo);
     
     if (isDWM) {
         const unique = new Map();
@@ -607,7 +625,7 @@ function safeHistoryCallback(bars, cb, resolution, symbolInfo = null) {
                 const istDate = new Date(tNum + 19800000);
                 const mins = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
                 if (isMcx) {
-                    if (mins < 540 || mins >= 1410) continue; // MCX: 09:00 - 23:30 IST
+                    if (mins < 540 || mins > 1435) continue; // MCX: 09:00 - 23:55 IST (covers winter & summer)
                 } else {
                     if (mins < 555 || mins >= 930) continue;  // NSE/BSE: 09:15 - 15:30 IST (full market session)
                 }
@@ -711,7 +729,7 @@ function arrowToTVBars(arrowResult, resolution = '', symbolInfo = null) {
     const resString = resolution ? resolution.toString() : '';
     const sfx = resolution ? resolutionToSuffix(resolution) : '';
     const isDWM = resString.includes('D') || resString.includes('W') || resString.includes('M') || sfx === 'D';
-    const isMcx = symbolInfo && (symbolInfo.exchange === 'MCX' || (symbolInfo.name && (symbolInfo.name.includes('CRUDE') || symbolInfo.name.includes('GOLD') || symbolInfo.name.includes('SILVER') || symbolInfo.name.includes('NATURALGAS'))));
+    const isMcx = isMcxSymbolInfo(symbolInfo);
     
     for (const row of arrowResult) {
         let t = Number(row.time);
@@ -731,7 +749,7 @@ function arrowToTVBars(arrowResult, resolution = '', symbolInfo = null) {
             const istDate = new Date(t + 19800000);
             const mins = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
             if (isMcx) {
-                if (mins < 540 || mins >= 1410) continue; // MCX: 09:00 - 23:30 IST
+                if (mins < 540 || mins > 1435) continue; // MCX: 09:00 - 23:55 IST (covers winter & summer)
             } else {
                 if (mins < 555 || mins >= 930) continue;  // NSE/BSE: 09:15 - 15:30 IST (full market session)
             }
@@ -1269,7 +1287,7 @@ const Datafeed = {
             exchange = 'BSE';
         } else if (actualName.includes('CRUDE') || actualName.includes('GOLD') || actualName.includes('SILVER') || actualName.includes('NATURALGAS') || actualName.includes('NATGASMINI') || actualName.includes('COPPER') || actualName.includes('ZINC')) {
             exchange = 'MCX';
-            session = '0900-2330:23456'; // Standard MCX trading hours Mon-Fri
+            session = '0900-2355:23456'; // MCX trading hours Mon-Fri (up to 23:55 IST in winter)
         } else {
             session = '0915-1530:23456'; // Standard NSE/BSE trading hours Mon-Fri
         }
