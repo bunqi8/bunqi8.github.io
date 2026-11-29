@@ -938,16 +938,18 @@ async function selectExpiry(expiry) {
             startDateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
         }
         
+        const dailySuffix = (expiry.trackerData.timeframes && String(expiry.trackerData.timeframes).split('|').map(t => t.trim()).includes('1D')) ? '1D' : 'D';
+
         if (hasIndex) {
             const idxTicker = expiry.trackerData.ticker || `${sym}50-INDEX`;
             indexFile = {
-                path: `${expiry.baseTicker}/option_data/parquet/${expiry.folderPath}/${idxTicker}_D_${startDateStr}_to_${endDateStr}.parquet`
+                path: `${expiry.baseTicker}/option_data/parquet/${expiry.folderPath}/${idxTicker}_${dailySuffix}_${startDateStr}_to_${endDateStr}.parquet`
             };
         }
         
         if (futSymbol) {
             futFile = {
-                path: `${expiry.baseTicker}/option_data/parquet/${expiry.folderPath}/${futSymbol}_D_${startDateStr}_to_${endDateStr}.parquet`
+                path: `${expiry.baseTicker}/option_data/parquet/${expiry.folderPath}/${futSymbol}_${dailySuffix}_${startDateStr}_to_${endDateStr}.parquet`
             };
         }
     } else if (!expiry.isLiveTarget) {
@@ -1007,14 +1009,15 @@ async function selectExpiry(expiry) {
         } else if (lastValid.files && lastValid.files.length > 0) {
             let lastStrikes = [];
             for (let f of lastValid.files) {
-                const match = f.path.split('/').pop().match(/[A-Z]+.+?(\d{5})([CP]E)_/);
+                const match = f.path.split('/').pop().match(/[A-Z]+.+?(\d{3,6})([CP]E)_/);
                 if (match) lastStrikes.push(parseInt(match[1], 10));
             }
             lastStrikes = [...new Set(lastStrikes)].sort((a,b) => a-b);
             if (lastStrikes.length >= 2) gap = lastStrikes[1] - lastStrikes[0];
         }
         
-        const exchange = expiry.baseTicker.startsWith('BSE') ? 'BSE' : 'NSE';
+        const isMcxLive = expiry.baseTicker.startsWith('MCX_');
+        const exchange = isMcxLive ? 'MCX' : (expiry.baseTicker.startsWith('BSE') ? 'BSE' : 'NSE');
         const yy = expiry.dateStr.slice(2,4); 
         const expCode = expiry.expiryCode || (expiry.dateStr ? expiry.dateStr.slice(4) : '');
         
@@ -1023,15 +1026,16 @@ async function selectExpiry(expiry) {
         (async () => {
             let refStrike = 24000;
             if (lastValid.trackerData && lastValid.trackerData.lowest_strike && lastValid.trackerData.highest_strike) {
-                refStrike = Math.round(((lastValid.trackerData.lowest_strike + lastValid.trackerData.highest_strike) / 2) / gap) * gap;
+                refStrike = Math.round(((Number(lastValid.trackerData.lowest_strike) + Number(lastValid.trackerData.highest_strike)) / 2) / gap) * gap;
             }
             let minL = refStrike - (gap * 30);
             let maxH = refStrike + (gap * 30);
+            let mcxFutSym = null;
             
             try {
                 while(!window.db) { await new Promise(r => setTimeout(r, 100)); }
                 
-                let indexDPath = null;
+                let refDPath = null;
                 if (lastValid.trackerData) {
                     let endD = lastValid.trackerData.end_date || (lastValid.dateStr ? `${lastValid.dateStr.slice(0,4)}-${lastValid.dateStr.slice(4,6)}-${lastValid.dateStr.slice(6,8)}` : '');
                     let startD = lastValid.trackerData.start_date;
@@ -1041,18 +1045,30 @@ async function selectExpiry(expiry) {
                         d.setUTCDate(d.getUTCDate() - 100);
                         startD = `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
                     }
-                    const idxTicker = lastValid.trackerData.ticker || `${lastValid.trackerData.symbol || 'NIFTY'}50-INDEX`;
-                    indexDPath = `${lastValid.baseTicker}/option_data/parquet/${lastValid.folderPath}/${idxTicker}_D_${startD}_to_${endD}.parquet`;
+                    const dailySfx = (lastValid.trackerData.timeframes && String(lastValid.trackerData.timeframes).split('|').map(t => t.trim()).includes('1D')) ? '1D' : 'D';
+                    if (isMcxLive) {
+                        const m = parseInt(lastValid.dateStr.slice(4, 6), 10);
+                        const nextM = (m % 12) + 1;
+                        let yyNum = parseInt(lastValid.dateStr.slice(2, 4), 10);
+                        if (m === 12) yyNum = (yyNum + 1) % 100;
+                        const yyStr = String(yyNum).padStart(2, '0');
+                        const monthNames = ['', 'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+                        mcxFutSym = `${base}${yyStr}${monthNames[nextM]}FUT`;
+                        refDPath = `${lastValid.baseTicker}/option_data/parquet/${lastValid.folderPath}/${mcxFutSym}_${dailySfx}_${startD}_to_${endD}.parquet`;
+                    } else {
+                        const idxTicker = lastValid.trackerData.ticker || `${lastValid.trackerData.symbol || 'NIFTY'}50-INDEX`;
+                        refDPath = `${lastValid.baseTicker}/option_data/parquet/${lastValid.folderPath}/${idxTicker}_${dailySfx}_${startD}_to_${endD}.parquet`;
+                    }
                 } else {
                     if (!lastValid.files || lastValid.files.length === 0) {
                         await window.SyncManager.ensureFilesLoaded(lastValid);
                     }
-                    let indexD = (lastValid.files || []).find(f => f.path.includes('-INDEX_D_') || f.path.includes('-INDEX_1_'));
-                    if (indexD) indexDPath = indexD.path;
+                    let refD = (lastValid.files || []).find(f => isMcxLive ? f.path.includes('FUT_') : (f.path.includes('-INDEX_D_') || f.path.includes('-INDEX_1_')));
+                    if (refD) refDPath = refD.path;
                 }
                 
-                if (indexDPath) {
-                    const indexUrl = `https://huggingface.co/datasets/deep776/FYERS_${expiry.baseTicker}/resolve/main/${indexDPath}`;
+                if (refDPath) {
+                    const indexUrl = `https://huggingface.co/datasets/deep776/FYERS_${expiry.baseTicker}/resolve/main/${refDPath}`;
                     const vfsName = await window.ensureParquetLoaded(indexUrl);
                     const conn = await window.db.connect();
                     const metaRes = await conn.query(`SELECT MAX(time) as t FROM read_parquet('${vfsName}')`);
@@ -1060,9 +1076,9 @@ async function selectExpiry(expiry) {
                     const sixMonthsAgo = maxT - (180 * 24 * 60 * 60);
                     const result = await conn.query(`SELECT MIN(low) as minL, MAX(high) as maxH FROM read_parquet('${vfsName}') WHERE time >= ${sixMonthsAgo}`);
                     const rows = result.toArray();
-                    if (rows.length > 0 && rows[0].minL && rows[0].maxH) {
-                        minL = Math.floor(rows[0].minL / gap) * gap;
-                        maxH = Math.ceil(rows[0].maxH / gap) * gap;
+                    if (rows.length > 0 && rows[0].minL != null && rows[0].maxH != null) {
+                        minL = Math.floor(Number(rows[0].minL) / gap) * gap;
+                        maxH = Math.ceil(Number(rows[0].maxH) / gap) * gap;
                         minL = Math.floor((minL * 0.95) / gap) * gap;
                         maxH = Math.ceil((maxH * 1.05) / gap) * gap;
                     }
@@ -1080,16 +1096,16 @@ async function selectExpiry(expiry) {
             }
             
             const sortedStrikes = Array.from(strikes).sort((a,b) => a - b);
-            renderTable(sortedStrikes, symbols, expiry.atmPrice || null);
+            renderTable(sortedStrikes, symbols, expiry.atmPrice != null ? Number(expiry.atmPrice) : null);
             
             if (window.FyersAPI) {
                 try {
-                    const symbol = `${exchange}:${base}-INDEX`;
+                    const symbol = isMcxLive ? `${exchange}:${mcxFutSym || `${base}${yy}${expCode}FUT`}` : `${exchange}:${base}-INDEX`;
                     const today = new Date();
                     today.setHours(0,0,0,0);
                     const bars = await window.FyersAPI.getHistory(symbol, '1', today.getTime()/1000, Date.now()/1000);
                     if (bars && bars.length > 0) {
-                        const newAtmPrice = bars[bars.length - 1].close;
+                        const newAtmPrice = Number(bars[bars.length - 1].close);
                         expiry.atmPrice = newAtmPrice;
                         if (currentExpiry && currentExpiry.dateStr === expiry.dateStr) {
                             renderTable(sortedStrikes, symbols, newAtmPrice);
@@ -1130,7 +1146,8 @@ async function selectExpiry(expiry) {
     }
     
     // 1. Instant render from cache (with cached ATM price if available)
-    renderTable(sortedStrikes, symbols, expiry.atmPrice || null);
+    const cachedAtm = (expiry.atmPrice != null && Number.isFinite(Number(expiry.atmPrice))) ? Number(expiry.atmPrice) : null;
+    renderTable(sortedStrikes, symbols, cachedAtm);
     
     // 2. Background ATM price fetch
     // We fetch if we don't have a cached price, or if it's the absolute nearest expiry (which could still be actively trading)
@@ -1138,7 +1155,7 @@ async function selectExpiry(expiry) {
     const isNearest = validExps.length > 0 && validExps[validExps.length - 1].dateStr === expiry.dateStr;
     
     const refFile = indexFile || futFile;
-    if (refFile && (!expiry.atmPrice || isNearest)) {
+    if (refFile && (cachedAtm == null || isNearest)) {
         (async () => {
             try {
                 while(!window.db) { await new Promise(r => setTimeout(r, 100)); }
@@ -1147,11 +1164,11 @@ async function selectExpiry(expiry) {
                 const conn = await window.db.connect();
                 const result = await conn.query(`SELECT close FROM read_parquet('${vfsName}') ORDER BY time DESC LIMIT 1`);
                 const rows = result.toArray();
-                if (rows.length > 0) {
-                    const newAtmPrice = rows[0].close;
+                if (rows.length > 0 && rows[0].close != null) {
+                    const newAtmPrice = Number(rows[0].close);
                     
-                    // Cache it permanently to IndexedDB
-                    if (expiry.atmPrice !== newAtmPrice) {
+                    // Cache it permanently to IndexedDB as a plain JS Number (never BigInt!)
+                    if (Number.isFinite(newAtmPrice) && expiry.atmPrice !== newAtmPrice) {
                         expiry.atmPrice = newAtmPrice;
                         if (window.SyncManager) {
                             try { await window.SyncManager.saveExpiry(expiry); } catch (e) { console.warn("Failed to save ATM price to cache", e); }
@@ -1171,14 +1188,14 @@ async function selectExpiry(expiry) {
             try {
                 let newAtmPrice = null;
                 if (window.FyersAPI) {
-                    const base = expiry.baseTicker.replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '');
-                    const exchange = expiry.baseTicker.startsWith('BSE') ? 'BSE' : 'NSE';
-                    const symbol = `${exchange}:${base}-INDEX`;
+                    const base = expiry.baseTicker.replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '').replace('MCX_', '');
+                    const exchange = expiry.baseTicker.startsWith('MCX') ? 'MCX' : (expiry.baseTicker.startsWith('BSE') ? 'BSE' : 'NSE');
+                    const symbol = expiry.baseTicker.startsWith('MCX') ? `${exchange}:${futSymbol || `${base}-INDEX`}` : `${exchange}:${base}-INDEX`;
                     const today = new Date();
                     today.setHours(0,0,0,0);
                     const bars = await window.FyersAPI.getHistory(symbol, '1', today.getTime()/1000, Date.now()/1000);
                     if (bars && bars.length > 0) {
-                        newAtmPrice = bars[bars.length - 1].close;
+                        newAtmPrice = Number(bars[bars.length - 1].close);
                     }
                 }
                 
@@ -1187,7 +1204,7 @@ async function selectExpiry(expiry) {
                     const validList = (window.HF_EXPIRIES || []).filter(e => e.baseTicker === expiry.baseTicker && !e.isDummy);
                     const lastValid = validList[validList.length - 1];
                     if (lastValid && lastValid.files) {
-                        let idxF = lastValid.files.find(f => f.path.includes('-INDEX_D_') || f.path.includes('-INDEX_1_'));
+                        let idxF = lastValid.files.find(f => f.path.includes('-INDEX_D_') || f.path.includes('-INDEX_1_') || f.path.includes('FUT_'));
                         if (idxF) {
                             while(!window.db) { await new Promise(r => setTimeout(r, 100)); }
                             const indexUrl = `https://huggingface.co/datasets/deep776/FYERS_${expiry.baseTicker}/resolve/main/${idxF.path}`;
@@ -1195,15 +1212,15 @@ async function selectExpiry(expiry) {
                             const conn = await window.db.connect();
                             const result = await conn.query(`SELECT close FROM read_parquet('${vfsName}') ORDER BY time DESC LIMIT 1`);
                             const rows = result.toArray();
-                            if (rows.length > 0) {
-                                newAtmPrice = rows[0].close;
+                            if (rows.length > 0 && rows[0].close != null) {
+                                newAtmPrice = Number(rows[0].close);
                             }
                             await conn.close();
                         }
                     }
                 }
 
-                if (newAtmPrice && expiry.atmPrice !== newAtmPrice) {
+                if (newAtmPrice && Number.isFinite(newAtmPrice) && expiry.atmPrice !== newAtmPrice) {
                     expiry.atmPrice = newAtmPrice;
                     if (currentExpiry && currentExpiry.dateStr === expiry.dateStr) {
                         renderTable(sortedStrikes, symbols, newAtmPrice);
@@ -1217,6 +1234,8 @@ async function selectExpiry(expiry) {
 function renderTable(strikes, symbols, atmPrice) {
     const tbody = document.getElementById('oc_table_body');
     tbody.innerHTML = '';
+
+    const numericAtm = (atmPrice != null && atmPrice !== '' && Number.isFinite(Number(atmPrice))) ? Number(atmPrice) : null;
     
     let currentSymbol = null;
     try { currentSymbol = window.tvWidget.activeChart().symbol(); } catch(e) {}
@@ -1224,12 +1243,12 @@ function renderTable(strikes, symbols, atmPrice) {
     let atmIndex = -1;
     let minDiff = Infinity;
     
-    if (atmPrice) {
+    if (numericAtm !== null) {
         strikes.forEach((strike, i) => {
-            const diff = Math.abs(strike - atmPrice);
+            const diff = Math.abs(Number(strike) - numericAtm);
             if (diff < minDiff) {
                 minDiff = diff;
-                if (atmPrice > strike) {
+                if (numericAtm > Number(strike)) {
                     atmIndex = i + 1;
                 } else {
                     atmIndex = i;
@@ -1239,13 +1258,13 @@ function renderTable(strikes, symbols, atmPrice) {
     }
     
     strikes.forEach((strike, i) => {
-        if (i === atmIndex && atmPrice) {
+        if (i === atmIndex && numericAtm !== null) {
             const atmRow = document.createElement('div');
             atmRow.className = 'atm-row';
             atmRow.id = 'atm-marker-row';
             atmRow.innerHTML = `
                 <div class="atm-line"></div>
-                <div class="atm-marker">${(window.ACTIVE_BASE_TICKER || '').replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '').replace('MCX_', '')} ${atmPrice.toFixed(2)}</div>
+                <div class="atm-marker">${(window.ACTIVE_BASE_TICKER || '').replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '').replace('MCX_', '')} ${numericAtm.toFixed(2)}</div>
             `;
             tbody.appendChild(atmRow);
         }
@@ -1258,9 +1277,9 @@ function renderTable(strikes, symbols, atmPrice) {
         
         let callItm = false;
         let putItm = false;
-        if (atmPrice) {
-            if (strike < atmPrice) callItm = true;
-            if (strike > atmPrice) putItm = true;
+        if (numericAtm !== null) {
+            if (Number(strike) < numericAtm) callItm = true;
+            if (Number(strike) > numericAtm) putItm = true;
         }
         
         const row = document.createElement('div');
@@ -1278,18 +1297,18 @@ function renderTable(strikes, symbols, atmPrice) {
         tbody.appendChild(row);
     });
     
-    if (atmPrice && atmIndex >= strikes.length) {
+    if (numericAtm !== null && atmIndex >= strikes.length) {
         const atmRow = document.createElement('div');
         atmRow.className = 'atm-row';
         atmRow.id = 'atm-marker-row';
         atmRow.innerHTML = `
             <div class="atm-line"></div>
-            <div class="atm-marker">${(window.ACTIVE_BASE_TICKER || '').replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '').replace('MCX_', '')} ${atmPrice.toFixed(2)}</div>
+            <div class="atm-marker">${(window.ACTIVE_BASE_TICKER || '').replace('NSE_', '').replace('BSE_', '').replace('_INDEX', '').replace('MCX_', '')} ${numericAtm.toFixed(2)}</div>
         `;
         tbody.appendChild(atmRow);
     }
     
-    if (atmPrice && atmIndex >= 0) {
+    if (numericAtm !== null && atmIndex >= 0) {
         setTimeout(() => {
             const el = document.getElementById(`atm-marker-row`);
             if (el) {
