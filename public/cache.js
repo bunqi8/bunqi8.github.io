@@ -434,8 +434,8 @@ const SyncManager = {
             // Kick off CSV sync in background for all base tickers
             this.syncCsvExpiries(baseTickers).catch(e => console.error("CSV sync failed", e));
             
-            // Only query option trackers for equity/index datasets (MCX commodities do not have _tracker.csv on HF)
-            const trackerTickers = baseTickers.filter(t => !t.startsWith('MCX_'));
+            // Query trackers across all HF datasets (including MCX commodities, which provide _tracker.csv)
+            const trackerTickers = baseTickers;
             await Promise.all(trackerTickers.map(async (baseTicker) => {
                 try {
                     const trackerUrl = `https://huggingface.co/datasets/deep776/FYERS_${baseTicker}/resolve/main/${baseTicker}/${baseTicker}_tracker.csv`;
@@ -532,6 +532,8 @@ const SyncManager = {
                             else if (sym.startsWith('GOLD')) activeBase = possible.find(p => p.includes('GOLD') && !p.includes('GOLDM'));
                             else if (sym.startsWith('SILVERM')) activeBase = possible.find(p => p.includes('SILVERM'));
                             else if (sym.startsWith('SILVER')) activeBase = possible.find(p => p.includes('SILVER') && !p.includes('SILVERM'));
+                            else if (sym.startsWith('COPPER')) activeBase = possible.find(p => p.includes('COPPER'));
+                            else if (sym.startsWith('ZINC')) activeBase = possible.find(p => p.includes('ZINC'));
                             else if (sym.startsWith('FINNIFTY')) activeBase = possible.find(p => p.includes('FINNIFTY'));
                             else if (sym.startsWith('BANKNIFTY') || sym.startsWith('NIFTYBANK')) activeBase = possible.find(p => p.includes('NIFTYBANK') || p.includes('BANKNIFTY'));
                             else if (sym.startsWith('SENSEX')) activeBase = possible.find(p => p.includes('SENSEX'));

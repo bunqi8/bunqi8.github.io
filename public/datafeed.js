@@ -166,10 +166,11 @@ window.getMarketStatus = function(symbol) {
         }
     }
 
-    // 3. Indian Commodities (MCX: CRUDEOIL, GOLDM, SILVERM, NATURALGAS)
+    // 3. Indian Commodities (MCX: CRUDEOIL, GOLD, GOLDM, SILVER, SILVERM, NATURALGAS, COPPER, ZINC)
     const isMcx = clean.includes('MCX') || clean.includes('CRUDE') || 
-                  clean.includes('GOLDM') || clean.includes('SILVERM') || 
-                  clean.includes('NATURALGAS');
+                  clean.includes('GOLD') || clean.includes('SILVER') || 
+                  clean.includes('NATURALGAS') || clean.includes('NATGAS') ||
+                  clean.includes('COPPER') || clean.includes('ZINC');
     if (isMcx) {
         const now = new Date();
         const istParts = new Intl.DateTimeFormat('en-US', {
@@ -399,10 +400,22 @@ async function resolveParquetUrlWithFallback(url) {
                 const prefixMatch = requestedFile.match(/^([A-Z0-9\-]+_[A-Z0-9]+)_/);
                 const prefix = prefixMatch ? prefixMatch[1] + '_' : requestedFile.split('_')[0];
                 
-                const matched = realFiles.find(f => {
+                let matched = realFiles.find(f => {
                     const fn = f.path.split('/').pop();
                     return fn.startsWith(prefix);
                 });
+
+                // Futures contract fallback: handle month code / daily (D vs 1D) variations (e.g. GOLD27JANFUT vs GOLD27FEBFUT)
+                if (!matched) {
+                    const futParts = requestedFile.match(/^([A-Z]+?)\d{2}[A-Z]{3}FUT_([^_]+)_/);
+                    if (futParts) {
+                        const rawBase = futParts[1];
+                        const reqSfx = futParts[2];
+                        const sfxPattern = (reqSfx === 'D' || reqSfx === '1D') ? '(?:1D|D)' : reqSfx.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const futRe = new RegExp(`^${rawBase}\\d{2}[A-Z]{3}FUT_${sfxPattern}_`);
+                        matched = realFiles.find(f => futRe.test(f.path.split('/').pop()));
+                    }
+                }
                 
                 if (matched) {
                     const realUrl = `https://huggingface.co/datasets/deep776/FYERS_${baseTicker}/resolve/main/${matched.path}`;
@@ -1254,7 +1267,7 @@ const Datafeed = {
         
         if (actualName.includes('SENSEX') || actualName.includes('BANKEX')) {
             exchange = 'BSE';
-        } else if (actualName.includes('CRUDE') || actualName.includes('GOLD') || actualName.includes('SILVER') || actualName.includes('NATURALGAS') || actualName.includes('NATGASMINI')) {
+        } else if (actualName.includes('CRUDE') || actualName.includes('GOLD') || actualName.includes('SILVER') || actualName.includes('NATURALGAS') || actualName.includes('NATGASMINI') || actualName.includes('COPPER') || actualName.includes('ZINC')) {
             exchange = 'MCX';
             session = '0900-2330:23456'; // Standard MCX trading hours Mon-Fri
         } else {
@@ -1476,7 +1489,13 @@ const Datafeed = {
                                 targetSym = `${expSym}${yy}${exp.expiryCode || 'OCT'}FUT`;
                             }
                         }
-                        const filename = `${targetSym}_${fileSuffix}_${startDateStr}_to_${endDateStr}.parquet`;
+                        let targetSuffix = fileSuffix;
+                        if ((fileSuffix === 'D' || fileSuffix === '1D') && exp.trackerData && exp.trackerData.timeframes) {
+                            const tfList = String(exp.trackerData.timeframes).split('|').map(t => t.trim());
+                            if (tfList.includes('1D')) targetSuffix = '1D';
+                            else if (tfList.includes('D')) targetSuffix = 'D';
+                        }
+                        const filename = `${targetSym}_${targetSuffix}_${startDateStr}_to_${endDateStr}.parquet`;
                         const path = `${exp.baseTicker}/option_data/parquet/${exp.folderPath}/${filename}`;
                         if (!allFiles.find(x => x.path === path)) {
                             allFiles.push({ path, fStart, fEnd, priority: 10, filename });
@@ -2025,12 +2044,15 @@ const Datafeed = {
         try {
             // 2. Identify Fyers Base Symbol for stitching
             let fyersSymbol = `${symbolInfo.exchange}:${symbolInfo.name}`;
-            if (symbolInfo.type === 'futures' && window.HF_EXPIRIES) {
-                const baseTickerMatch = symbolInfo.name.match(/^([A-Z]+)\d/);
+            const expiriesForFut = (Array.isArray(window.HF_EXPIRIES) && window.HF_EXPIRIES.length > 0)
+                ? window.HF_EXPIRIES
+                : (window.SyncManager ? await window.SyncManager.getAllExpiries() : []);
+            if (symbolInfo.type === 'futures' && expiriesForFut && expiriesForFut.length > 0) {
+                const baseTickerMatch = symbolInfo.name.replace(/^[A-Z]+:/, '').match(/^([A-Z]+?)(?:\d|$)/);
                 if (baseTickerMatch) {
                     const rawBase = baseTickerMatch[1];
                     const isMcx = symbolInfo.exchange === 'MCX';
-                    const baseExpiries = window.HF_EXPIRIES.filter(e => {
+                    const baseExpiries = expiriesForFut.filter(e => {
                         if (isMcx) return e.baseTicker === `MCX_${rawBase}`;
                         return e.baseTicker.includes(rawBase) && e.expiryType === 'M' && !e.isDummy;
                     });
@@ -2058,11 +2080,21 @@ const Datafeed = {
 
             // 3. Query DuckDB Parquet Data
             if (window.db && Datafeed.resolveParquetFiles) {
+                if (window.SyncManager && window.SyncManager._syncPromise) {
+                    try { await window.SyncManager._syncPromise; } catch (_) {}
+                }
                 const fileUrls = await Datafeed.resolveParquetFiles(symbolInfo, resolution, rawFrom, rawTo);
                 if (fileUrls.length > 0) {
+                    if (symbolInfo.type === 'futures') {
+                        const futMatch = fileUrls[0].match(/\/([A-Z0-9]+FUT)_/);
+                        if (futMatch) {
+                            fyersSymbol = `${symbolInfo.exchange}:${futMatch[1]}`;
+                        }
+                    }
                     let vfsNames = [];
                     for (let url of fileUrls) {
-                        vfsNames.push(await window.ensureParquetLoaded(url));
+                        const vfs = await window.ensureParquetLoaded(url);
+                        if (vfs) vfsNames.push(vfs);
                     }
                     const unionStmts = vfsNames.map(vfs => `SELECT * FROM read_parquet('${vfs}')`).join(' UNION ALL ');
                     
