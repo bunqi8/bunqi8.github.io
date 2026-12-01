@@ -788,56 +788,6 @@
                     border-color: #2962ff !important;
                     color: #2962ff !important;
                 }
-                .tv-legend-prot-wrap {
-                    display: none;
-                    align-items: center !important;
-                    gap: 3px !important;
-                    margin-left: 4px !important;
-                    height: 34px !important;
-                    pointer-events: auto !important;
-                }
-                .tv-legend-prot-hidden {
-                    display: none !important;
-                }
-                .tv-legend-prot-btn {
-                    border-radius: 6px !important;
-                    height: 28px !important;
-                    padding: 0 7px !important;
-                    box-sizing: border-box !important;
-                    cursor: pointer !important;
-                    display: inline-flex;
-                    align-items: center !important;
-                    justify-content: center !important;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
-                    font-size: 11px !important;
-                    font-weight: 700 !important;
-                    letter-spacing: 0.2px !important;
-                    outline: none !important;
-                    transition: all 0.12s ease !important;
-                    pointer-events: auto !important;
-                    white-space: nowrap !important;
-                }
-                .tv-legend-prot-tp {
-                    background: rgba(8, 153, 129, 0.12) !important;
-                    border: 1px solid rgba(8, 153, 129, 0.45) !important;
-                    color: #089981 !important;
-                }
-                .tv-legend-prot-tp:hover {
-                    background: rgba(8, 153, 129, 0.22) !important;
-                    border-color: #089981 !important;
-                }
-                .tv-legend-prot-sl {
-                    background: rgba(242, 54, 69, 0.12) !important;
-                    border: 1px solid rgba(242, 54, 69, 0.45) !important;
-                    color: #f23645 !important;
-                }
-                .tv-legend-prot-sl:hover {
-                    background: rgba(242, 54, 69, 0.22) !important;
-                    border-color: #f23645 !important;
-                }
-                .tv-legend-prot-btn:active {
-                    transform: scale(0.95) !important;
-                }
             `;
             if (iframeDoc.head) iframeDoc.head.appendChild(style);
             else if (iframeDoc.body) iframeDoc.body.appendChild(style);
@@ -872,9 +822,23 @@
                         setTimeout(() => { this._isDraggingTargetLine = false; }, 60);
                     }
                 };
-                iframeDoc.addEventListener('mouseup', clearDragGuard, true);
+                iframeDoc.addEventListener('mousedown', (e) => {
+                    this._onPosLineDragStart(e, iframeDoc);
+                }, true);
+                iframeDoc.addEventListener('mousemove', (e) => {
+                    this._onPosLineDragMove(e, iframeDoc);
+                }, true);
+                iframeDoc.addEventListener('mouseup', (e) => {
+                    this._onPosLineDragEnd(e, iframeDoc);
+                    clearDragGuard();
+                }, true);
                 iframeDoc.addEventListener('pointerup', clearDragGuard, true);
                 iframeDoc.addEventListener('pointercancel', clearDragGuard, true);
+                window.addEventListener('mouseup', () => {
+                    if (this._posDragSession) {
+                        this._onPosLineDragEnd(null, iframeDoc);
+                    }
+                }, true);
             }
         }
 
@@ -966,7 +930,6 @@
                     if (btnTicket) {
                         btnTicket.classList.toggle('tv-legend-icon-btn-active', this.isOrderTicketOpen);
                     }
-                    this._syncMissingProtectionPills(widget);
                     return;
                 }
             }
@@ -1018,12 +981,6 @@
                             <line x1="15" y1="3" x2="15" y2="21"/>
                         </svg>
                     </button>
-
-                    <!-- Chart-native quick TP / SL setters for unprotected positions -->
-                    <div id="tv-native-prot-pills" class="tv-legend-prot-wrap">
-                        <button id="tv-native-btn-add-tp" type="button" class="tv-legend-prot-btn tv-legend-prot-tp" title="Add Take Profit line on chart">+ TP</button>
-                        <button id="tv-native-btn-add-sl" type="button" class="tv-legend-prot-btn tv-legend-prot-sl" title="Add Stop Loss line on chart">+ SL</button>
-                    </div>
                 </div>
 
                 <!-- Floating Tooltip Container -->
@@ -1031,7 +988,6 @@
             `;
 
             this.bindOnChartEvents(widget, iframeDoc, isBrokerConnected);
-            this._syncMissingProtectionPills(widget);
         }
 
         bindOnChartEvents(widget, iframeDoc, isBrokerConnected) {
@@ -1039,8 +995,6 @@
             const btnBuy = widget.querySelector('#tv-native-btn-buy');
             const btnInstant = widget.querySelector('#tv-native-btn-instant');
             const btnTicket = widget.querySelector('#tv-native-btn-ticket');
-            const btnAddTp = widget.querySelector('#tv-native-btn-add-tp');
-            const btnAddSl = widget.querySelector('#tv-native-btn-add-sl');
             const tooltip = widget.querySelector('#' + this.tooltipId);
 
             const showTooltip = (targetEl, text, hotkey) => {
@@ -1127,149 +1081,231 @@
                     this.renderOnChartWidget();
                 };
             }
-
-            if (btnAddTp) {
-                btnAddTp.onmouseenter = () => showTooltip(btnAddTp, 'Place Take Profit Line on Chart');
-                btnAddTp.onmouseleave = hideTooltip;
-                btnAddTp.onclick = (e) => {
-                    e.stopPropagation();
-                    hideTooltip();
-                    this._triggerDraftProtectionFromChart('tp');
-                };
-            }
-
-            if (btnAddSl) {
-                btnAddSl.onmouseenter = () => showTooltip(btnAddSl, 'Place Stop Loss Line on Chart');
-                btnAddSl.onmouseleave = hideTooltip;
-                btnAddSl.onclick = (e) => {
-                    e.stopPropagation();
-                    hideTooltip();
-                    this._triggerDraftProtectionFromChart('sl');
-                };
-            }
         }
 
-        _getChartPositionsForSymbol() {
-            const activeBrokerKey = (window.TradingEngine && typeof window.TradingEngine.getActiveBrokerKey === 'function')
-                ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
-                : 'paper';
-            const cleanChartSym = (this.currentSymbol || '').split(':').pop().toUpperCase().trim();
-            let allPos;
-            if (activeBrokerKey === 'paper') {
-                allPos = window.PaperTrading && typeof window.PaperTrading.getPositions === 'function'
-                    ? window.PaperTrading.getPositions()
-                    : [];
-            } else {
-                if (activeBrokerKey === 'mt5' && window.MT5API && Array.isArray(window.MT5API.positions) && (!this.positions || this.positions.length === 0) && window.MT5API.positions.length > 0) {
-                    this.positions = [...window.MT5API.positions];
+        _coordinateToChartPrice(adapter, localY) {
+            try {
+                const src = adapter && adapter._line;
+                if (!src) return null;
+                const ps = typeof src.priceScale === 'function' ? src.priceScale() : null;
+                const pv = typeof src.paneViews === 'function' ? (src.paneViews() || [])[0] : null;
+                const firstVal = (ps && typeof ps.mainSource === 'function' && ps.mainSource() && typeof ps.mainSource().firstValue === 'function'
+                    ? ps.mainSource().firstValue()
+                    : null)
+                    ?? (pv && pv._model && pv._model.mainSeries && typeof pv._model.mainSeries().firstValue === 'function'
+                        ? pv._model.mainSeries().firstValue()
+                        : null);
+                if (ps && typeof ps.coordinateToPrice === 'function' && firstVal !== null && firstVal !== undefined) {
+                    const price = Number(ps.coordinateToPrice(localY, firstVal));
+                    if (Number.isFinite(price) && price > 0) return price;
                 }
-                allPos = this.positions || [];
-            }
-            return (Array.isArray(allPos) ? allPos : []).filter(
-                p => p && (p.symbol || '').split(':').pop().toUpperCase().trim() === cleanChartSym
-            );
+            } catch (_) {}
+            return null;
         }
 
-        _syncMissingProtectionPills(widgetOverride = null) {
-            let widget = widgetOverride;
-            if (!widget) {
-                const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe[id^="tradingview_"]') || document.querySelector('iframe');
-                const iframeDoc = iframe ? (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document)) : null;
-                widget = iframeDoc ? iframeDoc.getElementById(this.onChartWidgetId) : null;
-            }
-            if (!widget) return;
+        _onPosLineDragStart(e, iframeDoc) {
+            try {
+                if (!e || e.button !== 0 || !e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') return;
+                if (!this.nativeLines || this.nativeLines.size === 0) return;
 
-            const wrap = widget.querySelector('#tv-native-prot-pills');
-            const btnAddTp = widget.querySelector('#tv-native-btn-add-tp');
-            const btnAddSl = widget.querySelector('#tv-native-btn-add-sl');
-            if (!wrap || !btnAddTp || !btnAddSl) return;
+                const chart = window.tvWidget
+                    ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                    : null;
+                const paneWidgets = chart && chart._chartWidget && chart._chartWidget._paneWidgets;
+                let targetPaneState = null;
+                if (Array.isArray(paneWidgets) && paneWidgets.length > 0) {
+                    const matchedPane = paneWidgets.find(pw => (pw._canvas === e.target) || (typeof pw.canvas === 'function' && pw.canvas() === e.target));
+                    if (!matchedPane) return;
+                    targetPaneState = matchedPane._state || null;
+                }
 
-            const symPositions = this._getChartPositionsForSymbol();
-            const needsTp = symPositions.some(p => {
-                const d = this.nativeLines.get(p.ticket);
-                return !(Number(p.tp) > 0) && !(d && (d.pendingTpPrice > 0 || d.tpLine));
-            });
-            const needsSl = symPositions.some(p => {
-                const d = this.nativeLines.get(p.ticket);
-                return !(Number(p.sl) > 0) && !(d && (d.pendingSlPrice > 0 || d.slLine));
-            });
+                const rect = e.target.getBoundingClientRect();
+                const localX = e.clientX - rect.left;
+                const localY = e.clientY - rect.top;
 
-            btnAddTp.style.display = needsTp ? 'inline-flex' : 'none';
-            btnAddSl.style.display = needsSl ? 'inline-flex' : 'none';
-            if (btnAddTp.classList) btnAddTp.classList.toggle('tv-legend-prot-hidden', !needsTp);
-            if (btnAddSl.classList) btnAddSl.classList.toggle('tv-legend-prot-hidden', !needsSl);
-            wrap.style.display = (needsTp || needsSl) ? 'inline-flex' : 'none';
-            if (wrap.classList) wrap.classList.toggle('tv-legend-prot-hidden', !(needsTp || needsSl));
+                for (const data of this.nativeLines.values()) {
+                    if (!data || data.destroyed || !data.posLine || !data.pos) continue;
+                    const m = this._getLineCanvasHitMetrics(data.posLine);
+                    if (!m || !m.cache) continue;
+                    if (targetPaneState && m.pane && targetPaneState !== m.pane) continue;
+                    const c = m.cache;
+                    if (localY < c.top - 5 || localY > c.bottom + 5) continue;
+
+                    // Allow drag from the position badge body/qty while leaving the X close button untouched
+                    const maxDragX = Number.isFinite(c.reverseButtonRight)
+                        ? c.reverseButtonRight
+                        : (Number.isFinite(c.right) ? c.right - 24 : c.bodyRight);
+                    if (!Number.isFinite(c.left) || localX < c.left - 6 || localX >= maxDragX) continue;
+
+                    this._posDragSession = {
+                        data,
+                        pos: data.pos,
+                        canvas: e.target,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startTargetTp: Number(data.pos.tp || 0),
+                        startTargetSl: Number(data.pos.sl || 0),
+                        activeTargetType: null,
+                        activated: false,
+                        latestPrice: 0
+                    };
+                    return;
+                }
+            } catch (_) {}
         }
 
-        _computeDefaultTargetPrice(pos, targetType) {
-            const isBuy = (pos.type || 'BUY').toUpperCase() === 'BUY';
-            const ref = isBuy
-                ? (this.currentBid > 0 ? this.currentBid : Number(pos.current_price || pos.open_price || 0))
-                : (this.currentAsk > 0 ? this.currentAsk : Number(pos.current_price || pos.open_price || 0));
-            const decimals = this._getSymbolDecimals(pos.symbol);
-            const tick = Math.pow(10, -decimals);
-            const spread = Math.max(Math.abs((this.currentAsk || 0) - (this.currentBid || 0)), tick * 10);
-            const step = Math.max(ref * 0.0015, spread * 4, tick * 50);
-
-            let raw;
+        _revertBranchDuringPosDrag(session, targetType) {
+            const { data, pos } = session;
+            if (!data || data.destroyed) return;
             if (targetType === 'tp') {
-                raw = isBuy ? (ref + step) : Math.max(tick, ref - step);
+                data.pendingTpPrice = null;
+                data.pendingTpCancel = false;
+                if (session.startTargetTp > 0 && data.tpLine) {
+                    data.lastTp = session.startTargetTp;
+                    const txt = this._formatTpText(pos, session.startTargetTp);
+                    data.lastTpText = txt;
+                    try {
+                        data.tpLine.setPrice(session.startTargetTp);
+                        data.tpLine.setText(txt);
+                    } catch (_) {}
+                } else if (data.tpLine) {
+                    try { data.tpLine.remove(); } catch (_) {}
+                    data.tpLine = null;
+                    data.tpConfigured = false;
+                    data.lastTp = null;
+                    data.lastTpText = null;
+                }
+            } else if (targetType === 'sl') {
+                data.pendingSlPrice = null;
+                data.pendingSlCancel = false;
+                if (session.startTargetSl > 0 && data.slLine) {
+                    data.lastSl = session.startTargetSl;
+                    const txt = this._formatSlText(pos, session.startTargetSl);
+                    data.lastSlText = txt;
+                    try {
+                        data.slLine.setPrice(session.startTargetSl);
+                        data.slLine.setText(txt);
+                    } catch (_) {}
+                } else if (data.slLine) {
+                    try { data.slLine.remove(); } catch (_) {}
+                    data.slLine = null;
+                    data.slConfigured = false;
+                    data.lastSl = null;
+                    data.lastSlText = null;
+                }
+            }
+        }
+
+        _onPosLineDragMove(e, iframeDoc) {
+            const session = this._posDragSession;
+            if (!session || !session.data || session.data.destroyed) return;
+
+            if (!session.activated) {
+                if (Math.abs(e.clientY - session.startClientY) < 6) return;
+                session.activated = true;
+                this._isDraggingTargetLine = true;
+                this._stopConfirmAnchorTracker();
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) bar.style.display = 'none';
+                try { if (iframeDoc && iframeDoc.body) iframeDoc.body.style.cursor = 'ns-resize'; } catch (_) {}
+            }
+
+            try {
+                e.preventDefault();
+                e.stopPropagation();
+            } catch (_) {}
+
+            const rect = session.canvas.getBoundingClientRect();
+            const localY = e.clientY - rect.top;
+            const rawPrice = this._coordinateToChartPrice(session.data.posLine, localY);
+            if (!(rawPrice > 0)) return;
+
+            const curPos = session.data.pos || session.pos;
+            const rounded = this._roundTargetPrice(rawPrice, curPos.symbol);
+            if (!(rounded > 0)) return;
+
+            const entryPrice = Number(curPos.open_price || 0);
+            const isBuy = String(curPos.type || 'BUY').toUpperCase() === 'BUY';
+            if (rounded === this._roundTargetPrice(entryPrice, curPos.symbol)) return;
+
+            const nextType = isBuy
+                ? (rounded > entryPrice ? 'tp' : 'sl')
+                : (rounded < entryPrice ? 'tp' : 'sl');
+
+            if (session.activeTargetType && session.activeTargetType !== nextType) {
+                this._revertBranchDuringPosDrag(session, session.activeTargetType);
+            }
+
+            session.activeTargetType = nextType;
+            session.latestPrice = rounded;
+
+            const data = session.data;
+            if (nextType === 'tp') {
+                data.pendingTpCancel = false;
+                data.pendingTpPrice = rounded;
+                if (data.tpLine) {
+                    data.lastTp = rounded;
+                    const txt = this._formatTpText(curPos, rounded);
+                    data.lastTpText = txt;
+                    try {
+                        data.tpLine.setPrice(rounded);
+                        data.tpLine.setText(txt);
+                    } catch (_) {}
+                } else if (!data.creatingTp) {
+                    this._isDraggingTargetLine = false;
+                    this.syncNativeChartLines();
+                    this._isDraggingTargetLine = true;
+                }
             } else {
-                raw = isBuy ? Math.max(tick, ref - step) : (ref + step);
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = rounded;
+                if (data.slLine) {
+                    data.lastSl = rounded;
+                    const txt = this._formatSlText(curPos, rounded);
+                    data.lastSlText = txt;
+                    try {
+                        data.slLine.setPrice(rounded);
+                        data.slLine.setText(txt);
+                    } catch (_) {}
+                } else if (!data.creatingSl) {
+                    this._isDraggingTargetLine = false;
+                    this.syncNativeChartLines();
+                    this._isDraggingTargetLine = true;
+                }
             }
-            return this._roundTargetPrice(raw, pos.symbol);
         }
 
-        _triggerDraftProtectionFromChart(targetType) {
-            const symPositions = this._getChartPositionsForSymbol();
-            const targetPos = symPositions.find(p => {
-                const val = targetType === 'tp' ? Number(p.tp || 0) : Number(p.sl || 0);
-                const d = this.nativeLines.get(p.ticket);
-                const hasPending = targetType === 'tp' ? (d && d.pendingTpPrice > 0) : (d && d.pendingSlPrice > 0);
-                return !(val > 0) && !hasPending;
+        _onPosLineDragEnd(e, iframeDoc) {
+            const session = this._posDragSession;
+            this._posDragSession = null;
+            if (!session) return;
+
+            try { if (iframeDoc && iframeDoc.body) iframeDoc.body.style.cursor = ''; } catch (_) {}
+            this._isDraggingTargetLine = false;
+
+            if (!session.activated || !session.activeTargetType || !(session.latestPrice > 0)) {
+                return;
+            }
+
+            if (e) {
+                try {
+                    e.preventDefault();
+                    e.stopPropagation();
+                } catch (_) {}
+            }
+
+            const data = session.data;
+            const curPos = data.pos || session.pos;
+            const targetType = session.activeTargetType;
+            const targetPrice = session.latestPrice;
+            const priorTarget = targetType === 'tp' ? session.startTargetTp : session.startTargetSl;
+            const activeLine = targetType === 'tp' ? data.tpLine : data.slLine;
+            const patch = targetType === 'tp' ? { tp: targetPrice } : { sl: targetPrice };
+
+            this._queueTargetConfirm(data, curPos, patch, activeLine, {
+                isDraft: !(priorTarget > 0),
+                fromEditor: true
             });
-            if (!targetPos) return;
-            this._startDraftTargetLine(targetPos, targetType);
-        }
-
-        _startDraftTargetLine(pos, targetType) {
-            if (!pos) return;
-            const draftPrice = this._computeDefaultTargetPrice(pos, targetType);
-            if (!draftPrice || draftPrice <= 0) return;
-
-            let data = this.nativeLines.get(pos.ticket);
-            if (!data) {
-                data = {
-                    pos,
-                    posLine: null,
-                    tpLine: null,
-                    slLine: null,
-                    creatingPos: false,
-                    creatingTp: false,
-                    creatingSl: false,
-                    posConfigured: false,
-                    tpConfigured: false,
-                    slConfigured: false,
-                    destroyed: false,
-                    lastPrice: null,
-                    lastPnl: null,
-                    lastLots: null,
-                    lastTp: null,
-                    lastSl: null,
-                    lastTpLots: null,
-                    lastSlLots: null,
-                    pendingTpPrice: null,
-                    pendingSlPrice: null,
-                    pendingTpCancel: false,
-                    pendingSlCancel: false
-                };
-                this.nativeLines.set(pos.ticket, data);
-            }
-
-            const patch = targetType === 'tp' ? { tp: draftPrice } : { sl: draftPrice };
-            const lineObj = targetType === 'tp' ? data.tpLine : data.slLine;
-            this._queueTargetConfirm(data, pos, patch, lineObj, { isDraft: true });
             this.syncNativeChartLines();
         }
 
@@ -1706,7 +1742,6 @@
                     data.lastSlText = null;
                 }
             }
-            this._syncMissingProtectionPills();
 
             // Synchronize active pending order lines (Limit / Stop)
             const allOrders = (window.PaperTrading && activeBrokerKey === 'paper') 
@@ -2520,7 +2555,6 @@
                 decimals
             };
 
-            this._syncMissingProtectionPills();
             this._renderTargetConfirmBar();
         }
 
@@ -2918,7 +2952,6 @@
                     }
                 }
             }
-            this._syncMissingProtectionPills();
         }
 
         async _modifyPositionTarget(data, fallbackPos, { sl, tp }, lineObj, activePending = null) {
@@ -2973,8 +3006,6 @@
                     data.lastSlText = null;
                 }
             }
-            this._syncMissingProtectionPills();
-
             try {
                 const t0 = Date.now();
                 const res = await window.TradingEngine.modifyPosition({
@@ -3081,7 +3112,8 @@
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCloseTooltip("Close Position")
-                    .setProtectTooltip("Double-click to Edit SL / TP")
+                    .setTooltip("Drag up/down to set TP / SL")
+                    .setProtectTooltip("Double-click to edit SL / TP")
                     .onClose(() => {
                         const curPos = data.pos || pos;
                         this._queueClosePositionConfirm(data, curPos, posLine);
@@ -3152,7 +3184,7 @@
                     });
             }
 
-            if (this._isDraggingTargetLine) return;
+            if (this._isDraggingTargetLine && !this._posDragSession) return;
             const roundedLastTp = data.lastTp != null ? this._roundTargetPrice(data.lastTp, pos.symbol) : null;
             if (roundedLastTp !== tpPrice) {
                 data.lastTp = tpPrice;
@@ -3215,7 +3247,7 @@
                     });
             }
 
-            if (this._isDraggingTargetLine) return;
+            if (this._isDraggingTargetLine && !this._posDragSession) return;
             const roundedLastSl = data.lastSl != null ? this._roundTargetPrice(data.lastSl, pos.symbol) : null;
             if (roundedLastSl !== slPrice) {
                 data.lastSl = slPrice;
@@ -3347,6 +3379,7 @@
 
         clearAllNativeChartLines() {
             this._dismissTargetConfirmBar({ revert: false });
+            this._posDragSession = null;
             this._lineEpoch++;
             for (const [ticket, data] of this.nativeLines.entries()) {
                 data.destroyed = true;
@@ -3362,7 +3395,6 @@
             }
             this.nativeOrderLines.clear();
             this.purgeOrphanedTradingLines();
-            this._syncMissingProtectionPills();
         }
 
         openProtectionModal(pos) {
