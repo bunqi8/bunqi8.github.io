@@ -1390,6 +1390,8 @@
                 this._isDraggingTargetLine = true;
                 this._stopConfirmAnchorTracker();
                 const bar = document.getElementById('tv-target-confirm-bar');
+                const actionsEl = document.getElementById('tv-target-confirm-actions');
+                if (actionsEl) actionsEl.style.display = 'none';
                 if (bar) {
                     try {
                         if (document.activeElement && bar.contains(document.activeElement)) {
@@ -2695,6 +2697,13 @@
                             left: Math.round(badgeLeft - barW + 1),
                             lineH,
                             dockSide: 'left',
+                            badgeLeft,
+                            badgeRight,
+                            boxTop,
+                            boxBottom,
+                            viewRight,
+                            minLeft,
+                            minTop,
                             hidden: false
                         };
                     }
@@ -2705,6 +2714,13 @@
                             left: Math.round(badgeRight - 1),
                             lineH,
                             dockSide: 'right',
+                            badgeLeft,
+                            badgeRight,
+                            boxTop,
+                            boxBottom,
+                            viewRight,
+                            minLeft,
+                            minTop,
                             hidden: false
                         };
                     }
@@ -2717,6 +2733,13 @@
                         left: Math.round(Math.max(minLeft, Math.min(maxLeft, badgeLeft))),
                         lineH,
                         dockSide: 'float',
+                        badgeLeft,
+                        badgeRight,
+                        boxTop,
+                        boxBottom,
+                        viewRight,
+                        minLeft,
+                        minTop,
                         hidden: false
                     };
                 }
@@ -2850,6 +2873,8 @@
             // Hide any visible confirmation pill while dragging so candles/price remain completely clear
             const bar = document.getElementById('tv-target-confirm-bar');
             if (bar) bar.style.display = 'none';
+            const actionsEl = document.getElementById('tv-target-confirm-actions');
+            if (actionsEl) actionsEl.style.display = 'none';
             this._hideLineHoverProjection();
         }
 
@@ -3447,6 +3472,8 @@
 
         _positionTargetConfirmBar(bar, pending) {
             if (!bar || !pending) return;
+            const actionsEl = document.getElementById('tv-target-confirm-actions');
+            const hasActions = Boolean(actionsEl && actionsEl.style.display !== 'none');
             let anchorLine = pending.lineObj;
             if (!anchorLine && pending.data) {
                 if (pending.actionType === 'close_position' || pending.actionType === 'edit_both') anchorLine = pending.data.posLine;
@@ -3456,13 +3483,76 @@
             const coords = this._getConfirmBarAnchor(anchorLine, bar, { dock: true });
             if (coords && coords.hidden) {
                 if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
+                if (actionsEl && actionsEl.style.visibility !== 'hidden') actionsEl.style.visibility = 'hidden';
                 return;
             }
             if (bar.style.visibility === 'hidden') bar.style.visibility = 'visible';
+            if (actionsEl && actionsEl.style.visibility === 'hidden') actionsEl.style.visibility = 'visible';
+
             if (coords) {
+                const hPx = `${coords.lineH || 21}px`;
+                const borderC = (bar.dataset && bar.dataset.borderColor) ? bar.dataset.borderColor : '#d1d4dc';
+                const actBorderC = (actionsEl && actionsEl.dataset && actionsEl.dataset.borderColor) ? actionsEl.dataset.borderColor : borderC;
+                const barRect = (typeof bar.getBoundingClientRect === 'function') ? bar.getBoundingClientRect() : null;
+                const barW = (barRect && barRect.width > 0) ? barRect.width : 170;
+
+                if (hasActions && Number.isFinite(coords.badgeLeft) && Number.isFinite(coords.badgeRight)) {
+                    const actRect = (typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
+                    const actW = (actRect && actRect.width > 0) ? actRect.width : 48;
+                    const dockedTop = Math.max(coords.minTop || 6, Math.round(coords.boxTop));
+                    const canPlaceRight = (coords.badgeRight + actW - 1) <= ((coords.viewRight || 1200) - 4);
+
+                    if (canPlaceRight) {
+                        // Left info pill sits flush to left edge of badge; Actions [Undo | Update/Trash] sit flush to right edge right beside main X
+                        const leftX = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - barW + 1));
+                        bar.style.top = `${dockedTop}px`;
+                        bar.style.left = `${leftX}px`;
+                        bar.style.height = hPx;
+                        bar.style.bottom = 'auto';
+                        bar.style.transform = 'none';
+                        bar.style.borderRadius = '3px 0 0 3px';
+                        bar.style.borderRight = 'none';
+                        bar.style.borderLeft = `1px solid ${borderC}`;
+                        bar.style.flexDirection = 'row';
+
+                        actionsEl.style.top = `${dockedTop}px`;
+                        actionsEl.style.left = `${Math.round(coords.badgeRight - 1)}px`;
+                        actionsEl.style.height = hPx;
+                        actionsEl.style.bottom = 'auto';
+                        actionsEl.style.transform = 'none';
+                        actionsEl.style.borderRadius = '0 3px 3px 0';
+                        actionsEl.style.borderLeft = 'none';
+                        actionsEl.style.borderRight = `1px solid ${actBorderC}`;
+                        actionsEl.style.flexDirection = 'row';
+                    } else {
+                        // Narrow right margin fallback: dock actions flush left of badge, info immediately to its left
+                        const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW + 1));
+                        const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
+                        actionsEl.style.top = `${dockedTop}px`;
+                        actionsEl.style.left = `${actLeft}px`;
+                        actionsEl.style.height = hPx;
+                        actionsEl.style.bottom = 'auto';
+                        actionsEl.style.transform = 'none';
+                        actionsEl.style.borderRadius = '0';
+                        actionsEl.style.borderRight = 'none';
+                        actionsEl.style.borderLeft = `1px solid ${actBorderC}`;
+                        actionsEl.style.flexDirection = 'row-reverse';
+
+                        bar.style.top = `${dockedTop}px`;
+                        bar.style.left = `${infoLeft}px`;
+                        bar.style.height = hPx;
+                        bar.style.bottom = 'auto';
+                        bar.style.transform = 'none';
+                        bar.style.borderRadius = '3px 0 0 3px';
+                        bar.style.borderRight = 'none';
+                        bar.style.borderLeft = `1px solid ${borderC}`;
+                        bar.style.flexDirection = 'row';
+                    }
+                    return;
+                }
+
                 const topPx = `${coords.top}px`;
                 const leftPx = `${coords.left}px`;
-                const hPx = `${coords.lineH || 21}px`;
                 if (bar.style.top !== topPx) bar.style.top = topPx;
                 if (bar.style.left !== leftPx) bar.style.left = leftPx;
                 if (bar.style.height !== hPx) bar.style.height = hPx;
@@ -3474,7 +3564,6 @@
                 if (bar.style.borderRadius !== radius) bar.style.borderRadius = radius;
                 const flexDir = coords.dockSide === 'right' ? 'row-reverse' : 'row';
                 if (bar.style.flexDirection !== flexDir) bar.style.flexDirection = flexDir;
-                const borderC = bar.dataset && bar.dataset.borderColor ? bar.dataset.borderColor : '#d1d4dc';
                 bar.style.borderRight = coords.dockSide === 'left' ? 'none' : `1px solid ${borderC}`;
                 bar.style.borderLeft = coords.dockSide === 'right' ? 'none' : `1px solid ${borderC}`;
             } else {
@@ -3485,6 +3574,13 @@
                 if (bar.style.height !== '24px') bar.style.height = '24px';
                 if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
                 if (bar.style.flexDirection !== 'row') bar.style.flexDirection = 'row';
+                if (hasActions) {
+                    actionsEl.style.top = 'auto';
+                    actionsEl.style.bottom = '52px';
+                    actionsEl.style.left = 'calc(50% + 140px)';
+                    actionsEl.style.height = '24px';
+                    actionsEl.style.borderRadius = '4px';
+                }
             }
         }
 
@@ -3498,11 +3594,18 @@
             }
 
             const barId = 'tv-target-confirm-bar';
+            const actionsId = 'tv-target-confirm-actions';
             let bar = document.getElementById(barId);
             if (!bar) {
                 bar = document.createElement('div');
                 bar.id = barId;
                 document.body.appendChild(bar);
+            }
+            let actionsEl = document.getElementById(actionsId);
+            if (!actionsEl) {
+                actionsEl = document.createElement('div');
+                actionsEl.id = actionsId;
+                document.body.appendChild(actionsEl);
             }
 
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
@@ -3524,9 +3627,7 @@
                     : (isCancelOrder
                         ? 'Cancel?'
                         : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove?')));
-            const actionLabel = isClosePos
-                ? 'Close'
-                : (isCancelOrder ? 'Cancel' : (pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set')));
+            const isDestructive = Boolean(isClosePos || isCancelOrder || (!isEditBoth && pending.nextPrice === 0));
 
             const isSending = pending.status === 'sending';
             const isDone = pending.status === 'done';
@@ -3537,12 +3638,13 @@
                 : (isErr ? '#f23645' : (isMktConfirm ? '#d97706' : badgeColor));
 
             if (bar.dataset) bar.dataset.borderColor = activeBorderColor;
+            if (actionsEl.dataset) actionsEl.dataset.borderColor = activeBorderColor;
             const bgColor = isDark ? '#1e222d' : '#ffffff';
             const textColor = isDark ? '#d1d4dc' : '#131722';
             const mutedColor = isDark ? '#787b86' : '#6a6d78';
             const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)';
 
-            bar.style.cssText = `
+            const baseCss = `
                 position: fixed;
                 bottom: 52px;
                 left: 50%;
@@ -3552,7 +3654,6 @@
                 align-items: center;
                 height: 21px;
                 padding: 0;
-                border-radius: 3px 0 0 3px;
                 background: ${bgColor};
                 border: 1px solid ${activeBorderColor};
                 color: ${textColor};
@@ -3564,7 +3665,15 @@
                 box-sizing: border-box;
                 overflow: hidden;
             `;
+            bar.style.cssText = `${baseCss} border-radius: 3px 0 0 3px;`;
             bar.style.display = 'inline-flex';
+            actionsEl.style.cssText = `${baseCss} border-radius: 0 3px 3px 0;`;
+            actionsEl.style.display = 'inline-flex';
+
+            const iconCheckSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+            const iconTrashSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
+            const iconUndoSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>`;
+            const iconEditSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
             const ticketTag = pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '';
 
@@ -3579,11 +3688,17 @@
                 return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>`;
             };
 
-            const closeIconBtn = (title = 'Cancel') => `
-                <button id="tv-target-confirm-cancel" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
-            `;
+            const renderActionPair = ({ confirmBg, confirmSvg, confirmTitle, undoTitle }) => {
+                actionsEl.innerHTML = `
+                    <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
+                    <button id="tv-target-confirm-apply" type="button" title="${confirmTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${confirmBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${confirmSvg}</button>
+                `;
+            };
+
+            const queryBoth = (sel) => bar.querySelector(sel) || actionsEl.querySelector(sel);
 
             if (isSending) {
+                actionsEl.style.display = 'none';
                 const shortVia = String(pending.statusText || '').includes('WS') || String(pending.statusText || '').includes('WebSocket')
                     ? 'WS…'
                     : 'Sending…';
@@ -3600,14 +3715,15 @@
             }
 
             if (isDone) {
+                actionsEl.style.display = 'none';
                 const m = String(pending.statusText || '').match(/(\d+ms)/);
                 const shortDone = m ? `✓ ${m[1]}` : '✓ Done';
                 bar.innerHTML = `
                     <span style="padding:0 7px;height:100%;display:inline-flex;align-items:center;border-right:1px solid ${dividerColor};color:#089981;font-weight:700;font-size:10.5px;">${shortDone}</span>
-                    ${closeIconBtn('Dismiss')}
+                    <button id="tv-target-confirm-cancel" type="button" title="Dismiss" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
                     ${compactPriceHtml() || `<span style="padding:0 7px;">${ticketTag}</span>`}
                 `;
-                const btnClose = bar.querySelector('#tv-target-confirm-cancel');
+                const btnClose = queryBoth('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3615,11 +3731,12 @@
             }
 
             if (isErr) {
+                actionsEl.style.display = 'none';
                 bar.innerHTML = `
-                    ${closeIconBtn('Dismiss')}
+                    <button id="tv-target-confirm-cancel" type="button" title="Dismiss" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
                     <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
                 `;
-                const btnClose = bar.querySelector('#tv-target-confirm-cancel');
+                const btnClose = queryBoth('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3631,8 +3748,6 @@
                 const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-left:4px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Save</button>
-                    ${closeIconBtn('Cancel')}
                     <span style="padding:0 4px 0 6px;">${ticketTag}</span>
                     <span style="padding-right:3px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
                     <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:66px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
@@ -3640,12 +3755,18 @@
                     <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:6px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${errHint}
                 `;
+                renderActionPair({
+                    confirmBg: badgeColor,
+                    confirmSvg: iconCheckSvg,
+                    confirmTitle: 'Save SL / TP',
+                    undoTitle: 'Discard edit (Esc)'
+                });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 const tpInput = bar.querySelector('#tv-prot-inline-tp');
                 const slInput = bar.querySelector('#tv-prot-inline-sl');
-                const btnApply = bar.querySelector('#tv-target-confirm-apply');
-                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                const btnApply = queryBoth('#tv-target-confirm-apply');
+                const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._applyInlineBothConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 const bindKey = (inp) => {
@@ -3680,17 +3801,21 @@
                 const initVal = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : (pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : '');
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Apply</button>
-                    ${closeIconBtn('Cancel')}
                     <span style="padding-left:6px;">${ticketTag}</span>
                     <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:78px;height:15px;margin:0 5px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${errHint}
                 `;
+                renderActionPair({
+                    confirmBg: badgeColor,
+                    confirmSvg: iconCheckSvg,
+                    confirmTitle: 'Apply price',
+                    undoTitle: 'Discard edit (Esc)'
+                });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 const input = bar.querySelector('#tv-target-price-input');
-                const btnApply = bar.querySelector('#tv-target-confirm-apply');
-                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                const btnApply = queryBoth('#tv-target-confirm-apply');
+                const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._applyNumericEditorConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
                 if (input) {
@@ -3717,14 +3842,18 @@
 
             if (isClosePos || isCancelOrder) {
                 bar.innerHTML = `
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
-                    ${closeIconBtn('Keep')}
                     <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${textColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>
                 `;
+                renderActionPair({
+                    confirmBg: '#f23645',
+                    confirmSvg: iconTrashSvg,
+                    confirmTitle: isClosePos ? 'Confirm Close Position' : 'Confirm Cancel Order',
+                    undoTitle: 'Keep position / Dismiss'
+                });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
-                const btnApply = bar.querySelector('#tv-target-confirm-apply');
-                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                const btnApply = queryBoth('#tv-target-confirm-apply');
+                const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 return;
@@ -3735,18 +3864,22 @@
                 const summary = warnInfo.summaryText || `${nextStr} crosses market`;
                 const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
                 bar.innerHTML = `
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:#d97706;color:#fff;font-weight:700;font-size:11px;">Confirm</button>
-                    ${closeIconBtn('Cancel')}
-                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
                     <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${ticketTag}<span>${summary} (Mkt Exec)</span></span>
+                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>
                 `;
+                renderActionPair({
+                    confirmBg: '#d97706',
+                    confirmSvg: iconCheckSvg,
+                    confirmTitle: 'Confirm immediate market execution',
+                    undoTitle: 'Discard change (Esc)'
+                });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 this._refreshOrderGroupHighlight();
 
-                const btnEdit = bar.querySelector('#tv-target-confirm-edit');
-                const btnApply = bar.querySelector('#tv-target-confirm-apply');
-                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                const btnEdit = queryBoth('#tv-target-confirm-edit');
+                const btnApply = queryBoth('#tv-target-confirm-apply');
+                const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnEdit) {
                     btnEdit.onclick = () => {
                         pending.mode = returnEditMode;
@@ -3779,19 +3912,23 @@
                 : '';
 
             bar.innerHTML = `
-                <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${marketHintCheck ? '#d97706' : badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
-                ${closeIconBtn('Cancel')}
-                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
                 ${compactPriceHtml()}
                 ${marketHintTag}
+                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>
             `;
+            renderActionPair({
+                confirmBg: isDestructive ? '#f23645' : (marketHintCheck ? '#d97706' : badgeColor),
+                confirmSvg: isDestructive ? iconTrashSvg : iconCheckSvg,
+                confirmTitle: isDestructive ? 'Confirm Remove' : (pending.prevPrice > 0 ? 'Confirm Update' : 'Confirm Set'),
+                undoTitle: 'Undo / Discard modification (Esc)'
+            });
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
             this._refreshOrderGroupHighlight();
 
-            const btnEdit = bar.querySelector('#tv-target-confirm-edit');
-            const btnApply = bar.querySelector('#tv-target-confirm-apply');
-            const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+            const btnEdit = queryBoth('#tv-target-confirm-edit');
+            const btnApply = queryBoth('#tv-target-confirm-apply');
+            const btnCancel = queryBoth('#tv-target-confirm-cancel');
             if (btnEdit) {
                 btnEdit.onclick = () => {
                     pending.mode = 'edit';
@@ -3879,6 +4016,8 @@
             this._pendingTargetConfirm = null;
             const bar = document.getElementById('tv-target-confirm-bar');
             if (bar) bar.remove();
+            const actionsEl = document.getElementById('tv-target-confirm-actions');
+            if (actionsEl) actionsEl.remove();
             if (!pending) {
                 this._refreshOrderGroupHighlight();
                 return;
