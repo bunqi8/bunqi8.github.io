@@ -1830,15 +1830,30 @@ const Datafeed = {
                             const missingGapSec = Math.max(0, fetchToSec - tailFromSec);
                             const estimatedMissingBars = Math.ceil(missingGapSec / intervalSec) + 50;
                             const neededCount = Math.min(50000, Math.max(countBack || 500, estimatedMissingBars, 250));
-                            let tailBars = await window.MT5API.fetchBars(cleanSym, resolution, tailFromSec, fetchToSec, neededCount, accId);
-                            if ((!tailBars || tailBars.length === 0) && firstDataRequest) {
-                                await new Promise(r => setTimeout(r, 500));
-                                tailBars = await window.MT5API.fetchBars(cleanSym, resolution, tailFromSec, fetchToSec, neededCount, accId);
-                            }
-                            if (tailBars && tailBars.length > 0) {
-                                mt5Bars = window.MT5ParquetIndex.mergeBars(parquetBars, tailBars);
-                            } else {
+                            const tailPromise = window.MT5API.fetchBars(cleanSym, resolution, tailFromSec, fetchToSec, neededCount, accId);
+                            let tailBars = firstDataRequest
+                                ? await Promise.race([
+                                    tailPromise,
+                                    new Promise(r => setTimeout(() => r(null), 2500))
+                                ])
+                                : await tailPromise;
+                            if (tailBars === null) {
+                                // Bridge busy; render Parquet bars immediately rather than leaving a blank chart
                                 mt5Bars = parquetBars;
+                                tailPromise.catch(() => {});
+                            } else {
+                                if ((!tailBars || tailBars.length === 0) && firstDataRequest) {
+                                    await new Promise(r => setTimeout(r, 400));
+                                    tailBars = await Promise.race([
+                                        window.MT5API.fetchBars(cleanSym, resolution, tailFromSec, fetchToSec, neededCount, accId),
+                                        new Promise(r => setTimeout(() => r(null), 2500))
+                                    ]);
+                                }
+                                if (tailBars && tailBars.length > 0) {
+                                    mt5Bars = window.MT5ParquetIndex.mergeBars(parquetBars, tailBars);
+                                } else {
+                                    mt5Bars = parquetBars;
+                                }
                             }
                         } catch (_) {
                             mt5Bars = parquetBars;

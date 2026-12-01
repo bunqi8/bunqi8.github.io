@@ -1768,6 +1768,11 @@
             const hasBar = chartHasRenderedBars || !!(window._tvLastBar && window._tvLastBar[unifiedKey]);
 
             if (!hasBar) {
+                const nowMs = Date.now();
+                if (this._lastChartResetAt && (nowMs - this._lastChartResetAt) < 10000) {
+                    return;
+                }
+                this._lastChartResetAt = nowMs;
                 console.log(`[MT5API] 🔄 Recovering empty chart for ${currentSymbol} via resetData()...`);
                 try {
                     if (typeof chart.resetData === 'function') {
@@ -3941,7 +3946,7 @@
                     rangeParams = `&from=${Math.floor(from)}&to=${Math.ceil(to)}`;
                 }
                 const url = `${ep.url}/api/bars?symbol=${encodeURIComponent(cleanSym)}&resolution=${encodeURIComponent(resolution)}&count=${count}${rangeParams}${accParam}`;
-                const res = await fetch(url, { headers: this.getReqHeaders(ep) });
+                const res = await fetch(url, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(7000) });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 ep.status = 'online';
