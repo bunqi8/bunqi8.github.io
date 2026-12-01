@@ -4443,6 +4443,7 @@
                                 socket.send(JSON.stringify(handshake));
                             } catch (_) {}
                         }
+                        socket._wsAuthed = true;
 
                         // 3. Immediately sync positions & floating PnL on connection
                         this.fetchPositions().catch(() => {});
@@ -4637,6 +4638,39 @@
             this.wsSockets.clear();
             this.ws = null;
             this.ensureWebSocket();
+        }
+
+        async waitForWebSocketReady(endpointId, timeoutMs = 2200) {
+            const ep = (this.endpoints || []).find(e => e && e.id === endpointId);
+            if (!ep || !ep.enabled || ep.status === 'unauthorized' || this._isPlaceholderEndpointUrl(ep.url)) {
+                return false;
+            }
+            const existing = this.wsSockets && this.wsSockets.get(ep.id);
+            if (existing && existing.readyState === WebSocket.OPEN) {
+                return true;
+            }
+            if (ep._reconnectTimer) {
+                clearTimeout(ep._reconnectTimer);
+                ep._reconnectTimer = null;
+            }
+            if (this._decryptPromise && !this._secretsDecrypted) {
+                try { await Promise.race([this._decryptPromise, new Promise(r => setTimeout(r, 800))]); } catch (_) {}
+            }
+            this.ensureWebSocket();
+
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                const s = this.wsSockets && this.wsSockets.get(ep.id);
+                if (s && s.readyState === WebSocket.OPEN) {
+                    return true;
+                }
+                if (s && (s.readyState === WebSocket.CLOSING || s.readyState === WebSocket.CLOSED)) {
+                    break;
+                }
+                await new Promise(r => setTimeout(r, 25));
+            }
+            const finalSock = this.wsSockets && this.wsSockets.get(ep.id);
+            return Boolean(finalSock && finalSock.readyState === WebSocket.OPEN);
         }
 
         // --- WebSocket Request-Response (RPC) Protocol ---
@@ -5017,35 +5051,51 @@
                     }
                 };
 
-                // Ensure WebSocket is active so modifications travel over the persistent WS channel
+                const startedAt = Date.now();
+                let wsFallbackReason = '';
+
+                // Ensure WebSocket is open (await immediate handshake if reconnecting) so edits travel over WS
                 const sock = this.wsSockets && this.wsSockets.get(ep.id);
-                if (!sock || sock.readyState !== WebSocket.OPEN) {
-                    this.ensureWebSocket();
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) {
+                    wsReady = await this.waitForWebSocketReady(ep.id, 2200);
                 }
 
                 // 1. Primary path: instant WebSocket RPC (zero HTTP/CORS preflight round-trip)
-                try {
-                    const wsRes = await this.wsRequest(ep.id, {
-                        action: 'order_modify',
-                        account_id: targetAcc,
-                        ticket: Number(ticket),
-                        sl: safeSl,
-                        tp: safeTp
-                    }, 4500);
-                    if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
-                        if (wsRes.success) {
+                if (wsReady) {
+                    try {
+                        const wsRes = await this.wsRequest(ep.id, {
+                            action: 'order_modify',
+                            account_id: targetAcc,
+                            ticket: Number(ticket),
+                            sl: safeSl,
+                            tp: safeTp
+                        }, 4500);
+                        if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
                             const finalSl = wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl;
                             const finalTp = wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp;
-                            applyLocalPatch(finalSl, finalTp);
+                            if (wsRes.success) {
+                                applyLocalPatch(finalSl, finalTp);
+                            }
+                            return {
+                                ...wsRes,
+                                sl: finalSl,
+                                tp: finalTp,
+                                transport: 'websocket',
+                                latencyMs: Date.now() - startedAt
+                            };
                         }
-                        return wsRes;
+                    } catch (wsErr) {
+                        wsFallbackReason = wsErr.message || 'WS RPC failed';
+                        console.warn('[MT5API] WS modifyPosition fallback to HTTP:', wsFallbackReason);
                     }
-                } catch (wsErr) {
-                    console.warn('[MT5API] WS modifyPosition fallback to HTTP:', wsErr.message);
+                } else {
+                    wsFallbackReason = `WebSocket unavailable for ${ep.name || ep.id}`;
+                    console.warn('[MT5API] WS modifyPosition fallback to HTTP:', wsFallbackReason);
                 }
 
-                // 2. HTTP REST fallback (only when WebSocket is disconnected)
-                if (!ep.url) return { success: false, error: 'Bridge URL offline' };
+                // 2. HTTP REST fallback (only when WebSocket is unavailable or timed out)
+                if (!ep.url) return { success: false, error: 'Bridge URL offline', transport: 'none', wsReason: wsFallbackReason };
                 const res = await fetch(`${ep.url}/api/orders/modify`, {
                     method: 'POST',
                     headers: this.getReqHeaders(ep),
@@ -5057,13 +5107,20 @@
                     })
                 });
                 const data = await res.json();
+                const finalSl = (data && data.sl !== undefined) ? Number(data.sl) : safeSl;
+                const finalTp = (data && data.tp !== undefined) ? Number(data.tp) : safeTp;
                 if (data && data.success) {
-                    const finalSl = data.sl !== undefined ? Number(data.sl) : safeSl;
-                    const finalTp = data.tp !== undefined ? Number(data.tp) : safeTp;
                     applyLocalPatch(finalSl, finalTp);
                 }
                 this.fetchPositions(targetAcc).catch(() => {});
-                return data;
+                return {
+                    ...(data || { success: false }),
+                    sl: finalSl,
+                    tp: finalTp,
+                    transport: 'http_fallback',
+                    wsReason: wsFallbackReason,
+                    latencyMs: Date.now() - startedAt
+                };
             } catch (e) {
                 return { success: false, error: e.message };
             }
