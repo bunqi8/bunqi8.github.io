@@ -224,7 +224,21 @@
         }
 
         getMarketType(symbol = '') {
-            const sym = String(symbol || (window.TradeUI && window.TradeUI.currentSymbol) || '').toUpperCase();
+            let liveSym = symbol;
+            if (!liveSym) {
+                try {
+                    if (window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
+                        liveSym = window.tvWidget.activeChart().symbol();
+                    }
+                } catch (_) {}
+            }
+            if (!liveSym && window.TradeUI && window.TradeUI.currentSymbol) {
+                liveSym = window.TradeUI.currentSymbol;
+            }
+            if (!liveSym && typeof window !== 'undefined' && window.location && window.location.search) {
+                try { liveSym = new URLSearchParams(window.location.search).get('symbol') || ''; } catch (_) {}
+            }
+            const sym = String(liveSym || '').toUpperCase();
             if (sym.includes('NSE:') || sym.includes('BSE:') || sym.includes('MCX:') || 
                 sym.includes('NIFTY') || sym.includes('BANKNIFTY') || sym.includes('FINNIFTY') || 
                 sym.includes('SENSEX') || sym.includes('RELIANCE') || sym.includes('TCS') || sym.includes('INFY')) {

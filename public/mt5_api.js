@@ -1364,8 +1364,8 @@
                     await this.fetchPositions();
                 } catch (_) {}
 
-                // 4. Trigger active chart recovery & candle gap backfill
-                this.refreshActiveChart(isMajorWake);
+                // 4. Trigger non-destructive chart recovery (seamless tick backfill; no white-screen wipe)
+                this.refreshActiveChart(false);
             } finally {
                 setTimeout(() => {
                     this._isSelfHealing = false;
@@ -1670,7 +1670,12 @@
             // Auto-heal accounts that have local browser vault password but missing Bridge DPAPI (after broker verification)
             this.checkAndAutoHealLocalVaults().catch(() => {});
 
-            // Sync positions for active account
+            // Sync positions immediately from matched active account cache before network fetch resolves
+            const curActiveSync = this.getActiveAccount();
+            if (curActiveSync && Array.isArray(curActiveSync.positions) && curActiveSync.positions.length > 0) {
+                this.positions = [...curActiveSync.positions];
+                this.notifyPositionListeners(this.positions);
+            }
             if (this.activeAccountId) {
                 this.fetchPositions(this.activeAccountId);
             }
@@ -1703,26 +1708,22 @@
 
             this.ensureWebSocket();
 
-            // Self-Healing Chart Recovery: If chart has no bars rendered (initial race condition / stalled chart), or forceReset requested:
-            const unifiedKey = `${cleanTicker}_${this.activeResolution || '1'}`;
-            const hasBar = !!(window._tvLastBar && window._tvLastBar[unifiedKey]);
-            if (!hasBar || forceReset) {
-                console.log(`[MT5API] 🔄 Auto-healing chart for ${currentSymbol} via resetData()...`);
-                if (forceReset) {
-                    if (window._barsCache) {
-                        for (const k in window._barsCache) {
-                            if (k.toUpperCase().includes(cleanTicker)) delete window._barsCache[k];
-                        }
-                    }
-                    if (window._tvLastBar) {
-                        for (const k in window._tvLastBar) {
-                            if (k.toUpperCase().includes(cleanTicker)) delete window._tvLastBar[k];
-                        }
-                    }
-                    if (window.tvWidget && typeof window.tvWidget.resetCache === 'function') {
-                        try { window.tvWidget.resetCache(); } catch (_) {}
-                    }
+            // Check whether bars are ALREADY rendered on the live chart canvas.
+            // Never wipe a rendered chart white with resetData()/resetCache() during auto-heal or tab wake;
+            // let live WebSocket ticks + silent gap backfill update candles in-place without losing UI state.
+            let chartHasRenderedBars = false;
+            try {
+                const ms = chart._chartWidget?.model?.()?.mainSeries?.();
+                const bars = ms && typeof ms.bars === 'function' ? ms.bars() : null;
+                if (bars && typeof bars.size === 'function' && bars.size() > 0) {
+                    chartHasRenderedBars = true;
                 }
+            } catch (_) {}
+            const unifiedKey = `${cleanTicker}_${this.activeResolution || '1'}`;
+            const hasBar = chartHasRenderedBars || !!(window._tvLastBar && window._tvLastBar[unifiedKey]);
+
+            if (!hasBar) {
+                console.log(`[MT5API] 🔄 Recovering empty chart for ${currentSymbol} via resetData()...`);
                 try {
                     if (typeof chart.resetData === 'function') {
                         chart.resetData();
@@ -1730,6 +1731,12 @@
                         chart.setSymbol(currentSymbol);
                     }
                 } catch (_) {}
+            } else {
+                // Silent in-place wake: ensure live tick stream is active (datafeed.js backfills any missed gap bars silently)
+                this.triggerSelfHealingTickRecovery();
+                if (this.activeAccountId) {
+                    this.fetchPositions(this.activeAccountId).catch(() => {});
+                }
             }
         }
 
@@ -1770,11 +1777,11 @@
                 if (isNowConnected) {
                     clearInterval(this._accountConnectingWatcherTimer);
                     this._accountConnectingWatcherTimer = null;
-                    console.log(`[MT5API] ✨ Auto-healer: Account #${acc.login} (${acc.server}) is now CONNECTED! Auto-refreshing chart feed...`);
+                    console.log(`[MT5API] ✨ Auto-healer: Account #${acc.login} (${acc.server}) is now CONNECTED! Resuming live stream...`);
                     if (window.MT5UI && typeof window.MT5UI.showChartConnectedBanner === 'function') {
                         window.MT5UI.showChartConnectedBanner(acc);
                     }
-                    this.refreshActiveChart(true);
+                    this.refreshActiveChart(false);
                     this.notifyAccountListeners();
                     return;
                 }
@@ -4448,10 +4455,16 @@
                                 if (curActive) {
                                     const activeEp = this.getEndpointForAccount(curActive.id);
                                     if (!activeEp || activeEp.id === ep.id) {
-                                        const activePos = newPositions.filter(p => this._matchesPositionAccount(p, curActive));
-                                        const effectiveActive = this.processPositionDiff(curActive.id, activePos);
-                                        curActive.positions = effectiveActive;
-                                        this.positions = effectiveActive;
+                                        const matchedAcc = epAccounts.find(a => String(a.id) === String(curActive.id));
+                                        let activePos;
+                                        if (matchedAcc) {
+                                            activePos = matchedAcc.positions || [];
+                                        } else {
+                                            const rawActivePos = newPositions.filter(p => this._matchesPositionAccount(p, curActive));
+                                            activePos = this.processPositionDiff(curActive.id, rawActivePos);
+                                        }
+                                        curActive.positions = activePos;
+                                        this.positions = activePos;
                                         this._persistAccountsCache();
                                         this.notifyPositionListeners(this.positions);
                                     }
@@ -4681,9 +4694,9 @@
 
             const isNowActiveConnected = Boolean(curActive && curActive.is_connected);
 
-            // Auto-heal chart if active feed account transitioned to connected via WebSocket broadcast
+            // Auto-heal chart silently if active feed account transitioned to connected via WebSocket broadcast
             if (!wasPrevActiveConnected && isNowActiveConnected && curActive) {
-                console.log(`[MT5API] ✨ WebSocket pushed live connection for #${curActive.login} (${curActive.server})! Auto-healing chart...`);
+                console.log(`[MT5API] ✨ WebSocket pushed live connection for #${curActive.login} (${curActive.server})! Resuming live feed...`);
                 if (this._accountConnectingWatcherTimer) {
                     clearInterval(this._accountConnectingWatcherTimer);
                     this._accountConnectingWatcherTimer = null;
@@ -4691,7 +4704,7 @@
                 if (window.MT5UI && typeof window.MT5UI.showChartConnectedBanner === 'function') {
                     window.MT5UI.showChartConnectedBanner(curActive);
                 }
-                this.refreshActiveChart(true);
+                this.refreshActiveChart(false);
             }
 
             this.notifyAccountListeners();

@@ -105,7 +105,20 @@
             this.historySubFilter = 'all'; // 'all', 'filled', 'cancelled', 'rejected'
 
             // Live State (Live Candle / Quote Data)
-            this.currentSymbol = 'NIFTY50-INDEX';
+            let initialSym = 'NIFTY50-INDEX';
+            try {
+                if (window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
+                    const cSym = window.tvWidget.activeChart().symbol();
+                    if (cSym) initialSym = String(cSym).trim();
+                }
+            } catch (_) {}
+            if (initialSym === 'NIFTY50-INDEX') {
+                try {
+                    const uSym = new URLSearchParams(window.location.search).get('symbol');
+                    if (uSym) initialSym = uSym.trim();
+                } catch (_) {}
+            }
+            this.currentSymbol = initialSym;
             this.currentBid = 22811.35;
             this.currentAsk = 22811.85;
             this.lastLiveCandlePrice = null;
@@ -466,29 +479,47 @@
 
         detectSymbolChange() {
             try {
-                const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
-                if (iframe && iframe.contentDocument) {
-                    const titleBtn = iframe.contentDocument.querySelector('button[aria-label="Change symbol"]') ||
-                                     iframe.contentDocument.querySelector('.title-YTFIJ62h');
-                    if (titleBtn && titleBtn.innerText) {
-                        const newSym = titleBtn.innerText.trim();
-                        if (newSym && newSym !== this.currentSymbol) {
-                            this.currentSymbol = newSym;
-                            this._hasBrokerBidAsk = false;
-                            if (window.MT5API && window.MT5API.isMt5Symbol(newSym)) {
-                                window.MT5API.subscribeQuotes(newSym, this._mt5TickHandler);
-                            }
-                            this.lastLiveCandlePrice = null; // Reset for new symbol so live datafeed populates it
-                            this._waitingForDataLoaded = false;
-                            this.clearAllNativeChartLines();
-                            this.syncNativeChartLines();
-                            this.renderHeader();
-                            this.updatePrices();
-                            this.renderOnChartWidget();
-                            if (this.isOrderTicketOpen) this.renderSideOrderTicket();
-                            if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                let newSym = '';
+                try {
+                    if (window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
+                        const cSym = window.tvWidget.activeChart().symbol();
+                        if (cSym) newSym = String(cSym).trim();
+                    }
+                } catch (_) {}
+                if (!newSym) {
+                    const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
+                    if (iframe && iframe.contentDocument) {
+                        const titleBtn = iframe.contentDocument.querySelector('button[aria-label="Change symbol"]') ||
+                                         iframe.contentDocument.querySelector('.title-YTFIJ62h');
+                        if (titleBtn && titleBtn.innerText) {
+                            newSym = titleBtn.innerText.trim();
                         }
                     }
+                }
+                if (newSym && newSym !== this.currentSymbol) {
+                    this.currentSymbol = newSym;
+                    this._hasBrokerBidAsk = false;
+                    if (window.MT5API && window.MT5API.isMt5Symbol(newSym)) {
+                        window.MT5API.subscribeQuotes(newSym, this._mt5TickHandler);
+                    }
+                    this.lastLiveCandlePrice = null; // Reset for new symbol so live datafeed populates it
+                    this._waitingForDataLoaded = false;
+                    const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(newSym) : 'paper';
+                    if (activeBrokerKey === 'paper' && window.PaperTrading) {
+                        this.positions = window.PaperTrading.getPositions();
+                    } else if (activeBrokerKey === 'mt5' && window.MT5API) {
+                        this.positions = Array.isArray(window.MT5API.positions) ? [...window.MT5API.positions] : [];
+                    } else {
+                        this.positions = [];
+                    }
+                    this.clearAllNativeChartLines();
+                    this.syncNativeChartLines();
+                    this.renderHeader();
+                    this.updatePrices();
+                    this.renderOnChartWidget();
+                    if (this.isOrderTicketOpen) this.renderSideOrderTicket();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                    this.updateBottomLauncherBadge();
                 }
             } catch (_) {}
         }
@@ -1294,9 +1325,15 @@
 
             const currentSym = (this.currentSymbol || '').split(':').pop().toUpperCase().trim();
             const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol) : 'paper';
-            const allPositions = activeBrokerKey === 'paper'
-                ? (window.PaperTrading ? window.PaperTrading.getPositions() : [])
-                : (this.positions || []);
+            let allPositions;
+            if (activeBrokerKey === 'paper') {
+                allPositions = window.PaperTrading ? window.PaperTrading.getPositions() : [];
+            } else {
+                if (activeBrokerKey === 'mt5' && window.MT5API && Array.isArray(window.MT5API.positions) && (!this.positions || this.positions.length === 0) && window.MT5API.positions.length > 0) {
+                    this.positions = [...window.MT5API.positions];
+                }
+                allPositions = this.positions || [];
+            }
             const symPositions = (allPositions || []).filter(p => {
                 const pSym = (p && p.symbol) ? String(p.symbol).split(':').pop().toUpperCase().trim() : '';
                 return pSym === currentSym;
@@ -1316,14 +1353,6 @@
             }
 
             // Synchronize active position lines
-            let modelToolSet = null;
-            try {
-                const model = chart._chartWidget?.model?.()?.model?.();
-                if (model && typeof model.allLineTools === 'function') {
-                    modelToolSet = new Set(model.allLineTools());
-                }
-            } catch (_) {}
-
             for (const pos of symPositions) {
                 let data = this.nativeLines.get(pos.ticket);
                 if (!data) {
@@ -1345,16 +1374,6 @@
                         lastSl: null
                     };
                     this.nativeLines.set(pos.ticket, data);
-                } else if (modelToolSet) {
-                    if (data.posLine && data.posLine._line && !modelToolSet.has(data.posLine._line)) {
-                        data.posLine = null; data.posConfigured = false; data.lastPrice = null; data.lastPnl = null; data.lastLots = null;
-                    }
-                    if (data.tpLine && data.tpLine._line && !modelToolSet.has(data.tpLine._line)) {
-                        data.tpLine = null; data.tpConfigured = false; data.lastTp = null;
-                    }
-                    if (data.slLine && data.slLine._line && !modelToolSet.has(data.slLine._line)) {
-                        data.slLine = null; data.slConfigured = false; data.lastSl = null;
-                    }
                 }
 
                 // Position Line
