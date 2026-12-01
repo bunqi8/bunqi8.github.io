@@ -1340,6 +1340,7 @@
             if (targetType === 'tp') {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
+                this._removeTargetDecoyLine(data, 'tp');
                 if (session.startTargetTp > 0 && data.tpLine) {
                     data.lastTp = session.startTargetTp;
                     const txt = this._formatTpText(pos, session.startTargetTp);
@@ -1359,6 +1360,7 @@
             } else if (targetType === 'sl') {
                 data.pendingSlPrice = null;
                 data.pendingSlCancel = false;
+                this._removeTargetDecoyLine(data, 'sl');
                 if (session.startTargetSl > 0 && data.slLine) {
                     data.lastSl = session.startTargetSl;
                     const txt = this._formatSlText(pos, session.startTargetSl);
@@ -1431,6 +1433,9 @@
 
             const data = session.data;
             if (nextType === 'tp') {
+                if (session.startTargetTp > 0 && rounded !== session.startTargetTp) {
+                    this._ensureTargetDecoyLine(data, curPos, 'tp');
+                }
                 data.pendingTpCancel = false;
                 data.pendingTpPrice = rounded;
                 if (data.tpLine) {
@@ -1447,6 +1452,9 @@
                     this._isDraggingTargetLine = true;
                 }
             } else {
+                if (session.startTargetSl > 0 && rounded !== session.startTargetSl) {
+                    this._ensureTargetDecoyLine(data, curPos, 'sl');
+                }
                 data.pendingSlCancel = false;
                 data.pendingSlPrice = rounded;
                 if (data.slLine) {
@@ -1794,6 +1802,7 @@
                     try { if (data.posLine) data.posLine.remove(); } catch (_) {}
                     try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
                     try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                    this._removeTargetDecoyLine(data);
                     this.nativeLines.delete(ticket);
                 }
             }
@@ -1807,9 +1816,13 @@
                         posLine: null,
                         tpLine: null,
                         slLine: null,
+                        tpDecoyLine: null,
+                        slDecoyLine: null,
                         creatingPos: false,
                         creatingTp: false,
                         creatingSl: false,
+                        creatingTpDecoy: false,
+                        creatingSlDecoy: false,
                         posConfigured: false,
                         tpConfigured: false,
                         slConfigured: false,
@@ -2687,6 +2700,76 @@
             }
         }
 
+        _ensureTargetDecoyLine(data, curPos, targetType) {
+            if (!data || data.destroyed || !curPos) return;
+            const isTp = targetType === 'tp';
+            const origPrice = isTp ? Number(curPos.tp || 0) : Number(curPos.sl || 0);
+            if (!(origPrice > 0)) return;
+            const lineKey = isTp ? 'tpDecoyLine' : 'slDecoyLine';
+            const creatingKey = isTp ? 'creatingTpDecoy' : 'creatingSlDecoy';
+            if (data[lineKey] || data[creatingKey]) return;
+
+            const chart = window.tvWidget
+                ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                : null;
+            if (!chart || typeof chart.createOrderLine !== 'function') return;
+
+            const epoch = this._lineEpoch;
+            data[creatingKey] = true;
+            chart.createOrderLine().then(decoy => {
+                data[creatingKey] = false;
+                if (!decoy) return;
+                const latestPos = data.pos || curPos;
+                const latestOrig = isTp ? Number(latestPos.tp || 0) : Number(latestPos.sl || 0);
+                const pendingMatch = this._pendingTargetConfirm
+                    && this._pendingTargetConfirm.ticket === latestPos.ticket
+                    && this._pendingTargetConfirm.field === targetType
+                    && this._pendingTargetConfirm.status === 'idle';
+                const dragActive = this._isDraggingTargetLine
+                    || (this._posDragSession && this._posDragSession.activated && this._posDragSession.activeTargetType === targetType);
+                if (data.destroyed || epoch !== this._lineEpoch || !(latestOrig > 0) || (!dragActive && !pendingMatch)) {
+                    try { decoy.remove(); } catch (_) {}
+                    return;
+                }
+                this._markLineNonPersistent(decoy);
+                data[lineKey] = decoy;
+                const isBuy = String(latestPos.type || 'BUY').toUpperCase() === 'BUY';
+                const ghostColor = isTp ? 'rgba(8, 153, 129, 0.5)' : 'rgba(242, 54, 69, 0.5)';
+                const txt = isTp ? this._formatTpText(latestPos, latestOrig) : this._formatSlText(latestPos, latestOrig);
+                try {
+                    decoy
+                        .setDirection(isBuy ? 'sell' : 'buy')
+                        .setPrice(latestOrig)
+                        .setText(txt)
+                        .setQuantity(String(latestPos.lots))
+                        .setLineStyle(2) // Dotted anchor at original level
+                        .setLineWidth(1)
+                        .setExtendLeft(true)
+                        .setCancellable(false)
+                        .setEditable(false)
+                        .setTooltip('Original level before drag');
+                    this._styleOrderTargetLine(decoy, ghostColor);
+                } catch (_) {}
+            }).catch(() => {
+                data[creatingKey] = false;
+            });
+        }
+
+        _removeTargetDecoyLine(data, targetType = null) {
+            if (!data) return;
+            const removeOne = (isTp) => {
+                const lineKey = isTp ? 'tpDecoyLine' : 'slDecoyLine';
+                const creatingKey = isTp ? 'creatingTpDecoy' : 'creatingSlDecoy';
+                data[creatingKey] = false;
+                if (data[lineKey]) {
+                    try { data[lineKey].remove(); } catch (_) {}
+                    data[lineKey] = null;
+                }
+            };
+            if (!targetType || targetType === 'tp') removeOne(true);
+            if (!targetType || targetType === 'sl') removeOne(false);
+        }
+
         _onTargetLineMoving(data, fallbackPos, targetType, lineObj) {
             if (!lineObj || !data || data.destroyed) return;
             const curPos = data.pos || fallbackPos;
@@ -2699,14 +2782,28 @@
             if (rawPrice && rawPrice > 0) {
                 const nextPrice = this._roundTargetPrice(rawPrice, curPos.symbol);
                 if (nextPrice > 0) {
+                    const origPrice = targetType === 'tp' ? Number(curPos.tp || 0) : Number(curPos.sl || 0);
+                    if (origPrice > 0 && nextPrice !== this._roundTargetPrice(origPrice, curPos.symbol)) {
+                        this._ensureTargetDecoyLine(data, curPos, targetType);
+                    }
                     if (targetType === 'tp') {
                         data.pendingTpCancel = false;
                         data.pendingTpPrice = nextPrice;
                         data.lastTp = rawPrice;
+                        const txt = this._formatTpText(curPos, nextPrice);
+                        if (data.lastTpText !== txt) {
+                            data.lastTpText = txt;
+                            try { lineObj.setText(txt); } catch (_) {}
+                        }
                     } else {
                         data.pendingSlCancel = false;
                         data.pendingSlPrice = nextPrice;
                         data.lastSl = rawPrice;
+                        const txt = this._formatSlText(curPos, nextPrice);
+                        if (data.lastSlText !== txt) {
+                            data.lastSlText = txt;
+                            try { lineObj.setText(txt); } catch (_) {}
+                        }
                     }
                 }
             }
@@ -3221,6 +3318,27 @@
                 const sameKey = `${curPos.ticket}:${field}`;
                 if (this._pendingTargetConfirm && this._pendingTargetConfirm.key === sameKey) {
                     this._dismissTargetConfirmBar({ revert: true });
+                } else {
+                    this._removeTargetDecoyLine(data, field);
+                    if (isTpEdit) {
+                        data.pendingTpPrice = null;
+                        data.pendingTpCancel = false;
+                        if (prevPrice > 0 && data.tpLine) {
+                            const txt = this._formatTpText(curPos, prevPrice);
+                            data.lastTp = prevPrice;
+                            data.lastTpText = txt;
+                            try { data.tpLine.setPrice(prevPrice); data.tpLine.setText(txt); } catch (_) {}
+                        }
+                    } else {
+                        data.pendingSlPrice = null;
+                        data.pendingSlCancel = false;
+                        if (prevPrice > 0 && data.slLine) {
+                            const txt = this._formatSlText(curPos, prevPrice);
+                            data.lastSl = prevPrice;
+                            data.lastSlText = txt;
+                            try { data.slLine.setPrice(prevPrice); data.slLine.setText(txt); } catch (_) {}
+                        }
+                    }
                 }
                 return;
             }
@@ -3666,6 +3784,7 @@
                 }
             }
 
+            this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
             if (isTpEdit) {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
@@ -3713,6 +3832,7 @@
             const { data, fallbackPos, isTpEdit, prevPrice } = pending;
             if (!data) return;
 
+            this._removeTargetDecoyLine(data, pending.actionType === 'edit_both' ? null : (isTpEdit ? 'tp' : 'sl'));
             if (isTpEdit) {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
@@ -4168,6 +4288,8 @@
                     collectAdapter(data.posLine);
                     collectAdapter(data.tpLine);
                     collectAdapter(data.slLine);
+                    collectAdapter(data.tpDecoyLine);
+                    collectAdapter(data.slDecoyLine);
                 }
                 for (const data of this.nativeOrderLines.values()) {
                     if (!data || data.destroyed) continue;
@@ -4208,6 +4330,7 @@
                 try { if (data.posLine) data.posLine.remove(); } catch (_) {}
                 try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
                 try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                this._removeTargetDecoyLine(data);
             }
             this.nativeLines.clear();
 
