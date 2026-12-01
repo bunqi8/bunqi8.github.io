@@ -1885,6 +1885,273 @@
             } catch (_) {}
         }
 
+        _getConfirmBarAnchor(lineObj, barEl = null) {
+            try {
+                if (!lineObj) return null;
+                const metrics = this._getLineCanvasHitMetrics(lineObj);
+                if (!metrics || !Number.isFinite(metrics.y)) return null;
+
+                const iframe = document.querySelector('#tv_chart_container iframe')
+                    || document.querySelector('iframe[id^="tradingview_"]')
+                    || document.querySelector('iframe');
+                if (!iframe) return null;
+
+                let iframeDoc = null;
+                try { iframeDoc = iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document); } catch (_) {}
+                if (!iframeDoc) return null;
+
+                const chart = window.tvWidget
+                    ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                    : null;
+                const paneWidgets = chart && chart._chartWidget && chart._chartWidget._paneWidgets;
+                let canvas = null;
+                if (Array.isArray(paneWidgets) && paneWidgets.length > 0) {
+                    const pw = metrics.pane
+                        ? paneWidgets.find(p => p._state === metrics.pane)
+                        : paneWidgets[0];
+                    canvas = pw && (typeof pw.canvas === 'function' ? pw.canvas() : pw._canvas);
+                }
+                if (!canvas) canvas = iframeDoc.querySelector('canvas');
+                if (!canvas || typeof canvas.getBoundingClientRect !== 'function') return null;
+
+                const iframeRect = iframe.getBoundingClientRect();
+                const canvasRect = canvas.getBoundingClientRect();
+                const barRect = (barEl && typeof barEl.getBoundingClientRect === 'function')
+                    ? barEl.getBoundingClientRect()
+                    : null;
+                const barW = (barRect && barRect.width > 0) ? barRect.width : 350;
+                const barH = (barRect && barRect.height > 0) ? barRect.height : 38;
+
+                const lineScreenY = iframeRect.top + canvasRect.top + metrics.y;
+                const paneLeft = iframeRect.left + canvasRect.left;
+                const paneRight = paneLeft + canvasRect.width;
+
+                // Place immediately above the line; flip just below if near the top edge
+                const minTop = Math.max(8, iframeRect.top + 8);
+                let top = Math.round(lineScreenY - barH - 12);
+                if (top < minTop) {
+                    top = Math.round(lineScreenY + 12);
+                }
+
+                // Align near badge horizontally while staying strictly inside chart pane & viewport
+                const badgeMid = (metrics.cache && Number.isFinite(metrics.cache.left) && Number.isFinite(metrics.cache.right))
+                    ? (paneLeft + (metrics.cache.left + metrics.cache.right) / 2)
+                    : (paneLeft + canvasRect.width * 0.5);
+                const minLeft = Math.max(8, paneLeft + 8);
+                const maxLeft = Math.max(minLeft, Math.min(paneRight, (window.innerWidth || paneRight)) - barW - 8);
+                const left = Math.round(Math.max(minLeft, Math.min(maxLeft, badgeMid - barW / 2)));
+
+                return { top, left };
+            } catch (_) {
+                return null;
+            }
+        }
+
+        _onTargetLineMoving(data, fallbackPos, targetType, lineObj) {
+            if (!lineObj || !data || data.destroyed) return;
+            const curPos = data.pos || fallbackPos;
+            if (!curPos) return;
+            const rawPrice = lineObj.getPrice();
+            if (!rawPrice || rawPrice <= 0) return;
+            const nextPrice = this._roundTargetPrice(rawPrice, curPos.symbol);
+            if (!(nextPrice > 0)) return;
+
+            this._isDraggingTargetLine = true;
+            if (targetType === 'tp') {
+                data.pendingTpCancel = false;
+                data.pendingTpPrice = nextPrice;
+                const label = this._formatTpText(curPos, nextPrice);
+                data.lastTp = nextPrice;
+                data.lastTpText = label;
+                try { lineObj.setText(label); } catch (_) {}
+            } else {
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = nextPrice;
+                const label = this._formatSlText(curPos, nextPrice);
+                data.lastSl = nextPrice;
+                data.lastSlText = label;
+                try { lineObj.setText(label); } catch (_) {}
+            }
+
+            // Hide any visible confirmation pill while dragging so candles/price remain completely clear
+            const bar = document.getElementById('tv-target-confirm-bar');
+            if (bar) bar.style.display = 'none';
+        }
+
+        _queueClosePositionConfirm(data, fallbackPos, lineObj) {
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!curPos) return;
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            const key = `${curPos.ticket}:close_position`;
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            this._pendingTargetConfirm = {
+                actionType: 'close_position',
+                key,
+                ticket: curPos.ticket,
+                data,
+                fallbackPos: curPos,
+                lineObj: lineObj || (data && data.posLine) || null,
+                isTpEdit: false,
+                prevPrice: Number(curPos.open_price || 0),
+                nextPrice: 0,
+                mode: 'confirm',
+                status: 'idle',
+                statusText: '',
+                decimals: this._getSymbolDecimals(curPos.symbol)
+            };
+            this._renderTargetConfirmBar();
+        }
+
+        _queueCancelOrderConfirm(data, ord, lineObj) {
+            if (!ord) return;
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            const key = `${ord.ticket}:cancel_order`;
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            this._pendingTargetConfirm = {
+                actionType: 'cancel_order',
+                key,
+                ticket: ord.ticket,
+                ord,
+                data,
+                lineObj: lineObj || (data && data.line) || null,
+                isTpEdit: false,
+                prevPrice: Number(ord.price || 0),
+                nextPrice: 0,
+                mode: 'confirm',
+                status: 'idle',
+                statusText: '',
+                decimals: this._getSymbolDecimals(ord.symbol || this.currentSymbol)
+            };
+            this._renderTargetConfirmBar();
+        }
+
+        async _executeClosePosition(pending) {
+            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            if (!curPos || !window.TradingEngine) return;
+
+            const activeBrokerKey = (typeof window.TradingEngine.getActiveBrokerKey === 'function')
+                ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
+                : 'paper';
+            let statusMsg = 'Closing position…';
+            if (activeBrokerKey === 'mt5' && window.MT5API) {
+                const ep = window.MT5API.getEndpointForAccount(curPos.account_id);
+                const sock = ep && window.MT5API.wsSockets && window.MT5API.wsSockets.get(ep.id);
+                statusMsg = (sock && sock.readyState === WebSocket.OPEN)
+                    ? 'Closing via WebSocket…'
+                    : 'Connecting WebSocket & closing…';
+            }
+            pending.status = 'sending';
+            pending.statusText = statusMsg;
+            this._renderTargetConfirmBar();
+
+            try {
+                const t0 = Date.now();
+                const res = await window.TradingEngine.closePosition({
+                    ticket: curPos.ticket,
+                    accountId: curPos.account_id
+                });
+                if (res && res.success === false) {
+                    throw new Error(res.error || 'Broker rejected position close');
+                }
+                const elapsed = Number.isFinite(res && res.latencyMs) ? res.latencyMs : (Date.now() - t0);
+                const via = (res && res.transport === 'websocket')
+                    ? `Closed via WS · ${elapsed}ms`
+                    : (res && res.transport === 'http_fallback'
+                        ? `Closed via HTTP (${res.wsReason || 'WS offline'}) · ${elapsed}ms`
+                        : `Closed · ${elapsed}ms`);
+
+                this.logActivity('Position Closed', `Ticket #${curPos.ticket} (${via})`);
+                this.syncNativeChartLines();
+                if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'done';
+                    pending.statusText = via;
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) {
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    }, 2200);
+                }
+            } catch (err) {
+                const msg = String((err && err.message) || err);
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'error';
+                    pending.statusText = msg;
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) {
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    }, 4800);
+                } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                    window.FyersAPI.showToast(`Close position failed: ${msg}`, 'error');
+                }
+            }
+        }
+
+        async _executeCancelOrder(pending) {
+            const ord = pending.ord;
+            if (!ord) return;
+            pending.status = 'sending';
+            pending.statusText = 'Cancelling order…';
+            this._renderTargetConfirmBar();
+
+            try {
+                const t0 = Date.now();
+                let res = null;
+                if (window.TradingEngine) {
+                    res = await window.TradingEngine.cancelOrder(ord.ticket);
+                } else if (window.PaperTrading) {
+                    res = await window.PaperTrading.cancelOrder(ord.ticket);
+                }
+                if (res && res.success === false) {
+                    throw new Error(res.error || 'Failed to cancel pending order');
+                }
+                const elapsed = Date.now() - t0;
+                this.logActivity('Order Cancelled', `Order #${ord.ticket} (${elapsed}ms)`);
+                this.syncNativeChartLines();
+                if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'done';
+                    pending.statusText = `Cancelled · ${elapsed}ms`;
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) {
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    }, 2000);
+                }
+            } catch (err) {
+                const msg = String((err && err.message) || err);
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'error';
+                    pending.statusText = msg;
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) {
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    }, 4800);
+                }
+            }
+        }
+
         _openTargetPriceEditor(data, fallbackPos, targetType, lineObj) {
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos || !data) return;
@@ -1905,10 +2172,12 @@
             }
 
             this._pendingTargetConfirm = {
+                actionType: 'modify_target',
                 key,
                 ticket: curPos.ticket,
                 data,
                 fallbackPos: curPos,
+                lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
                 field: targetType,
                 isTpEdit,
                 prevPrice,
@@ -1985,6 +2254,7 @@
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos || !data) return;
 
+            this._isDraggingTargetLine = false;
             const isTpEdit = tp !== undefined;
             const field = isTpEdit ? 'tp' : 'sl';
             const decimals = this._getSymbolDecimals(curPos.symbol);
@@ -1992,7 +2262,13 @@
             const rawNext = isTpEdit ? tp : sl;
             const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curPos.symbol);
 
-            if (!opts.isDraft && nextPrice === prevPrice) return;
+            if (!opts.isDraft && nextPrice === prevPrice) {
+                const sameKey = `${curPos.ticket}:${field}`;
+                if (this._pendingTargetConfirm && this._pendingTargetConfirm.key === sameKey) {
+                    this._dismissTargetConfirmBar({ revert: true });
+                }
+                return;
+            }
 
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
@@ -2034,10 +2310,12 @@
             }
 
             this._pendingTargetConfirm = {
+                actionType: 'modify_target',
                 key,
                 ticket: curPos.ticket,
                 data,
                 fallbackPos: curPos,
+                lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
                 field,
                 isTpEdit,
                 prevPrice,
@@ -2051,6 +2329,28 @@
 
             this._syncMissingProtectionPills();
             this._renderTargetConfirmBar();
+        }
+
+        _positionTargetConfirmBar(bar, pending) {
+            if (!bar || !pending) return;
+            let anchorLine = pending.lineObj;
+            if (!anchorLine && pending.data) {
+                if (pending.actionType === 'close_position') anchorLine = pending.data.posLine;
+                else if (pending.actionType === 'cancel_order') anchorLine = pending.data.line;
+                else anchorLine = pending.isTpEdit ? pending.data.tpLine : pending.data.slLine;
+            }
+            const coords = this._getConfirmBarAnchor(anchorLine, bar);
+            if (coords) {
+                bar.style.top = `${coords.top}px`;
+                bar.style.left = `${coords.left}px`;
+                bar.style.bottom = 'auto';
+                bar.style.transform = 'none';
+            } else {
+                bar.style.top = 'auto';
+                bar.style.bottom = '52px';
+                bar.style.left = '50%';
+                bar.style.transform = 'translateX(-50%)';
+            }
         }
 
         _renderTargetConfirmBar() {
@@ -2072,13 +2372,29 @@
 
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
             const isDark = Boolean(theme && theme.isDark);
+            const isClosePos = pending.actionType === 'close_position';
+            const isCancelOrder = pending.actionType === 'cancel_order';
             const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
-            const side = (curPos && curPos.type) ? String(curPos.type).toUpperCase() : '';
-            const badgeColor = pending.isTpEdit ? '#089981' : '#f23645';
-            const badgeLabel = pending.isTpEdit ? 'TP' : 'SL';
+            const side = isCancelOrder
+                ? String((pending.ord && pending.ord.type) || 'ORDER').replace('_', ' ').toUpperCase()
+                : ((curPos && curPos.type) ? String(curPos.type).toUpperCase() : '');
+
+            const badgeColor = isClosePos
+                ? '#f23645'
+                : (isCancelOrder ? '#f59e0b' : (pending.isTpEdit ? '#089981' : '#f23645'));
+            const badgeLabel = isClosePos
+                ? 'CLOSE'
+                : (isCancelOrder ? 'CANCEL ORDER' : (pending.isTpEdit ? 'TP' : 'SL'));
+
             const prevStr = pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : 'None';
-            const nextStr = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove';
-            const actionLabel = pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set');
+            const nextStr = isClosePos
+                ? (curPos && Number.isFinite(Number(curPos.profit)) ? `${Number(curPos.profit) >= 0 ? '+' : ''}$${Number(curPos.profit).toFixed(2)}` : 'Market')
+                : (isCancelOrder
+                    ? (pending.prevPrice > 0 ? `@ ${pending.prevPrice.toFixed(pending.decimals)}` : `#${pending.ticket}`)
+                    : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove'));
+            const actionLabel = isClosePos
+                ? 'Close Position'
+                : (isCancelOrder ? 'Cancel Order' : (pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set')));
 
             const isSending = pending.status === 'sending';
             const isDone = pending.status === 'done';
@@ -2095,7 +2411,7 @@
                 z-index: 10050;
                 display: inline-flex;
                 align-items: center;
-                gap: 10px;
+                gap: 9px;
                 padding: 6px 10px 6px 8px;
                 border-radius: 10px;
                 background: ${isDark ? 'rgba(30, 34, 45, 0.96)' : 'rgba(255, 255, 255, 0.98)'};
@@ -2107,17 +2423,22 @@
                 backdrop-filter: blur(8px);
                 white-space: nowrap;
             `;
+            bar.style.display = 'inline-flex';
 
             if (isSending) {
+                const detailHtml = (isClosePos || isCancelOrder)
+                    ? `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${nextStr}</span>`
+                    : `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>`;
                 bar.innerHTML = `
                     <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
                     <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    <span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>
+                    ${detailHtml}
                     <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;background:${isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.1)'};color:#2962ff;font-weight:600;font-size:11.5px;">
                         <span style="width:7px;height:7px;border-radius:50%;background:#2962ff;display:inline-block;"></span>
                         ${pending.statusText || 'Updating via WebSocket…'}
                     </span>
                 `;
+                this._positionTargetConfirmBar(bar, pending);
                 return;
             }
 
@@ -2132,17 +2453,19 @@
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
+                this._positionTargetConfirmBar(bar, pending);
                 return;
             }
 
             if (isErr) {
                 bar.innerHTML = `
                     <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:#f23645;color:#fff;font-weight:700;font-size:11px;">${badgeLabel} FAILED</span>
-                    <span style="font-weight:600;color:#f23645;max-width:340px;overflow:hidden;text-overflow:ellipsis;">${pending.statusText || 'Broker rejected update'}</span>
+                    <span style="font-weight:600;color:#f23645;max-width:340px;overflow:hidden;text-overflow:ellipsis;">${pending.statusText || 'Broker rejected request'}</span>
                     <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11.5px;">Dismiss</button>
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
+                this._positionTargetConfirmBar(bar, pending);
                 return;
             }
 
@@ -2157,6 +2480,7 @@
                     <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">Apply</button>
                     <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
                 `;
+                this._positionTargetConfirmBar(bar, pending);
                 const input = bar.querySelector('#tv-target-price-input');
                 const btnApply = bar.querySelector('#tv-target-confirm-apply');
                 const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
@@ -2184,6 +2508,25 @@
                 return;
             }
 
+            if (isClosePos || isCancelOrder) {
+                const subInfo = isClosePos
+                    ? `${curPos ? `${curPos.lots} lots · PnL ${nextStr}` : nextStr}`
+                    : nextStr;
+                bar.innerHTML = `
+                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
+                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
+                    <span style="font-variant-numeric:tabular-nums;font-weight:600;opacity:0.9;">${subInfo}</span>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
+                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Keep</button>
+                `;
+                this._positionTargetConfirmBar(bar, pending);
+                const btnApply = bar.querySelector('#tv-target-confirm-apply');
+                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
+                if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
+                return;
+            }
+
             bar.innerHTML = `
                 <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
                 <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
@@ -2192,6 +2535,7 @@
                 <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
                 <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
             `;
+            this._positionTargetConfirmBar(bar, pending);
 
             const btnEdit = bar.querySelector('#tv-target-confirm-edit');
             const btnApply = bar.querySelector('#tv-target-confirm-apply');
@@ -2214,6 +2558,15 @@
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
                 this._confirmAutoHideTimer = null;
+            }
+
+            if (pending.actionType === 'close_position') {
+                this._executeClosePosition(pending);
+                return;
+            }
+            if (pending.actionType === 'cancel_order') {
+                this._executeCancelOrder(pending);
+                return;
             }
 
             const { data, fallbackPos, isTpEdit, nextPrice } = pending;
@@ -2246,6 +2599,7 @@
         }
 
         _dismissTargetConfirmBar({ revert = true } = {}) {
+            this._isDraggingTargetLine = false;
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
                 this._confirmAutoHideTimer = null;
@@ -2469,9 +2823,7 @@
                     .setProtectTooltip("Double-click to Edit SL / TP")
                     .onClose(() => {
                         const curPos = data.pos || pos;
-                        if (window.TradingEngine) {
-                            window.TradingEngine.closePosition({ ticket: curPos.ticket, accountId: curPos.account_id });
-                        }
+                        this._queueClosePositionConfirm(data, curPos, posLine);
                     })
                     .onModify(() => {
                         const now = Date.now();
@@ -2520,6 +2872,9 @@
                     .setModifyTooltip("Drag to move · Double-click to type price")
                     .setCancellable(true)
                     .setEditable(true)
+                    .onMoving(() => {
+                        this._onTargetLineMoving(data, data.pos || pos, 'tp', tpLine);
+                    })
                     .onMove(() => {
                         const newPrice = tpLine.getPrice();
                         if (newPrice && newPrice > 0) {
@@ -2548,6 +2903,11 @@
                 data.lastTpLots = pos.lots;
                 tpLine.setQuantity(String(pos.lots));
             }
+            if (this._pendingTargetConfirm && !this._isDraggingTargetLine && this._pendingTargetConfirm.ticket === pos.ticket && this._pendingTargetConfirm.isTpEdit && !this._pendingTargetConfirm.lineObj) {
+                this._pendingTargetConfirm.lineObj = tpLine;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) this._positionTargetConfirmBar(bar, this._pendingTargetConfirm);
+            }
         }
 
         applySlOrderProperties(slLine, pos, data) {
@@ -2571,6 +2931,9 @@
                     .setModifyTooltip("Drag to move · Double-click to type price")
                     .setCancellable(true)
                     .setEditable(true)
+                    .onMoving(() => {
+                        this._onTargetLineMoving(data, data.pos || pos, 'sl', slLine);
+                    })
                     .onMove(() => {
                         const newPrice = slLine.getPrice();
                         if (newPrice && newPrice > 0) {
@@ -2598,6 +2961,11 @@
             if (data.lastSlLots !== pos.lots) {
                 data.lastSlLots = pos.lots;
                 slLine.setQuantity(String(pos.lots));
+            }
+            if (this._pendingTargetConfirm && !this._isDraggingTargetLine && this._pendingTargetConfirm.ticket === pos.ticket && !this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.actionType === 'modify_target' && !this._pendingTargetConfirm.lineObj) {
+                this._pendingTargetConfirm.lineObj = slLine;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) this._positionTargetConfirmBar(bar, this._pendingTargetConfirm);
             }
         }
 
@@ -2632,13 +3000,7 @@
                         }
                     })
                     .onCancel(() => {
-                        if (window.TradingEngine) {
-                            window.TradingEngine.cancelOrder(ord.ticket);
-                        } else if (window.PaperTrading) {
-                            window.PaperTrading.cancelOrder(ord.ticket);
-                        }
-                        this.syncNativeChartLines();
-                        if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                        this._queueCancelOrderConfirm(data, ord, line);
                     });
             }
 

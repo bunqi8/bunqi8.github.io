@@ -5132,27 +5132,60 @@
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
-                // 1. Try WebSocket RPC first
-                try {
-                    const wsRes = await this.wsRequest(ep.id, {
-                        action: 'order_close',
-                        account_id: targetAcc,
-                        ticket: Number(ticket),
-                        lots: lots ? Number(lots) : null
-                    }, 4500);
-                    if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
-                        if (wsRes.success !== false && !lots) {
-                            this._intentionalCloseTickets.add(String(ticket));
-                        }
-                        this.fetchPositions(targetAcc, { _confirmCloseCheck: true }).catch(() => {});
-                        return wsRes;
+                const applyLocalClosePatch = () => {
+                    if (lots) return;
+                    const filterOut = (list) => Array.isArray(list)
+                        ? list.filter(p => !(String(p.ticket) === String(ticket) && (!targetAcc || !p.account_id || String(p.account_id) === String(targetAcc))))
+                        : list;
+                    const beforeLen = Array.isArray(this.positions) ? this.positions.length : 0;
+                    this.positions = filterOut(this.positions);
+                    (this.accounts || []).forEach(a => {
+                        if (Array.isArray(a.positions)) a.positions = filterOut(a.positions);
+                    });
+                    if (Array.isArray(this.positions) && this.positions.length !== beforeLen) {
+                        this.notifyPositionListeners(this.positions);
                     }
-                } catch (wsErr) {
-                    console.warn('[MT5API] WS closePosition fallback to HTTP:', wsErr.message);
+                };
+
+                const startedAt = Date.now();
+                let wsFallbackReason = '';
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) {
+                    wsReady = await this.waitForWebSocketReady(ep.id, 2200);
+                }
+
+                // 1. Primary path: instant WebSocket RPC
+                if (wsReady) {
+                    try {
+                        const wsRes = await this.wsRequest(ep.id, {
+                            action: 'order_close',
+                            account_id: targetAcc,
+                            ticket: Number(ticket),
+                            lots: lots ? Number(lots) : null
+                        }, 4500);
+                        if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
+                            if (wsRes.success !== false) {
+                                if (!lots) this._intentionalCloseTickets.add(String(ticket));
+                                applyLocalClosePatch();
+                            }
+                            return {
+                                ...wsRes,
+                                transport: 'websocket',
+                                latencyMs: Date.now() - startedAt
+                            };
+                        }
+                    } catch (wsErr) {
+                        wsFallbackReason = wsErr.message || 'WS close RPC failed';
+                        console.warn('[MT5API] WS closePosition fallback to HTTP:', wsFallbackReason);
+                    }
+                } else {
+                    wsFallbackReason = `WebSocket unavailable for ${ep.name || ep.id}`;
+                    console.warn('[MT5API] WS closePosition fallback to HTTP:', wsFallbackReason);
                 }
 
                 // 2. HTTP REST fallback
-                if (!ep.url) return { success: false, error: 'Bridge URL offline' };
+                if (!ep.url) return { success: false, error: 'Bridge URL offline', transport: 'none', wsReason: wsFallbackReason };
                 const res = await fetch(`${ep.url}/api/orders/close`, {
                     method: 'POST',
                     headers: this.getReqHeaders(ep),
@@ -5163,11 +5196,17 @@
                     })
                 });
                 const data = await res.json();
-                if (data && data.success && !lots) {
-                    this._intentionalCloseTickets.add(String(ticket));
+                if (data && data.success) {
+                    if (!lots) this._intentionalCloseTickets.add(String(ticket));
+                    applyLocalClosePatch();
                 }
                 this.fetchPositions(targetAcc, { _confirmCloseCheck: true }).catch(() => {});
-                return data;
+                return {
+                    ...(data || { success: false }),
+                    transport: 'http_fallback',
+                    wsReason: wsFallbackReason,
+                    latencyMs: Date.now() - startedAt
+                };
             } catch (e) {
                 return { success: false, error: e.message };
             }
