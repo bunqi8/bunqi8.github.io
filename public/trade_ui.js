@@ -2625,7 +2625,7 @@
             } catch (_) {}
         }
 
-        _getConfirmBarAnchor(lineObj, barEl = null) {
+        _getConfirmBarAnchor(lineObj, barEl = null, opts = {}) {
             try {
                 if (!lineObj) return null;
                 const metrics = this._getLineCanvasHitMetrics(lineObj);
@@ -2665,36 +2665,75 @@
                 const barRect = (barEl && typeof barEl.getBoundingClientRect === 'function')
                     ? barEl.getBoundingClientRect()
                     : null;
-                const barW = (barRect && barRect.width > 0) ? barRect.width : 350;
-                const barH = (barRect && barRect.height > 0) ? barRect.height : 36;
-
+                const barW = (barRect && barRect.width > 0) ? barRect.width : (opts.dock ? 180 : 320);
                 const lineScreenY = iframeRect.top + canvasRect.top + metrics.y;
-                const boxTop = (metrics.cache && Number.isFinite(metrics.cache.top))
+                const hasCacheBox = metrics.cache && Number.isFinite(metrics.cache.top) && Number.isFinite(metrics.cache.bottom);
+                const boxTop = hasCacheBox
                     ? (iframeRect.top + canvasRect.top + metrics.cache.top)
-                    : (lineScreenY - 12);
-                const boxBottom = (metrics.cache && Number.isFinite(metrics.cache.bottom))
+                    : (lineScreenY - 11);
+                const boxBottom = hasCacheBox
                     ? (iframeRect.top + canvasRect.top + metrics.cache.bottom)
-                    : (lineScreenY + 12);
+                    : (lineScreenY + 11);
+                const lineH = Math.max(20, Math.min(26, Math.round(boxBottom - boxTop) || 21));
+                const barH = (barRect && barRect.height > 0) ? barRect.height : (opts.dock ? lineH : 34);
 
                 const paneLeft = iframeRect.left + canvasRect.left;
                 const paneRight = paneLeft + canvasRect.width;
+                const viewRight = Math.min(paneRight, (window.innerWidth || paneRight));
+                const minLeft = Math.max(6, paneLeft + 6);
+                const minTop = Math.max(6, iframeRect.top + 6);
 
-                // Sit 8px above the badge border; flip 8px below if near top of chart pane
-                const minTop = Math.max(8, iframeRect.top + 8);
+                if (opts.dock && metrics.cache && Number.isFinite(metrics.cache.left) && Number.isFinite(metrics.cache.right)) {
+                    const badgeLeft = paneLeft + metrics.cache.left;
+                    const badgeRight = paneLeft + metrics.cache.right;
+                    const dockedTop = Math.max(minTop, Math.round(boxTop));
+
+                    // Prefer flush attachment directly onto the left border of the native line badge
+                    if (badgeLeft - barW + 1 >= minLeft) {
+                        return {
+                            top: dockedTop,
+                            left: Math.round(badgeLeft - barW + 1),
+                            lineH,
+                            dockSide: 'left',
+                            hidden: false
+                        };
+                    }
+                    // Fallback: attach flush onto right side if badge sits far left
+                    if (badgeRight + barW - 1 <= viewRight - 6) {
+                        return {
+                            top: dockedTop,
+                            left: Math.round(badgeRight - 1),
+                            lineH,
+                            dockSide: 'right',
+                            hidden: false
+                        };
+                    }
+                    // Final fallback: compact bar immediately above/below if pane is very narrow
+                    let topFallback = Math.round(boxTop - lineH - 2);
+                    if (topFallback < minTop) topFallback = Math.round(boxBottom + 2);
+                    const maxLeft = Math.max(minLeft, viewRight - barW - 6);
+                    return {
+                        top: topFallback,
+                        left: Math.round(Math.max(minLeft, Math.min(maxLeft, badgeLeft))),
+                        lineH,
+                        dockSide: 'float',
+                        hidden: false
+                    };
+                }
+
+                // Hover projection bar sits neatly above/below badge
                 let top = Math.round(boxTop - barH - 8);
                 if (top < minTop) {
                     top = Math.round(boxBottom + 8);
                 }
 
-                // Align near badge horizontally while staying strictly inside chart pane & viewport
                 const badgeMid = (metrics.cache && Number.isFinite(metrics.cache.left) && Number.isFinite(metrics.cache.right))
                     ? (paneLeft + (metrics.cache.left + metrics.cache.right) / 2)
                     : (paneLeft + canvasRect.width * 0.5);
-                const minLeft = Math.max(8, paneLeft + 8);
-                const maxLeft = Math.max(minLeft, Math.min(paneRight, (window.innerWidth || paneRight)) - barW - 8);
+                const maxLeft = Math.max(minLeft, viewRight - barW - 8);
                 const left = Math.round(Math.max(minLeft, Math.min(maxLeft, badgeMid - barW / 2)));
 
-                return { top, left, hidden: false };
+                return { top, left, lineH, dockSide: 'float', hidden: false };
             } catch (_) {
                 return null;
             }
@@ -3414,7 +3453,7 @@
                 else if (pending.actionType === 'cancel_order') anchorLine = pending.data.line;
                 else anchorLine = pending.isTpEdit ? pending.data.tpLine : pending.data.slLine;
             }
-            const coords = this._getConfirmBarAnchor(anchorLine, bar);
+            const coords = this._getConfirmBarAnchor(anchorLine, bar, { dock: true });
             if (coords && coords.hidden) {
                 if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
                 return;
@@ -3423,15 +3462,26 @@
             if (coords) {
                 const topPx = `${coords.top}px`;
                 const leftPx = `${coords.left}px`;
+                const hPx = `${coords.lineH || 21}px`;
                 if (bar.style.top !== topPx) bar.style.top = topPx;
                 if (bar.style.left !== leftPx) bar.style.left = leftPx;
+                if (bar.style.height !== hPx) bar.style.height = hPx;
                 if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
                 if (bar.style.transform !== 'none') bar.style.transform = 'none';
+                const radius = coords.dockSide === 'left'
+                    ? '3px 0 0 3px'
+                    : (coords.dockSide === 'right' ? '0 3px 3px 0' : '3px');
+                if (bar.style.borderRadius !== radius) bar.style.borderRadius = radius;
+                const borderC = bar.dataset && bar.dataset.borderColor ? bar.dataset.borderColor : '#d1d4dc';
+                bar.style.borderRight = coords.dockSide === 'left' ? 'none' : `1px solid ${borderC}`;
+                bar.style.borderLeft = coords.dockSide === 'right' ? 'none' : `1px solid ${borderC}`;
             } else {
                 if (bar.style.top !== 'auto') bar.style.top = 'auto';
                 if (bar.style.bottom !== '52px') bar.style.bottom = '52px';
                 if (bar.style.left !== '50%') bar.style.left = '50%';
                 if (bar.style.transform !== 'translateX(-50%)') bar.style.transform = 'translateX(-50%)';
+                if (bar.style.height !== '24px') bar.style.height = '24px';
+                if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
             }
         }
 
@@ -3458,35 +3508,36 @@
             const isCancelOrder = pending.actionType === 'cancel_order';
             const isEditBoth = pending.actionType === 'edit_both';
             const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
-            const side = isCancelOrder
-                ? String((pending.ord && pending.ord.type) || 'ORDER').replace('_', ' ').toUpperCase()
-                : ((curPos && curPos.type) ? String(curPos.type).toUpperCase() : '');
 
             const badgeColor = isClosePos
                 ? '#f23645'
                 : (isEditBoth ? '#2962ff' : (isCancelOrder ? '#f59e0b' : (pending.isTpEdit ? '#089981' : '#f23645')));
-            const badgeLabel = isClosePos
-                ? 'CLOSE'
-                : (isEditBoth ? 'SL/TP' : (isCancelOrder ? 'CANCEL ORDER' : (pending.isTpEdit ? 'TP' : 'SL')));
 
-            const prevStr = pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : 'None';
+            const prevStr = pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : '';
             const nextStr = isClosePos
-                ? (curPos && Number.isFinite(Number(curPos.profit)) ? `${Number(curPos.profit) >= 0 ? '+' : ''}$${Number(curPos.profit).toFixed(2)}` : 'Market')
+                ? 'Close?'
                 : (isEditBoth
-                    ? `TP ${pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '—'} · SL ${pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '—'}`
+                    ? ''
                     : (isCancelOrder
-                        ? (pending.prevPrice > 0 ? `@ ${pending.prevPrice.toFixed(pending.decimals)}` : `#${pending.ticket}`)
-                        : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove')));
+                        ? 'Cancel?'
+                        : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove?')));
             const actionLabel = isClosePos
-                ? 'Close Position'
-                : (isCancelOrder ? 'Cancel Order' : (pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set')));
+                ? 'Close'
+                : (isCancelOrder ? 'Cancel' : (pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set')));
 
             const isSending = pending.status === 'sending';
             const isDone = pending.status === 'done';
             const isErr = pending.status === 'error';
-            const borderColor = isDone
+            const isMktConfirm = pending.mode === 'confirm_market';
+            const activeBorderColor = isDone
                 ? '#089981'
-                : (isErr ? '#f23645' : (isDark ? '#363a45' : '#e0e3eb'));
+                : (isErr ? '#f23645' : (isMktConfirm ? '#d97706' : badgeColor));
+
+            if (bar.dataset) bar.dataset.borderColor = activeBorderColor;
+            const bgColor = isDark ? '#1e222d' : '#ffffff';
+            const textColor = isDark ? '#d1d4dc' : '#131722';
+            const mutedColor = isDark ? '#787b86' : '#6a6d78';
+            const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)';
 
             bar.style.cssText = `
                 position: fixed;
@@ -3496,33 +3547,44 @@
                 z-index: 10050;
                 display: inline-flex;
                 align-items: center;
-                gap: 9px;
-                padding: 6px 10px 6px 8px;
-                border-radius: 10px;
-                background: ${isDark ? 'rgba(30, 34, 45, 0.96)' : 'rgba(255, 255, 255, 0.98)'};
-                border: 1px solid ${borderColor};
-                box-shadow: 0 8px 24px rgba(0, 0, 0, ${isDark ? '0.45' : '0.16'});
-                color: ${isDark ? '#d1d4dc' : '#131722'};
+                height: 21px;
+                padding: 0;
+                border-radius: 3px 0 0 3px;
+                background: ${bgColor};
+                border: 1px solid ${activeBorderColor};
+                color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-                font-size: 12px;
-                backdrop-filter: blur(8px);
+                font-size: 11px;
+                line-height: 1;
                 white-space: nowrap;
                 max-width: calc(100vw - 16px);
                 box-sizing: border-box;
+                overflow: hidden;
             `;
             bar.style.display = 'inline-flex';
 
+            const compactPriceHtml = () => {
+                if (isClosePos || isCancelOrder || isEditBoth) return '';
+                if (pending.nextPrice === 0) return `<span style="padding:0 7px;font-weight:600;color:${badgeColor};">Remove?</span>`;
+                if (pending.prevPrice > 0) {
+                    return `<span style="padding:0 7px;font-variant-numeric:tabular-nums;font-weight:600;"><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>`;
+                }
+                return `<span style="padding:0 7px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${nextStr}</span>`;
+            };
+
+            const closeIconBtn = (title = 'Cancel') => `
+                <button id="tv-target-confirm-cancel" type="button" title="${title}" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
+            `;
+
             if (isSending) {
-                const detailHtml = (isClosePos || isCancelOrder || isEditBoth)
-                    ? `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${nextStr}</span>`
-                    : `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>`;
+                const shortVia = String(pending.statusText || '').includes('WS') || String(pending.statusText || '').includes('WebSocket')
+                    ? 'WS…'
+                    : 'Sending…';
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
-                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    ${detailHtml}
-                    <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;background:${isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.1)'};color:#2962ff;font-weight:600;font-size:11.5px;">
-                        <span style="width:7px;height:7px;border-radius:50%;background:#2962ff;display:inline-block;"></span>
-                        ${pending.statusText || 'Updating via WebSocket…'}
+                    ${compactPriceHtml()}
+                    <span style="display:inline-flex;align-items:center;gap:4px;padding:0 7px;height:100%;background:${isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.09)'};color:#2962ff;font-weight:700;font-size:10.5px;">
+                        <span style="width:5px;height:5px;border-radius:50%;background:#2962ff;display:inline-block;"></span>
+                        ${shortVia}
                     </span>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
@@ -3531,13 +3593,12 @@
             }
 
             if (isDone) {
+                const m = String(pending.statusText || '').match(/(\d+ms)/);
+                const shortDone = m ? `✓ ${m[1]}` : '✓ Done';
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#089981;color:#fff;font-weight:800;font-size:11px;">✓</span>
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">${badgeLabel}</span>
-                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    <span style="font-variant-numeric:tabular-nums;font-weight:700;">${nextStr}</span>
-                    <span style="color:#089981;font-weight:600;font-size:11.5px;">${pending.statusText || 'Updated'}</span>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:none;background:transparent;color:${isDark ? '#787b86' : '#868993'};font-weight:700;font-size:13px;padding:0 4px;" title="Dismiss">✕</button>
+                    ${compactPriceHtml()}
+                    <span style="padding:0 7px;color:#089981;font-weight:700;font-size:10.5px;">${shortDone}</span>
+                    ${closeIconBtn('Dismiss')}
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
@@ -3548,9 +3609,8 @@
 
             if (isErr) {
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:#f23645;color:#fff;font-weight:700;font-size:11px;">${badgeLabel} FAILED</span>
-                    <span style="font-weight:600;color:#f23645;max-width:340px;overflow:hidden;text-overflow:ellipsis;">${pending.statusText || 'Broker rejected request'}</span>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11.5px;">Dismiss</button>
+                    <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
+                    ${closeIconBtn('Dismiss')}
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
@@ -3562,17 +3622,15 @@
             if (pending.mode === 'edit_both') {
                 const tpInit = pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '';
                 const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
-                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:11px;font-weight:600;">${pending.statusText}</span>` : '';
+                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:4px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
-                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    <span style="font-size:11px;font-weight:700;color:#089981;">TP</span>
-                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None (0)" style="width:92px;border:1.5px solid #089981;border-radius:6px;padding:3px 6px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${isDark ? '#f0f3fa' : '#131722'};" />
-                    <span style="font-size:11px;font-weight:700;color:#f23645;">SL</span>
-                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None (0)" style="width:92px;border:1.5px solid #f23645;border-radius:6px;padding:3px 6px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${isDark ? '#f0f3fa' : '#131722'};" />
+                    <span style="padding:0 4px 0 6px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
+                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:68px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <span style="padding:0 4px 0 6px;font-size:10.5px;font-weight:700;color:#f23645;">SL</span>
+                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:68px;height:15px;margin-right:6px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${errHint}
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">Save</button>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Save</button>
+                    ${closeIconBtn('Cancel')}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3612,14 +3670,12 @@
 
             if (pending.mode === 'edit') {
                 const initVal = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : (pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : '');
-                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:11px;font-weight:600;">${pending.statusText}</span>` : '';
+                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
-                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="Price (0 = remove)" style="width:108px;border:1.5px solid ${badgeColor};border-radius:6px;padding:3px 7px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${isDark ? '#f0f3fa' : '#131722'};" />
+                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:80px;height:15px;margin:0 5px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${errHint}
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">Apply</button>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Apply</button>
+                    ${closeIconBtn('Cancel')}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3651,15 +3707,10 @@
             }
 
             if (isClosePos || isCancelOrder) {
-                const subInfo = isClosePos
-                    ? `${curPos ? `${curPos.lots} lots · PnL ${nextStr}` : nextStr}`
-                    : nextStr;
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
-                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                    <span style="font-variant-numeric:tabular-nums;font-weight:600;opacity:0.9;">${subInfo}</span>
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Keep</button>
+                    <span style="padding:0 7px;font-weight:600;color:${textColor};">${nextStr}</span>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
+                    ${closeIconBtn('Keep')}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3672,16 +3723,13 @@
 
             if (pending.mode === 'confirm_market') {
                 const warnInfo = pending.marketWarning || {};
-                const summary = warnInfo.summaryText || `${badgeLabel} ${nextStr} crosses current market`;
+                const summary = warnInfo.summaryText || `${nextStr} crosses market`;
                 const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
-                bar.style.borderColor = '#f59e0b';
                 bar.innerHTML = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:#d97706;color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">&#9888; MARKET EXEC</span>
-                    <span style="font-weight:600;opacity:0.9;">${side} #${pending.ticket}</span>
-                    <span style="font-variant-numeric:tabular-nums;font-weight:600;color:${isDark ? '#fbbf24' : '#b45309'};">${summary} &mdash; will execute at market!</span>
-                    <button id="tv-target-confirm-edit" type="button" title="Adjust price" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:3px 7px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11px;">Edit #</button>
-                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:#d97706;color:#fff;font-weight:700;font-size:11.5px;">Confirm Execute</button>
-                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                    <span style="padding:0 6px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${summary} (Mkt Exec)</span>
+                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:#d97706;color:#fff;font-weight:700;font-size:11px;">Confirm</button>
+                    ${closeIconBtn('Cancel')}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3717,18 +3765,16 @@
                     pending.isTpEdit ? { tp: pending.prevPrice } : { sl: pending.prevPrice }
                 )
                 : null;
-            const marketHintPill = marketHintCheck
-                ? `<span style="padding:2px 6px;border-radius:4px;background:${isDark ? 'rgba(245,158,11,0.18)' : 'rgba(245,158,11,0.14)'};color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10.5px;">&#9888; Hits Market</span>`
+            const marketHintTag = marketHintCheck
+                ? `<span style="padding-right:5px;color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10px;">!Mkt</span>`
                 : '';
 
             bar.innerHTML = `
-                <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
-                <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
-                <span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>
-                ${marketHintPill}
-                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:3px 7px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11px;">Edit #</button>
-                <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${marketHintCheck ? '#d97706' : badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
-                <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                ${compactPriceHtml()}
+                ${marketHintTag}
+                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
+                <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${marketHintCheck ? '#d97706' : badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
+                ${closeIconBtn('Cancel')}
             `;
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
