@@ -228,6 +228,11 @@
             this.injectCSS();
             this.mount();
 
+            // Hydrate immediately from persisted active-account positions so reloads/restarts never blink empty
+            if (window.MT5API && Array.isArray(window.MT5API.positions) && window.MT5API.positions.length > 0 && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
+                this.positions = [...window.MT5API.positions];
+            }
+
             // Bind to TradingEngine positions
             if (window.TradingEngine) {
                 window.TradingEngine.onPositionUpdate((pos) => {
@@ -235,6 +240,14 @@
                     this.syncNativeChartLines();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     this.updateBottomLauncherBadge();
+                });
+            }
+
+            if (typeof document !== 'undefined') {
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden) {
+                        this.syncNativeChartLines();
+                    }
                 });
             }
 
@@ -1303,6 +1316,14 @@
             }
 
             // Synchronize active position lines
+            let modelToolSet = null;
+            try {
+                const model = chart._chartWidget?.model?.()?.model?.();
+                if (model && typeof model.allLineTools === 'function') {
+                    modelToolSet = new Set(model.allLineTools());
+                }
+            } catch (_) {}
+
             for (const pos of symPositions) {
                 let data = this.nativeLines.get(pos.ticket);
                 if (!data) {
@@ -1324,6 +1345,16 @@
                         lastSl: null
                     };
                     this.nativeLines.set(pos.ticket, data);
+                } else if (modelToolSet) {
+                    if (data.posLine && data.posLine._line && !modelToolSet.has(data.posLine._line)) {
+                        data.posLine = null; data.posConfigured = false; data.lastPrice = null; data.lastPnl = null; data.lastLots = null;
+                    }
+                    if (data.tpLine && data.tpLine._line && !modelToolSet.has(data.tpLine._line)) {
+                        data.tpLine = null; data.tpConfigured = false; data.lastTp = null;
+                    }
+                    if (data.slLine && data.slLine._line && !modelToolSet.has(data.slLine._line)) {
+                        data.slLine = null; data.slConfigured = false; data.lastSl = null;
+                    }
                 }
 
                 // Position Line

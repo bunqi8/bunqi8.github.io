@@ -21,6 +21,12 @@
 
             this.accounts = [];
             this.activeAccountId = null;
+            this._notifiedEventsKey = 'mt5_notified_order_events_v1';
+            this._pendingCloseChecks = new Map();
+            this._intentionalCloseTickets = new Set();
+            this._accountPositionsMap = new Map();
+            this._notifiedOrderEvents = this._loadNotifiedOrderEvents();
+
             try {
                 const cachedAccs = localStorage.getItem('mt5_accounts_cache');
                 if (cachedAccs) {
@@ -29,10 +35,23 @@
                         this.accounts = parsed;
                         const firstActive = this.accounts.find(a => a.is_active && !a.is_paused);
                         this.activeAccountId = firstActive ? firstActive.id : (this.accounts[0] ? this.accounts[0].id : null);
+                        // Hydrate per-account position baselines immediately so reloads/restarts never re-fire old opens
+                        this.accounts.forEach(acc => {
+                            if (Array.isArray(acc.positions) && acc.positions.length > 0) {
+                                const map = new Map();
+                                acc.positions.forEach(p => {
+                                    if (p && p.ticket != null) map.set(String(p.ticket), p);
+                                });
+                                if (map.size > 0) {
+                                    this._accountPositionsMap.set(String(acc.id), map);
+                                }
+                            }
+                        });
                     }
                 }
             } catch (_) {}
-            this.positions = [];
+            const activeCachedAcc = this.accounts.find(a => String(a.id) === String(this.activeAccountId));
+            this.positions = (activeCachedAcc && Array.isArray(activeCachedAcc.positions)) ? [...activeCachedAcc.positions] : [];
             this.ws = null;
             this.activeSymbol = 'EURUSD';
             this.tickListeners = new Map();
@@ -84,6 +103,15 @@
 
                 window.addEventListener('focus', () => {
                     triggerWake();
+                });
+
+                window.addEventListener('storage', (e) => {
+                    if (e && e.key === this._notifiedEventsKey) {
+                        try {
+                            const latest = this._loadNotifiedOrderEvents();
+                            Object.assign(this._notifiedOrderEvents, latest);
+                        } catch (_) {}
+                    }
                 });
             }
         }
@@ -4413,8 +4441,7 @@
                                 const epAccounts = (this.accounts || []).filter(acc => !acc.endpointId || acc.endpointId === ep.id || acc.endpointUrl === ep.url);
                                 epAccounts.forEach(acc => {
                                     const accPositions = newPositions.filter(p => this._matchesPositionAccount(p, acc));
-                                    this.processPositionDiff(acc.id, accPositions);
-                                    acc.positions = accPositions;
+                                    acc.positions = this.processPositionDiff(acc.id, accPositions);
                                 });
 
                                 const curActive = this.getActiveAccount();
@@ -4422,8 +4449,10 @@
                                     const activeEp = this.getEndpointForAccount(curActive.id);
                                     if (!activeEp || activeEp.id === ep.id) {
                                         const activePos = newPositions.filter(p => this._matchesPositionAccount(p, curActive));
-                                        curActive.positions = activePos;
-                                        this.positions = activePos;
+                                        const effectiveActive = this.processPositionDiff(curActive.id, activePos);
+                                        curActive.positions = effectiveActive;
+                                        this.positions = effectiveActive;
+                                        this._persistAccountsCache();
                                         this.notifyPositionListeners(this.positions);
                                     }
                                 } else if (newPositions.length === 0 || epAccounts.length <= 1) {
@@ -4669,13 +4698,14 @@
         }
 
         // --- Orders & Positions Execution ---
-        async fetchPositions(accountId = null) {
+        async fetchPositions(accountId = null, opts = {}) {
             if (accountId) {
                 const ep = this.getEndpointForAccount(accountId);
                 if (!ep) return [];
 
                 const cleanLogin = String(accountId).replace(/^mt5_/, '');
                 const matchAcc = (a) => String(a.id) === String(accountId) || (cleanLogin && (String(a.login) === cleanLogin || String(a.id).replace(/^mt5_/, '') === cleanLogin));
+                const diffOpts = (opts && opts._confirmCloseCheck) ? { confirmedClose: true } : {};
 
                 // 1. Try WebSocket RPC first
                 try {
@@ -4684,7 +4714,7 @@
                         account_id: String(accountId)
                     }, 3000);
                     if (wsRes && wsRes.success && Array.isArray(wsRes.positions)) {
-                        return this._applySingleAccountPositions(accountId, wsRes.positions, matchAcc);
+                        return this._applySingleAccountPositions(accountId, wsRes.positions, matchAcc, diffOpts);
                     }
                 } catch (_) {}
 
@@ -4698,7 +4728,7 @@
                         if (res.ok) {
                             const data = await res.json();
                             const pos = Array.isArray(data.positions) ? data.positions : [];
-                            return this._applySingleAccountPositions(accountId, pos, matchAcc);
+                            return this._applySingleAccountPositions(accountId, pos, matchAcc, diffOpts);
                         }
                     } catch (e) {}
                 }
@@ -4793,8 +4823,7 @@
                         (a.endpointUrl && succeededEpUrls.has(a.endpointUrl));
                     if (!epResponded) return;
                     const accPositions = dedupedPositions.filter(p => this._matchesPositionAccount(p, a));
-                    this.processPositionDiff(a.id, accPositions);
-                    a.positions = accPositions;
+                    a.positions = this.processPositionDiff(a.id, accPositions);
                 });
             }
 
@@ -4808,12 +4837,14 @@
                         this._matchesPositionAccount(p, activeAcc) ||
                         (!p.account_id && (this.accounts || []).length <= 1)
                     );
-                    activeAcc.positions = activePos;
-                    this.positions = activePos;
+                    const effectiveActive = this.processPositionDiff(activeAcc.id, activePos);
+                    activeAcc.positions = effectiveActive;
+                    this.positions = effectiveActive;
                 }
             } else {
                 this.positions = dedupedPositions;
             }
+            this._persistAccountsCache();
             this.notifyPositionListeners(this.positions);
             return this.positions || [];
         }
@@ -4941,7 +4972,10 @@
                         lots: lots ? Number(lots) : null
                     }, 4500);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
-                        this.fetchPositions(targetAcc).catch(() => {});
+                        if (wsRes.success !== false && !lots) {
+                            this._intentionalCloseTickets.add(String(ticket));
+                        }
+                        this.fetchPositions(targetAcc, { _confirmCloseCheck: true }).catch(() => {});
                         return wsRes;
                     }
                 } catch (wsErr) {
@@ -4960,7 +4994,10 @@
                     })
                 });
                 const data = await res.json();
-                this.fetchPositions(targetAcc).catch(() => {});
+                if (data && data.success && !lots) {
+                    this._intentionalCloseTickets.add(String(ticket));
+                }
+                this.fetchPositions(targetAcc, { _confirmCloseCheck: true }).catch(() => {});
                 return data;
             } catch (e) {
                 return { success: false, error: e.message };
@@ -5115,25 +5152,102 @@
                 (cleanLogin && (pAid === cleanLogin || pAid.replace(/^mt5_/, '') === cleanLogin));
         }
 
-        _applySingleAccountPositions(accountId, pos, matchAcc = null) {
+        _persistAccountsCache() {
+            try {
+                if (Array.isArray(this.accounts) && this.accounts.length > 0) {
+                    localStorage.setItem('mt5_accounts_cache', JSON.stringify(this.accounts));
+                }
+            } catch (_) {}
+        }
+
+        _loadNotifiedOrderEvents() {
+            try {
+                const raw = localStorage.getItem(this._notifiedEventsKey || 'mt5_notified_order_events_v1');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') return parsed;
+                }
+            } catch (_) {}
+            return {};
+        }
+
+        _getCanonicalAccountKey(acc, fallbackId) {
+            const login = acc && acc.login != null ? String(acc.login).trim() : '';
+            if (login) return login;
+            return String(fallbackId || (acc && acc.id) || 'default').replace(/^mt5_/, '').trim();
+        }
+
+        _hasOrderEventFired(accKey, ticketKey, eventType, sig = null) {
+            const key = `${accKey}:${ticketKey}:${eventType}`;
+            const disk = this._loadNotifiedOrderEvents();
+            if (disk && typeof disk === 'object') {
+                Object.assign(this._notifiedOrderEvents, disk);
+            }
+            const entry = this._notifiedOrderEvents[key];
+            if (!entry) return false;
+            const maxAgeMs = 30 * 86400000;
+            if (!entry.ts || (Date.now() - entry.ts) > maxAgeMs) return false;
+            if (eventType === 'modified') {
+                return entry.sig === sig;
+            }
+            return true;
+        }
+
+        _recordOrderEvent(accKey, ticketKey, eventType, sig = null) {
+            const key = `${accKey}:${ticketKey}:${eventType}`;
+            const now = Date.now();
+            const merged = Object.assign({}, this._loadNotifiedOrderEvents(), this._notifiedOrderEvents);
+            merged[key] = { ts: now, sig };
+            const cutoff = now - (30 * 86400000);
+            const entries = Object.entries(merged).filter(([, v]) => v && v.ts >= cutoff);
+            if (entries.length > 800) {
+                entries.sort((a, b) => (a[1].ts || 0) - (b[1].ts || 0));
+                entries.splice(0, entries.length - 800);
+            }
+            const pruned = Object.fromEntries(entries);
+            this._notifiedOrderEvents = pruned;
+            try {
+                localStorage.setItem(this._notifiedEventsKey || 'mt5_notified_order_events_v1', JSON.stringify(pruned));
+            } catch (_) {}
+        }
+
+        _scheduleCloseVerification(targetId) {
+            if (!this._pendingCloseChecks) this._pendingCloseChecks = new Map();
+            let pending = this._pendingCloseChecks.get(targetId);
+            if (!pending) {
+                pending = { timer: null, missingTickets: new Set() };
+                this._pendingCloseChecks.set(targetId, pending);
+            }
+            if (pending.timer) return pending;
+            pending.timer = setTimeout(() => {
+                const cur = this._pendingCloseChecks.get(targetId);
+                if (cur) cur.timer = null;
+                if (!cur || cur.missingTickets.size === 0) return;
+                this.fetchPositions(targetId, { _confirmCloseCheck: true }).catch(() => {});
+            }, 750);
+            return pending;
+        }
+
+        _applySingleAccountPositions(accountId, pos, matchAcc = null, opts = {}) {
             const safePos = Array.isArray(pos) ? pos : [];
             const cleanLogin = String(accountId).replace(/^mt5_/, '');
             const matcher = matchAcc || ((a) =>
                 String(a.id) === String(accountId) ||
                 (cleanLogin && (String(a.login) === cleanLogin || String(a.id).replace(/^mt5_/, '') === cleanLogin))
             );
-            this.processPositionDiff(accountId, safePos);
+            const effectivePos = this.processPositionDiff(accountId, safePos, opts);
             const acc = (this.accounts || []).find(matcher);
-            if (acc) acc.positions = safePos;
+            if (acc) acc.positions = effectivePos;
             const activeAcc = this.getActiveAccount();
             const isActiveTarget = activeAcc
                 ? (matcher(activeAcc) || String(activeAcc.id) === String(accountId))
                 : (!this.activeAccountId || String(this.activeAccountId) === String(accountId));
             if (isActiveTarget) {
-                this.positions = safePos;
+                this.positions = effectivePos;
                 this.notifyPositionListeners(this.positions);
             }
-            return safePos;
+            this._persistAccountsCache();
+            return effectivePos;
         }
 
         notifyPositionListeners(customPositions = null) {
@@ -5181,13 +5295,15 @@
             });
         }
 
-        processPositionDiff(accountId, newPositions = []) {
+        processPositionDiff(accountId, newPositions = [], opts = {}) {
+            const safeIncoming = Array.isArray(newPositions) ? newPositions : [];
             const cleanId = String(accountId || '').replace(/^mt5_/, '');
             let acc = (this.accounts || []).find(a => String(a.id) === String(accountId));
             if (!acc && cleanId) {
                 acc = (this.accounts || []).find(a => String(a.login) === cleanId || String(a.id).replace(/^mt5_/, '') === cleanId);
             }
             const targetId = acc ? String(acc.id) : String(accountId || 'default');
+            const accKey = this._getCanonicalAccountKey(acc, targetId);
             const accName = acc ? (acc.nickname || `Account #${acc.login || targetId}`) : `Account #${accountId || ''}`;
 
             if (!this._accountPositionsMap) this._accountPositionsMap = new Map();
@@ -5198,37 +5314,58 @@
                 this._accountPositionsMap.set(targetId, prevPositions);
             }
 
+            // While account/terminal is reconnecting, restarting, or paused, NEVER treat shrinking/empty list as closed!
+            if (acc && (acc.is_paused || acc.is_connected === false)) {
+                if (!prevPositions) {
+                    if (Array.isArray(acc.positions) && acc.positions.length > 0) return acc.positions;
+                    return safeIncoming;
+                }
+                if (safeIncoming.length < prevPositions.size) {
+                    return Array.from(prevPositions.values());
+                }
+            }
+
             if (!prevPositions) {
                 // Initial baseline snapshot for this specific account - DO NOT notify on first load!
                 const map = new Map();
-                newPositions.forEach(p => {
+                safeIncoming.forEach(p => {
                     map.set(String(p.ticket), p);
                 });
                 this._accountPositionsMap.set(targetId, map);
-                return;
+                return safeIncoming;
             }
 
-            const currentTickets = new Set();
+            const incomingMap = new Map();
+            const effectiveMap = new Map();
+            const pendingState = this._pendingCloseChecks ? this._pendingCloseChecks.get(targetId) : null;
 
-            // 1. Check for newly opened positions
-            newPositions.forEach(p => {
+            // 1. Check for newly opened or modified positions
+            safeIncoming.forEach(p => {
                 const ticketKey = String(p.ticket);
-                currentTickets.add(ticketKey);
+                incomingMap.set(ticketKey, p);
+                effectiveMap.set(ticketKey, p);
+                if (pendingState && pendingState.missingTickets) {
+                    pendingState.missingTickets.delete(ticketKey);
+                }
+
                 if (!prevPositions.has(ticketKey)) {
-                    // Position Opened!
-                    this.notifyNotificationListeners({
-                        type: 'opened',
-                        action: 'Position Opened',
-                        ticket: p.ticket,
-                        symbol: p.symbol,
-                        side: p.type,
-                        lots: p.lots != null ? p.lots : p.volume,
-                        price: p.open_price != null ? p.open_price : p.price_open,
-                        sl: p.sl,
-                        tp: p.tp,
-                        accountName: accName,
-                        time: Date.now()
-                    });
+                    // Position Opened! Suppress duplicate toast if already notified for this ticket (across restarts/tabs)
+                    if (!this._hasOrderEventFired(accKey, ticketKey, 'opened')) {
+                        this._recordOrderEvent(accKey, ticketKey, 'opened');
+                        this.notifyNotificationListeners({
+                            type: 'opened',
+                            action: 'Position Opened',
+                            ticket: p.ticket,
+                            symbol: p.symbol,
+                            side: p.type,
+                            lots: p.lots != null ? p.lots : p.volume,
+                            price: p.open_price != null ? p.open_price : p.price_open,
+                            sl: p.sl,
+                            tp: p.tp,
+                            accountName: accName,
+                            time: Date.now()
+                        });
+                    }
                 } else {
                     // Check for SL/TP modification
                     const oldP = prevPositions.get(ticketKey);
@@ -5236,48 +5373,70 @@
                         Math.abs(Number(oldP.sl || 0) - Number(p.sl || 0)) > 1e-8 ||
                         Math.abs(Number(oldP.tp || 0) - Number(p.tp || 0)) > 1e-8
                     )) {
-                        this.notifyNotificationListeners({
-                            type: 'modified',
-                            action: 'Order Modified',
-                            ticket: p.ticket,
-                            symbol: p.symbol,
-                            side: p.type,
-                            lots: p.lots != null ? p.lots : p.volume,
-                            oldSl: oldP.sl,
-                            newSl: p.sl,
-                            oldTp: oldP.tp,
-                            newTp: p.tp,
-                            accountName: accName,
-                            time: Date.now()
-                        });
+                        const modSig = `${Number(p.sl || 0)}_${Number(p.tp || 0)}`;
+                        if (!this._hasOrderEventFired(accKey, ticketKey, 'modified', modSig)) {
+                            this._recordOrderEvent(accKey, ticketKey, 'modified', modSig);
+                            this.notifyNotificationListeners({
+                                type: 'modified',
+                                action: 'Order Modified',
+                                ticket: p.ticket,
+                                symbol: p.symbol,
+                                side: p.type,
+                                lots: p.lots != null ? p.lots : p.volume,
+                                oldSl: oldP.sl,
+                                newSl: p.sl,
+                                oldTp: oldP.tp,
+                                newTp: p.tp,
+                                accountName: accName,
+                                time: Date.now()
+                            });
+                        }
                     }
                 }
             });
 
-            // 2. Check for closed positions
+            // 2. Check for missing (potentially closed) positions
+            const isConfirmedClose = Boolean(opts && opts.confirmedClose);
+            let needsVerify = false;
             prevPositions.forEach((oldP, ticketKey) => {
-                if (!currentTickets.has(ticketKey)) {
-                    // Position Closed!
-                    this.notifyNotificationListeners({
-                        type: 'closed',
-                        action: 'Position Closed',
-                        ticket: oldP.ticket,
-                        symbol: oldP.symbol,
-                        side: oldP.type,
-                        lots: oldP.lots != null ? oldP.lots : oldP.volume,
-                        profit: oldP.profit,
-                        accountName: accName,
-                        time: Date.now()
-                    });
+                if (!incomingMap.has(ticketKey)) {
+                    const isIntentional = this._intentionalCloseTickets && this._intentionalCloseTickets.has(ticketKey);
+                    if (isIntentional || isConfirmedClose) {
+                        if (this._intentionalCloseTickets) this._intentionalCloseTickets.delete(ticketKey);
+                        if (pendingState && pendingState.missingTickets) pendingState.missingTickets.delete(ticketKey);
+                        if (!this._hasOrderEventFired(accKey, ticketKey, 'closed')) {
+                            this._recordOrderEvent(accKey, ticketKey, 'closed');
+                            this.notifyNotificationListeners({
+                                type: 'closed',
+                                action: 'Position Closed',
+                                ticket: oldP.ticket,
+                                symbol: oldP.symbol,
+                                side: oldP.type,
+                                lots: oldP.lots != null ? oldP.lots : oldP.volume,
+                                profit: oldP.profit,
+                                accountName: accName,
+                                time: Date.now()
+                            });
+                        }
+                    } else {
+                        // Hold line & defer closure notification briefly until direct RPC confirms absence (prevents blip vanish/spam)
+                        effectiveMap.set(ticketKey, oldP);
+                        needsVerify = true;
+                    }
                 }
             });
 
-            // Refresh map for this specific account
-            const updatedMap = new Map();
-            newPositions.forEach(p => {
-                updatedMap.set(String(p.ticket), p);
-            });
-            this._accountPositionsMap.set(targetId, updatedMap);
+            if (needsVerify) {
+                const pending = this._scheduleCloseVerification(targetId);
+                prevPositions.forEach((_, ticketKey) => {
+                    if (!incomingMap.has(ticketKey) && !(this._intentionalCloseTickets && this._intentionalCloseTickets.has(ticketKey))) {
+                        pending.missingTickets.add(ticketKey);
+                    }
+                });
+            }
+
+            this._accountPositionsMap.set(targetId, effectiveMap);
+            return Array.from(effectiveMap.values());
         }
     }
 
