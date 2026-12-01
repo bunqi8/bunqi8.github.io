@@ -1626,7 +1626,11 @@
                 }
                 console.warn('[TradeUI] SL/TP line modification failed:', err);
                 if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
-                    window.FyersAPI.showToast(`SL/TP update failed: ${err.message || err}`, 'error');
+                    const msg = String((err && err.message) || err);
+                    const friendly = msg.includes('AutoTrading disabled')
+                        ? 'SL/TP update blocked: Algo Trading is OFF on MT5. Open MT5 Accounts and click "🤖 Algo OFF" to enable.'
+                        : `SL/TP update failed: ${msg}`;
+                    window.FyersAPI.showToast(friendly, 'error');
                 }
             }
         }

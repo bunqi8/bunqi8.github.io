@@ -1240,6 +1240,51 @@
             return !this.isAccountPaused(idStr);
         }
 
+        async setAutoTrading(accountId, enabled = null) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                let result = null;
+                try {
+                    const wsRes = await this.wsRequest(ep.id, {
+                        action: 'set_autotrading',
+                        account_id: targetAcc,
+                        enabled: (enabled === null || enabled === undefined) ? null : Boolean(enabled)
+                    }, 4000);
+                    if (wsRes && wsRes.success !== undefined) {
+                        result = wsRes;
+                    }
+                } catch (wsErr) {
+                    console.warn('[MT5API] WS setAutoTrading fallback to HTTP:', wsErr.message);
+                }
+
+                if (!result) {
+                    if (!ep.url) return { success: false, error: 'Bridge URL offline' };
+                    const res = await fetch(`${ep.url}/api/accounts/autotrading`, {
+                        method: 'POST',
+                        headers: this.getReqHeaders(ep),
+                        body: JSON.stringify({
+                            account_id: targetAcc,
+                            enabled: (enabled === null || enabled === undefined) ? null : Boolean(enabled)
+                        })
+                    });
+                    result = await res.json();
+                }
+
+                if (result && typeof result.trade_allowed === 'boolean') {
+                    const acc = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+                    if (acc) acc.trade_allowed = result.trade_allowed;
+                    this.notifyAccountListeners();
+                    this.syncAccounts(true).catch(() => {});
+                }
+                return result || { success: false, error: 'Unknown response' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
         initAutoSync() {
             // First ensure all config secrets (API keys, Gist tokens) are decrypted before kicking off the boot sync!
             this.ensureSecretsDecrypted().then(() => {

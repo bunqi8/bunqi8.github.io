@@ -1235,6 +1235,10 @@
 
                             <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap; flex-shrink: 0;">
                                 ${!isActive ? `<button class="mt5-btn-set-active" data-id="${acc.id}" style="background: ${theme.primarySoft}; color: ${theme.primary}; border: 1px solid ${theme.primaryBorder}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;" title="Show this account on chart">⚡ Feed</button>` : ''}
+                                ${acc.is_connected ? (() => {
+                                    const algoOn = Boolean(acc.trade_allowed);
+                                    return `<button class="mt5-btn-toggle-algo" data-id="${acc.id}" data-enabled="${algoOn ? '1' : '0'}" style="background: ${algoOn ? theme.successSoft : 'rgba(242,54,69,0.12)'}; color: ${algoOn ? theme.success : '#f23645'}; border: 1px solid ${algoOn ? theme.successBorder : 'rgba(242,54,69,0.35)'}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; cursor: pointer;" title="${algoOn ? 'Algo Trading ON in MT5 — click to disable' : 'Algo Trading OFF in MT5 (blocks orders & SL/TP drag) — click to enable'}">${algoOn ? '🤖 Algo ON' : '🤖 Algo OFF'}</button>`;
+                                })() : ''}
                                 <button class="mt5-btn-config-bridges mt5-ghost-btn" data-login="${acc.login}" data-server="${acc.server}" data-id="${acc.id}" style="padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;" title="Configure bridges">🔗 Bridges (${allowedEpIds.length})</button>
                                 ${isPaused
                                     ? `<button class="mt5-btn-resume-acc" data-id="${acc.id}" style="background: ${theme.successSoft}; color: ${theme.success}; border: 1px solid ${theme.successBorder}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;">▶️ Resume</button>`
@@ -6380,6 +6384,29 @@
                         window.MT5API.toggleAccountPause(id);
                         this.renderModal();
                     }
+                };
+            });
+
+            // Toggle MT5 Algo Trading ON / OFF directly from webapp
+            modal.querySelectorAll('.mt5-btn-toggle-algo').forEach(b => {
+                b.onclick = async (e) => {
+                    const btn = e.currentTarget;
+                    const id = btn.getAttribute('data-id');
+                    const curOn = btn.getAttribute('data-enabled') === '1';
+                    if (!id || !window.MT5API) return;
+                    btn.disabled = true;
+                    btn.style.opacity = '0.6';
+                    const res = await window.MT5API.setAutoTrading(id, !curOn);
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                    if (res && res.success) {
+                        if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                            window.FyersAPI.showToast(`MT5 Algo Trading ${res.trade_allowed ? 'ENABLED' : 'DISABLED'}`, res.trade_allowed ? 'success' : 'info');
+                        }
+                    } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast(`Algo Trading toggle failed: ${(res && res.error) || 'Unknown error'}`, 'error');
+                    }
+                    this.renderModal();
                 };
             });
 
