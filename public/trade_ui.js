@@ -848,6 +848,15 @@
                         this._onPosLineDragEnd(null, iframeDoc);
                     }
                 }, true);
+                const cancelStaleDrag = () => {
+                    if (this._posDragSession) {
+                        this._onPosLineDragEnd(null, iframeDoc);
+                    }
+                };
+                window.addEventListener('blur', cancelStaleDrag);
+                if (iframeDoc.defaultView) {
+                    iframeDoc.defaultView.addEventListener('blur', cancelStaleDrag);
+                }
             }
         }
 
@@ -1146,6 +1155,12 @@
                         : (Number.isFinite(c.right) ? c.right - 24 : c.bodyRight);
                     if (!Number.isFinite(c.left) || localX < c.left - 6 || localX >= maxDragX) continue;
 
+                    // Prevent TradingView canvas from starting a chart-pan session on position badge mousedown
+                    try {
+                        e.stopPropagation();
+                        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                    } catch (_) {}
+
                     this._posDragSession = {
                         data,
                         pos: data.pos,
@@ -1217,7 +1232,14 @@
                 this._isDraggingTargetLine = true;
                 this._stopConfirmAnchorTracker();
                 const bar = document.getElementById('tv-target-confirm-bar');
-                if (bar) bar.style.display = 'none';
+                if (bar) {
+                    try {
+                        if (document.activeElement && bar.contains(document.activeElement)) {
+                            document.activeElement.blur();
+                        }
+                    } catch (_) {}
+                    bar.style.display = 'none';
+                }
                 this._hideLineHoverProjection();
                 try { if (iframeDoc && iframeDoc.body) iframeDoc.body.style.cursor = 'ns-resize'; } catch (_) {}
             }
@@ -2753,6 +2775,63 @@
             this._renderTargetConfirmBar();
         }
 
+        _getMarketCloseRefPrice(pos) {
+            if (!pos) return 0;
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const posSym = String(pos.symbol || '').split(':').pop().toUpperCase().trim();
+            const curSym = String(this.currentSymbol || '').split(':').pop().toUpperCase().trim();
+            if (posSym && curSym && posSym === curSym) {
+                const liveQuote = isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0);
+                if (Number.isFinite(liveQuote) && liveQuote > 0) return liveQuote;
+            }
+            const posQuote = Number(pos.current_price || 0);
+            if (Number.isFinite(posQuote) && posQuote > 0) return posQuote;
+            const fallbackQuote = isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0);
+            return (Number.isFinite(fallbackQuote) && fallbackQuote > 0) ? fallbackQuote : 0;
+        }
+
+        _checkImmediateMarketExecution(pos, { sl, tp } = {}, prev = {}) {
+            if (!pos) return null;
+            const mktRef = this._getMarketCloseRefPrice(pos);
+            if (!(mktRef > 0)) return null;
+
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const decimals = this._getSymbolDecimals(pos.symbol);
+            const quoteLabel = isBuy ? 'Bid' : 'Ask';
+            const triggers = [];
+
+            if (tp !== undefined && Number(tp) > 0 && Number(tp) !== Number(prev.tp || 0)) {
+                const tpVal = Number(tp);
+                if (isBuy ? (tpVal <= mktRef) : (tpVal >= mktRef)) {
+                    triggers.push({
+                        type: 'TP',
+                        price: tpVal,
+                        detail: `TP ${tpVal.toFixed(decimals)} ${isBuy ? '≤' : '≥'} ${quoteLabel} ${mktRef.toFixed(decimals)}`
+                    });
+                }
+            }
+
+            if (sl !== undefined && Number(sl) > 0 && Number(sl) !== Number(prev.sl || 0)) {
+                const slVal = Number(sl);
+                if (isBuy ? (slVal >= mktRef) : (slVal <= mktRef)) {
+                    triggers.push({
+                        type: 'SL',
+                        price: slVal,
+                        detail: `SL ${slVal.toFixed(decimals)} ${isBuy ? '≥' : '≤'} ${quoteLabel} ${mktRef.toFixed(decimals)}`
+                    });
+                }
+            }
+
+            if (triggers.length === 0) return null;
+            return {
+                mktRef,
+                quoteLabel,
+                isBuy,
+                triggers,
+                summaryText: triggers.map(t => t.detail).join(' · ')
+            };
+        }
+
         _handleTargetConfirmKeydown(e) {
             if (!this._pendingTargetConfirm || !e) return false;
             const pending = this._pendingTargetConfirm;
@@ -2787,7 +2866,7 @@
                 }
                 return false;
             }
-            if (e.key === 'Enter' && pending.mode !== 'edit' && pending.mode !== 'edit_both' && pending.status === 'idle') {
+            if (e.key === 'Enter' && pending.mode === 'confirm' && pending.status === 'idle') {
                 e.preventDefault();
                 e.stopPropagation();
                 this._confirmPendingTarget();
@@ -2796,38 +2875,58 @@
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                this._dismissTargetConfirmBar({ revert: pending.status === 'idle' && pending.mode !== 'edit_both' });
+                this._dismissTargetConfirmBar({ revert: pending.status === 'idle' && pending.mode !== 'edit_both' && pending.actionType !== 'edit_both' });
                 return true;
             }
             return false;
         }
 
-        _applyInlineBothConfirm() {
+        _applyInlineBothConfirm(opts = {}) {
             const pending = this._pendingTargetConfirm;
             if (!pending || pending.status === 'sending') return;
+
+            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            let nextTp = Number(pending.nextTp || 0);
+            let nextSl = Number(pending.nextSl || 0);
             const bar = document.getElementById('tv-target-confirm-bar');
             const tpIn = bar ? bar.querySelector('#tv-prot-inline-tp') : null;
             const slIn = bar ? bar.querySelector('#tv-prot-inline-sl') : null;
-            if (!tpIn || !slIn) return;
-
-            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
-            const parseTarget = (raw) => {
-                const s = String(raw || '').trim();
-                if (!s) return 0;
-                const n = Number(s);
-                if (!Number.isFinite(n) || n < 0) return NaN;
-                return n === 0 ? 0 : this._roundTargetPrice(n, curPos && curPos.symbol);
-            };
-            const nextTp = parseTarget(tpIn.value);
-            const nextSl = parseTarget(slIn.value);
-            if (!Number.isFinite(nextTp) || !Number.isFinite(nextSl)) {
-                pending.statusText = 'Invalid TP/SL price';
-                this._renderTargetConfirmBar();
+            if (tpIn && slIn) {
+                const parseTarget = (raw) => {
+                    const s = String(raw || '').trim();
+                    if (!s) return 0;
+                    const n = Number(s);
+                    if (!Number.isFinite(n) || n < 0) return NaN;
+                    return n === 0 ? 0 : this._roundTargetPrice(n, curPos && curPos.symbol);
+                };
+                nextTp = parseTarget(tpIn.value);
+                nextSl = parseTarget(slIn.value);
+                if (!Number.isFinite(nextTp) || !Number.isFinite(nextSl)) {
+                    pending.statusText = 'Invalid TP/SL price';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+                pending.nextTp = nextTp;
+                pending.nextSl = nextSl;
+            } else if (pending.mode !== 'confirm_market') {
                 return;
             }
 
-            pending.nextTp = nextTp;
-            pending.nextSl = nextSl;
+            if (!opts.forceMarketConfirm) {
+                const marketWarn = this._checkImmediateMarketExecution(
+                    curPos,
+                    { tp: nextTp, sl: nextSl },
+                    { tp: Number(curPos.tp || 0), sl: Number(curPos.sl || 0) }
+                );
+                if (marketWarn) {
+                    pending.mode = 'confirm_market';
+                    pending.marketWarning = marketWarn;
+                    pending.status = 'idle';
+                    pending.statusText = '';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+            }
             const activeBrokerKey = (window.TradingEngine && typeof window.TradingEngine.getActiveBrokerKey === 'function')
                 ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
                 : 'paper';
@@ -2917,6 +3016,36 @@
             }
             pending.nextPrice = rounded;
             pending.mode = 'confirm';
+            if (pending.data && !pending.data.destroyed) {
+                const isCancel = rounded === 0;
+                if (pending.isTpEdit) {
+                    pending.data.pendingTpCancel = isCancel;
+                    pending.data.pendingTpPrice = isCancel ? 0 : rounded;
+                    const activeLine = pending.lineObj || pending.data.tpLine;
+                    if (activeLine) {
+                        const lbl = isCancel ? 'TP Remove?' : this._formatTpText(curPos, rounded);
+                        pending.data.lastTp = isCancel ? pending.prevPrice : rounded;
+                        pending.data.lastTpText = lbl;
+                        try {
+                            if (!isCancel) activeLine.setPrice(rounded);
+                            activeLine.setText(lbl);
+                        } catch (_) {}
+                    }
+                } else {
+                    pending.data.pendingSlCancel = isCancel;
+                    pending.data.pendingSlPrice = isCancel ? 0 : rounded;
+                    const activeLine = pending.lineObj || pending.data.slLine;
+                    if (activeLine) {
+                        const lbl = isCancel ? 'SL Remove?' : this._formatSlText(curPos, rounded);
+                        pending.data.lastSl = isCancel ? pending.prevPrice : rounded;
+                        pending.data.lastSlText = lbl;
+                        try {
+                            if (!isCancel) activeLine.setPrice(rounded);
+                            activeLine.setText(lbl);
+                        } catch (_) {}
+                    }
+                }
+            }
             this._confirmPendingTarget();
         }
 
@@ -3267,12 +3396,64 @@
                 return;
             }
 
+            if (pending.mode === 'confirm_market') {
+                const warnInfo = pending.marketWarning || {};
+                const summary = warnInfo.summaryText || `${badgeLabel} ${nextStr} crosses current market`;
+                const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
+                bar.style.borderColor = '#f59e0b';
+                bar.innerHTML = `
+                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:#d97706;color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">&#9888; MARKET EXEC</span>
+                    <span style="font-weight:600;opacity:0.9;">${side} #${pending.ticket}</span>
+                    <span style="font-variant-numeric:tabular-nums;font-weight:600;color:${isDark ? '#fbbf24' : '#b45309'};">${summary} &mdash; will execute at market!</span>
+                    <button id="tv-target-confirm-edit" type="button" title="Adjust price" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:3px 7px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11px;">Edit #</button>
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:#d97706;color:#fff;font-weight:700;font-size:11.5px;">Confirm Execute</button>
+                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                `;
+                this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
+                this._refreshOrderGroupHighlight();
+
+                const btnEdit = bar.querySelector('#tv-target-confirm-edit');
+                const btnApply = bar.querySelector('#tv-target-confirm-apply');
+                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                if (btnEdit) {
+                    btnEdit.onclick = () => {
+                        pending.mode = returnEditMode;
+                        pending.statusText = '';
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                if (btnApply) {
+                    btnApply.onclick = () => {
+                        if (isEditBoth) {
+                            this._applyInlineBothConfirm({ forceMarketConfirm: true });
+                        } else {
+                            this._confirmPendingTarget({ forceMarketConfirm: true });
+                        }
+                    };
+                }
+                if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: !isEditBoth });
+                return;
+            }
+
+            const marketHintCheck = (!isClosePos && !isCancelOrder && !isEditBoth && pending.nextPrice > 0)
+                ? this._checkImmediateMarketExecution(
+                    curPos,
+                    pending.isTpEdit ? { tp: pending.nextPrice } : { sl: pending.nextPrice },
+                    pending.isTpEdit ? { tp: pending.prevPrice } : { sl: pending.prevPrice }
+                )
+                : null;
+            const marketHintPill = marketHintCheck
+                ? `<span style="padding:2px 6px;border-radius:4px;background:${isDark ? 'rgba(245,158,11,0.18)' : 'rgba(245,158,11,0.14)'};color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10.5px;">&#9888; Hits Market</span>`
+                : '';
+
             bar.innerHTML = `
                 <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
                 <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
                 <span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>
+                ${marketHintPill}
                 <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:3px 7px;background:transparent;color:${isDark ? '#d1d4dc' : '#131722'};font-weight:600;font-size:11px;">Edit #</button>
-                <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
+                <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${marketHintCheck ? '#d97706' : badgeColor};color:#fff;font-weight:700;font-size:11.5px;">${actionLabel}</button>
                 <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
             `;
             this._positionTargetConfirmBar(bar, pending);
@@ -3293,7 +3474,7 @@
             if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
         }
 
-        _confirmPendingTarget() {
+        _confirmPendingTarget(opts = {}) {
             const pending = this._pendingTargetConfirm;
             if (!pending || pending.status === 'sending') return;
 
@@ -3311,7 +3492,24 @@
                 return;
             }
 
-            const { data, fallbackPos, isTpEdit, nextPrice } = pending;
+            const { data, fallbackPos, isTpEdit, nextPrice, prevPrice } = pending;
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!opts.forceMarketConfirm && pending.actionType === 'modify_target' && nextPrice > 0) {
+                const marketWarn = this._checkImmediateMarketExecution(
+                    curPos,
+                    isTpEdit ? { tp: nextPrice } : { sl: nextPrice },
+                    isTpEdit ? { tp: prevPrice } : { sl: prevPrice }
+                );
+                if (marketWarn) {
+                    pending.mode = 'confirm_market';
+                    pending.marketWarning = marketWarn;
+                    pending.status = 'idle';
+                    pending.statusText = '';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+            }
+
             if (isTpEdit) {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
