@@ -812,8 +812,15 @@
             if (!iframeDoc._hasTradeHoverTracker) {
                 iframeDoc._hasTradeHoverTracker = true;
                 iframeDoc.addEventListener('mouseenter', () => { this.isMouseOverChart = true; });
-                iframeDoc.addEventListener('mouseleave', () => { this.isMouseOverChart = false; });
-                iframeDoc.addEventListener('mousemove', () => { this.isMouseOverChart = true; });
+                iframeDoc.addEventListener('mouseleave', () => {
+                    this.isMouseOverChart = false;
+                    this._hoveredOrderTicket = null;
+                    this._refreshOrderGroupHighlight(iframeDoc);
+                });
+                iframeDoc.addEventListener('mousemove', (e) => {
+                    this.isMouseOverChart = true;
+                    this._onChartHoverForGroup(e, iframeDoc);
+                });
                 iframeDoc.addEventListener('dblclick', (e) => {
                     this._handleChartCanvasDblClick(e, iframeDoc);
                 }, true);
@@ -1174,6 +1181,7 @@
                     data.tpConfigured = false;
                     data.lastTp = null;
                     data.lastTpText = null;
+                    data.lastTpLots = null;
                 }
             } else if (targetType === 'sl') {
                 data.pendingSlPrice = null;
@@ -1192,6 +1200,7 @@
                     data.slConfigured = false;
                     data.lastSl = null;
                     data.lastSlText = null;
+                    data.lastSlLots = null;
                 }
             }
         }
@@ -1591,6 +1600,7 @@
                 return pSym === currentSym;
             });
             const activeTickets = new Set(symPositions.map(p => p.ticket));
+            this._symPositionCount = symPositions.length;
             const epoch = this._lineEpoch;
 
             // Remove closed lines
@@ -1702,6 +1712,7 @@
                     data.tpConfigured = false;
                     data.lastTp = null;
                     data.lastTpText = null;
+                    data.lastTpLots = null;
                 }
 
                 // Stop Loss Line (live SL or unconfirmed draft/dragged SL)
@@ -1740,6 +1751,7 @@
                     data.slConfigured = false;
                     data.lastSl = null;
                     data.lastSlText = null;
+                    data.lastSlLots = null;
                 }
             }
 
@@ -1826,18 +1838,186 @@
             return Number(num.toFixed(digits));
         }
 
+        _getOrderTicketTag(pos) {
+            if (!pos) return '';
+            const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            if (multiCount <= 1) return '';
+            const raw = String(pos.ticket || '');
+            const shortId = raw.length > 4 ? raw.slice(-4) : raw;
+            return shortId ? `#${shortId} ` : '';
+        }
+
+        _formatPositionBodyText(pos) {
+            const pnl = pos.profit || 0.0;
+            const pnlFormatted = `${pnl >= 0 ? '+' : ''}$${Number(pnl).toFixed(2)}`;
+            return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlFormatted}`;
+        }
+
         _formatTpText(pos, tpPrice) {
             const isBuy = pos.type === 'BUY';
             const tpDiff = isBuy ? (tpPrice - pos.open_price) : (pos.open_price - tpPrice);
             const tpProfit = (tpDiff * pos.lots * 100).toFixed(2);
-            return `TP +$${tpProfit}`;
+            return `${this._getOrderTicketTag(pos)}TP +$${tpProfit}`;
         }
 
         _formatSlText(pos, slPrice) {
             const isBuy = pos.type === 'BUY';
             const slDiff = isBuy ? (pos.open_price - slPrice) : (slPrice - pos.open_price);
             const slLoss = (slDiff * pos.lots * 100).toFixed(2);
-            return `SL -$${slLoss}`;
+            return `${this._getOrderTicketTag(pos)}SL -$${slLoss}`;
+        }
+
+        _styleOrderTargetLine(lineObj, accentColor) {
+            if (!lineObj) return;
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const pillBg = theme && theme.isDark ? '#1e222d' : '#ffffff';
+            const call = (fn, arg) => {
+                if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
+            };
+            try {
+                call('setLineColor', accentColor);
+                call('setBodyBorderColor', accentColor);
+                call('setBodyTextColor', accentColor);
+                call('setBodyBackgroundColor', pillBg);
+                call('setQuantityBackgroundColor', accentColor);
+                call('setQuantityBorderColor', accentColor);
+                call('setQuantityTextColor', '#ffffff');
+                call('setCancelButtonBorderColor', accentColor);
+                call('setCancelButtonBackgroundColor', pillBg);
+                call('setCancelButtonIconColor', accentColor);
+            } catch (_) {}
+        }
+
+        _onChartHoverForGroup(e, iframeDoc) {
+            try {
+                if (!e || this._posDragSession?.activated || this._isDraggingTargetLine) return;
+                if (!this.nativeLines || this.nativeLines.size <= 1) {
+                    if (this._hoveredOrderTicket != null) {
+                        this._hoveredOrderTicket = null;
+                        this._refreshOrderGroupHighlight(iframeDoc);
+                    }
+                    return;
+                }
+                if (!e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') {
+                    if (this._hoveredOrderTicket != null) {
+                        this._hoveredOrderTicket = null;
+                        this._refreshOrderGroupHighlight(iframeDoc);
+                    }
+                    return;
+                }
+                const rect = e.target.getBoundingClientRect();
+                const localY = e.clientY - rect.top;
+                let foundTicket = null;
+
+                for (const [ticket, data] of this.nativeLines.entries()) {
+                    if (!data || data.destroyed) continue;
+                    const hitLine = (adapter) => {
+                        if (!adapter) return false;
+                        const m = this._getLineCanvasHitMetrics(adapter);
+                        if (!m) return false;
+                        if (m.cache && Number.isFinite(m.cache.top) && Number.isFinite(m.cache.bottom)) {
+                            if (localY >= m.cache.top - 4 && localY <= m.cache.bottom + 4) return true;
+                        }
+                        return Number.isFinite(m.y) && Math.abs(localY - m.y) <= 6;
+                    };
+                    if (hitLine(data.posLine) || hitLine(data.tpLine) || hitLine(data.slLine)) {
+                        foundTicket = ticket;
+                        break;
+                    }
+                }
+                if (this._hoveredOrderTicket !== foundTicket) {
+                    this._hoveredOrderTicket = foundTicket;
+                    this._refreshOrderGroupHighlight(iframeDoc);
+                } else if (foundTicket != null) {
+                    this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                }
+            } catch (_) {}
+        }
+
+        _refreshOrderGroupHighlight(iframeDocOverride = null) {
+            const activeTicket = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
+                || (this._pendingTargetConfirm && this._pendingTargetConfirm.ticket)
+                || this._hoveredOrderTicket
+                || null;
+
+            for (const [ticket, data] of this.nativeLines.entries()) {
+                if (!data || data.destroyed) continue;
+                const isActive = activeTicket != null && String(ticket) === String(activeTicket) && this.nativeLines.size > 1;
+                const width = isActive ? 2 : 1;
+                try {
+                    if (data.posLine && typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
+                    if (data.tpLine && typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(width);
+                    if (data.slLine && typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(width);
+                } catch (_) {}
+            }
+            this._renderOrderGroupBracket(iframeDocOverride, activeTicket);
+        }
+
+        _renderOrderGroupBracket(iframeDocOverride = null, activeTicket = null) {
+            try {
+                let iframeDoc = iframeDocOverride;
+                if (!iframeDoc) {
+                    const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe[id^="tradingview_"]') || document.querySelector('iframe');
+                    iframeDoc = iframe ? (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document)) : null;
+                }
+                if (!iframeDoc || !iframeDoc.body) return;
+
+                let rail = iframeDoc.getElementById('tv-order-group-bracket');
+                const data = (activeTicket != null && this.nativeLines.size > 1) ? this.nativeLines.get(activeTicket) : null;
+                if (!data || data.destroyed || (!data.tpLine && !data.slLine)) {
+                    if (rail) rail.style.display = 'none';
+                    return;
+                }
+
+                const pm = this._getLineCanvasHitMetrics(data.posLine);
+                const tm = data.tpLine ? this._getLineCanvasHitMetrics(data.tpLine) : null;
+                const sm = data.slLine ? this._getLineCanvasHitMetrics(data.slLine) : null;
+                const ys = [pm?.y, tm?.y, sm?.y].filter(y => Number.isFinite(y));
+                if (ys.length < 2) {
+                    if (rail) rail.style.display = 'none';
+                    return;
+                }
+
+                const canvas = iframeDoc.querySelector('canvas');
+                const cRect = canvas && typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : { top: 0, left: 0, width: 800, height: 500 };
+                const rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right].filter(x => Number.isFinite(x));
+                const anchorX = rightEdges.length > 0
+                    ? Math.min(cRect.width - 14, Math.max(...rightEdges) + 8)
+                    : Math.max(40, cRect.width - 80);
+
+                const minY = Math.min(...ys);
+                const maxY = Math.max(...ys);
+                const h = Math.max(2, Math.round(maxY - minY));
+
+                if (!rail) {
+                    rail = iframeDoc.createElement('div');
+                    rail.id = 'tv-order-group-bracket';
+                    iframeDoc.body.appendChild(rail);
+                }
+
+                const ticks = [
+                    pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: (data.pos?.type === 'BUY' ? '#2962ff' : '#f23645') } : null,
+                    tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
+                    sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null
+                ].filter(Boolean);
+
+                rail.style.cssText = `
+                    position: fixed;
+                    pointer-events: none;
+                    z-index: 9990;
+                    top: ${Math.round(cRect.top + minY)}px;
+                    left: ${Math.round(cRect.left + anchorX)}px;
+                    width: 14px;
+                    height: ${h}px;
+                    display: block;
+                `;
+                rail.style.display = 'block';
+                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1.5px #fff;"></span>`).join('');
+                rail.innerHTML = `
+                    <div style="position:absolute;left:0;top:0;bottom:0;width:2px;border-left:2px dashed rgba(41,98,255,0.65);"></div>
+                    ${dotsHtml}
+                `;
+            } catch (_) {}
         }
 
         _openProtectionModalSafe(pos, data = null, lineObj = null) {
@@ -2659,6 +2839,8 @@
                 font-size: 12px;
                 backdrop-filter: blur(8px);
                 white-space: nowrap;
+                max-width: calc(100vw - 16px);
+                box-sizing: border-box;
             `;
             bar.style.display = 'inline-flex';
 
@@ -2830,6 +3012,7 @@
             `;
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
+            this._refreshOrderGroupHighlight();
 
             const btnEdit = bar.querySelector('#tv-target-confirm-edit');
             const btnApply = bar.querySelector('#tv-target-confirm-apply');
@@ -2903,7 +3086,10 @@
             this._pendingTargetConfirm = null;
             const bar = document.getElementById('tv-target-confirm-bar');
             if (bar) bar.remove();
-            if (!pending) return;
+            if (!pending) {
+                this._refreshOrderGroupHighlight();
+                return;
+            }
 
             const { data, fallbackPos, isTpEdit, prevPrice } = pending;
             if (!data) return;
@@ -2933,6 +3119,7 @@
                         data.tpConfigured = false;
                         data.lastTp = null;
                         data.lastTpText = null;
+                        data.lastTpLots = null;
                     }
                 } else {
                     if (prevPrice > 0 && data.slLine) {
@@ -2949,6 +3136,7 @@
                         data.slConfigured = false;
                         data.lastSl = null;
                         data.lastSlText = null;
+                        data.lastSlLots = null;
                     }
                 }
             }
@@ -2986,6 +3174,7 @@
                     data.tpConfigured = false;
                     data.lastTp = null;
                     data.lastTpText = null;
+                    data.lastTpLots = null;
                 }
             } else {
                 if (nextSl > 0) {
@@ -3004,6 +3193,7 @@
                     data.slConfigured = false;
                     data.lastSl = null;
                     data.lastSlText = null;
+                    data.lastSlLots = null;
                 }
             }
             try {
@@ -3100,8 +3290,7 @@
             data.pos = pos;
             const isBuy = pos.type === 'BUY';
             const pnl = pos.profit || 0.0;
-            const pnlFormatted = `${pnl >= 0 ? '+' : ''}$${Number(pnl).toFixed(2)}`;
-            const bodyText = `${pos.type} ${pnlFormatted}`;
+            const bodyText = this._formatPositionBodyText(pos);
 
             if (!data.posConfigured) {
                 data.posConfigured = true;
@@ -3157,7 +3346,6 @@
                 data.tpConfigured = true;
                 tpLine
                     .setDirection(isBuy ? 'sell' : 'buy')
-                    .setLineColor("#089981")
                     .setLineStyle(1) // Dashed
                     .setLineWidth(1)
                     .setExtendLeft(true)
@@ -3182,6 +3370,12 @@
                             this._queueTargetConfirm(data, curPos, { tp: 0 }, tpLine);
                         }
                     });
+            }
+
+            const isDarkThemeTp = Boolean(this.getTheme && this.getTheme().isDark);
+            if (data.lastTpThemeDark !== isDarkThemeTp) {
+                data.lastTpThemeDark = isDarkThemeTp;
+                this._styleOrderTargetLine(tpLine, '#089981');
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -3220,7 +3414,6 @@
                 data.slConfigured = true;
                 slLine
                     .setDirection(isBuy ? 'sell' : 'buy')
-                    .setLineColor("#f23645")
                     .setLineStyle(1) // Dashed
                     .setLineWidth(1)
                     .setExtendLeft(true)
@@ -3245,6 +3438,12 @@
                             this._queueTargetConfirm(data, curPos, { sl: 0 }, slLine);
                         }
                     });
+            }
+
+            const isDarkThemeSl = Boolean(this.getTheme && this.getTheme().isDark);
+            if (data.lastSlThemeDark !== isDarkThemeSl) {
+                data.lastSlThemeDark = isDarkThemeSl;
+                this._styleOrderTargetLine(slLine, '#f23645');
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -3380,6 +3579,8 @@
         clearAllNativeChartLines() {
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
+            this._hoveredOrderTicket = null;
+            this._refreshOrderGroupHighlight();
             this._lineEpoch++;
             for (const [ticket, data] of this.nativeLines.entries()) {
                 data.destroyed = true;
