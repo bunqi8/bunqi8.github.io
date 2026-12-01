@@ -815,6 +815,8 @@
                 iframeDoc.addEventListener('mouseleave', () => {
                     this.isMouseOverChart = false;
                     this._hoveredOrderTicket = null;
+                    this._hoveredLineTarget = null;
+                    this._hideLineHoverProjection();
                     this._refreshOrderGroupHighlight(iframeDoc);
                 });
                 iframeDoc.addEventListener('mousemove', (e) => {
@@ -1216,6 +1218,7 @@
                 this._stopConfirmAnchorTracker();
                 const bar = document.getElementById('tv-target-confirm-bar');
                 if (bar) bar.style.display = 'none';
+                this._hideLineHoverProjection();
                 try { if (iframeDoc && iframeDoc.body) iframeDoc.body.style.cursor = 'ns-resize'; } catch (_) {}
             }
 
@@ -1853,18 +1856,102 @@
             return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlFormatted}`;
         }
 
+        _getAccountBalanceContext() {
+            let balance = 0;
+            let equity = 0;
+            let currency = 'USD';
+            try {
+                if (window.TradingEngine && typeof window.TradingEngine.getAccountSummary === 'function') {
+                    const acc = window.TradingEngine.getAccountSummary();
+                    if (acc && Number.isFinite(Number(acc.balance))) {
+                        balance = Number(acc.balance);
+                        equity = Number.isFinite(Number(acc.equity)) ? Number(acc.equity) : balance;
+                        if (acc.currency) currency = String(acc.currency);
+                    }
+                }
+            } catch (_) {}
+            if (!(balance > 0) && window.MT5API && typeof window.MT5API.getActiveAccount === 'function') {
+                const mt5Acc = window.MT5API.getActiveAccount();
+                if (mt5Acc && Number.isFinite(Number(mt5Acc.balance))) {
+                    balance = Number(mt5Acc.balance);
+                    equity = Number.isFinite(Number(mt5Acc.equity)) ? Number(mt5Acc.equity) : balance;
+                    if (mt5Acc.currency) currency = String(mt5Acc.currency);
+                }
+            }
+            if (!(balance > 0) && window.PaperTrading && typeof window.PaperTrading.getAccount === 'function') {
+                const pAcc = window.PaperTrading.getAccount();
+                if (pAcc && Number.isFinite(Number(pAcc.balance))) {
+                    balance = Number(pAcc.balance);
+                    equity = Number.isFinite(Number(pAcc.equity)) ? Number(pAcc.equity) : balance;
+                    if (pAcc.currency) currency = String(pAcc.currency);
+                }
+            }
+            const currencySym = currency === 'INR' ? '₹' : '$';
+            return { balance, equity, currency, currencySym };
+        }
+
+        _estimatePositionPnlAtPrice(pos, targetPrice) {
+            if (!pos || !(Number(targetPrice) > 0)) return 0;
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const openPrice = Number(pos.open_price || 0);
+            const lots = Number(pos.lots || 0);
+            const diff = isBuy ? (Number(targetPrice) - openPrice) : (openPrice - Number(targetPrice));
+
+            // 1. Live broker profit calibration (handles all FX pairs, metals, indices, and account conversions)
+            const curPrice = Number(pos.current_price || 0)
+                || (isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0))
+                || 0;
+            const decimals = this._getSymbolDecimals(pos.symbol);
+            const minDelta = Math.pow(10, -decimals) * 5;
+            if (curPrice > 0 && openPrice > 0 && Math.abs(curPrice - openPrice) >= minDelta && Math.abs(Number(pos.profit || 0)) > 0.01) {
+                const usdPerPrice = Math.abs(Number(pos.profit)) / Math.abs(curPrice - openPrice);
+                if (Number.isFinite(usdPerPrice) && usdPerPrice > 0) {
+                    return diff * usdPerPrice;
+                }
+            }
+
+            // 2. Bridge symbol contract_size lookup
+            const cleanSym = String(pos.symbol || '').split(':').pop().toUpperCase().trim();
+            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function')
+                ? window.MT5API.getSymbolInfo(cleanSym)
+                : null;
+            if (info && Number(info.contract_size) > 0 && lots > 0) {
+                const cs = Number(info.contract_size);
+                if (/^USD[A-Z]{3}$/.test(cleanSym)) {
+                    const div = Number(targetPrice) || openPrice || 1;
+                    return diff * ((cs * lots) / div);
+                }
+                return diff * cs * lots;
+            }
+
+            // 3. Heuristic fallback matching symbol class
+            const isMetalIdxCrypto = /^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT)/.test(cleanSym);
+            const fallbackMult = isMetalIdxCrypto ? 100 : (cleanSym.includes('JPY') ? (100000 / (openPrice || 100)) : (cleanSym.length === 6 ? 100000 : 100));
+            return diff * lots * fallbackMult;
+        }
+
+        _formatMoneySigned(val, currencySym = '$') {
+            const n = Number(val || 0);
+            const sign = n > 0.004 ? '+' : (n < -0.004 ? '-' : '');
+            return `${sign}${currencySym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+
+        _formatMoneyPlain(val, currencySym = '$') {
+            const n = Number(val || 0);
+            const neg = n < 0 ? '-' : '';
+            return `${neg}${currencySym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+
         _formatTpText(pos, tpPrice) {
-            const isBuy = pos.type === 'BUY';
-            const tpDiff = isBuy ? (tpPrice - pos.open_price) : (pos.open_price - tpPrice);
-            const tpProfit = (tpDiff * pos.lots * 100).toFixed(2);
-            return `${this._getOrderTicketTag(pos)}TP +$${tpProfit}`;
+            const pnl = this._estimatePositionPnlAtPrice(pos, tpPrice);
+            const sign = pnl >= 0 ? '+' : '-';
+            return `${this._getOrderTicketTag(pos)}TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatSlText(pos, slPrice) {
-            const isBuy = pos.type === 'BUY';
-            const slDiff = isBuy ? (pos.open_price - slPrice) : (slPrice - pos.open_price);
-            const slLoss = (slDiff * pos.lots * 100).toFixed(2);
-            return `${this._getOrderTicketTag(pos)}SL -$${slLoss}`;
+            const pnl = this._estimatePositionPnlAtPrice(pos, slPrice);
+            const sign = pnl > 0.004 ? '+' : '-';
+            return `${this._getOrderTicketTag(pos)}SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _styleOrderTargetLine(lineObj, accentColor) {
@@ -1888,17 +1975,152 @@
             } catch (_) {}
         }
 
-        _onChartHoverForGroup(e, iframeDoc) {
-            try {
-                if (!e || this._posDragSession?.activated || this._isDraggingTargetLine) return;
-                if (!this.nativeLines || this.nativeLines.size <= 1) {
-                    if (this._hoveredOrderTicket != null) {
-                        this._hoveredOrderTicket = null;
-                        this._refreshOrderGroupHighlight(iframeDoc);
-                    }
+        _hideLineHoverProjection() {
+            const el = document.getElementById('tv-line-hover-projection');
+            if (el) el.style.display = 'none';
+        }
+
+        _renderLineHoverProjection(hoverTarget) {
+            if (!hoverTarget || !hoverTarget.pos || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) {
+                this._hideLineHoverProjection();
+                return;
+            }
+
+            const elId = 'tv-line-hover-projection';
+            let el = document.getElementById(elId);
+            if (!el) {
+                el = document.createElement('div');
+                el.id = elId;
+                document.body.appendChild(el);
+            }
+
+            const { kind, data, pos, lineObj } = hoverTarget;
+            const { balance, currencySym } = this._getAccountBalanceContext();
+            const decimals = this._getSymbolDecimals(pos.symbol);
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const isDark = Boolean(theme && theme.isDark);
+            const side = String(pos.type || 'BUY').toUpperCase();
+
+            let badgeBg = side === 'BUY' ? '#2962ff' : '#f23645';
+            let badgeText = side;
+            let bodyHtml = '';
+
+            if (kind === 'tp' || kind === 'sl') {
+                const targetPrice = kind === 'tp'
+                    ? (data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0))
+                    : (data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
+                if (!(targetPrice > 0)) {
+                    this._hideLineHoverProjection();
                     return;
                 }
-                if (!e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') {
+                const estPnl = this._estimatePositionPnlAtPrice(pos, targetPrice);
+                const projBal = balance + estPnl;
+                const pct = balance > 0 ? (estPnl / balance) * 100 : 0;
+                const pctStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+                const deltaColor = estPnl >= 0 ? '#089981' : '#f23645';
+                badgeBg = kind === 'tp' ? '#089981' : '#f23645';
+                badgeText = kind === 'tp' ? 'TP HIT' : 'SL HIT';
+
+                bodyHtml = `
+                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:4px;background:${badgeBg};color:#fff;font-weight:700;font-size:10.5px;">${badgeText}</span>
+                    <span style="font-weight:600;opacity:0.8;">#${pos.ticket} @ ${targetPrice.toFixed(decimals)}</span>
+                    <span style="opacity:0.4;">|</span>
+                    <span style="font-variant-numeric:tabular-nums;">Final Bal: <strong style="color:${isDark ? '#fff' : '#131722'};">${this._formatMoneyPlain(projBal, currencySym)}</strong> <span style="color:${deltaColor};font-weight:700;">(${this._formatMoneySigned(estPnl, currencySym)} · ${pctStr})</span></span>
+                `;
+            } else {
+                const entryPrice = Number(pos.open_price || 0);
+                const curProfit = Number(pos.profit || 0);
+                const closeNowBal = balance + curProfit;
+                const curColor = curProfit >= 0 ? '#089981' : '#f23645';
+
+                const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
+                const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
+                const parts = [
+                    `<span style="font-variant-numeric:tabular-nums;">@ Entry → <strong>${this._formatMoneyPlain(balance, currencySym)}</strong> <span style="opacity:0.7;">($0.00)</span></span>`,
+                    `<span style="font-variant-numeric:tabular-nums;">Now → <strong>${this._formatMoneyPlain(closeNowBal, currencySym)}</strong> <span style="color:${curColor};font-weight:700;">(${this._formatMoneySigned(curProfit, currencySym)})</span></span>`
+                ];
+                if (effTp > 0) {
+                    const tpPnl = this._estimatePositionPnlAtPrice(pos, effTp);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP → ${this._formatMoneyPlain(balance + tpPnl, currencySym)} (${this._formatMoneySigned(tpPnl, currencySym)})</span>`);
+                }
+                if (effSl > 0) {
+                    const slPnl = this._estimatePositionPnlAtPrice(pos, effSl);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL → ${this._formatMoneyPlain(balance + slPnl, currencySym)} (${this._formatMoneySigned(slPnl, currencySym)})</span>`);
+                }
+
+                bodyHtml = `
+                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:4px;background:${badgeBg};color:#fff;font-weight:700;font-size:10.5px;">${side} #${pos.ticket}</span>
+                    <span style="font-weight:600;opacity:0.78;">@ ${entryPrice.toFixed(decimals)}</span>
+                    <span style="opacity:0.4;">|</span>
+                    ${parts.join('<span style="opacity:0.35;margin:0 2px;">·</span>')}
+                `;
+            }
+
+            el.style.cssText = `
+                position: fixed;
+                pointer-events: none;
+                z-index: 10040;
+                display: inline-flex;
+                align-items: center;
+                gap: 7px;
+                padding: 5px 10px;
+                border-radius: 8px;
+                background: ${isDark ? 'rgba(26, 30, 41, 0.96)' : 'rgba(255, 255, 255, 0.97)'};
+                border: 1px solid ${isDark ? '#363a45' : '#e0e3eb'};
+                box-shadow: 0 6px 18px rgba(0, 0, 0, ${isDark ? '0.4' : '0.14'});
+                color: ${isDark ? '#d1d4dc' : '#131722'};
+                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+                font-size: 11.5px;
+                backdrop-filter: blur(6px);
+                white-space: nowrap;
+                max-width: calc(100vw - 16px);
+                box-sizing: border-box;
+            `;
+            el.style.display = 'inline-flex';
+            el.innerHTML = bodyHtml;
+
+            const coords = this._getConfirmBarAnchor(lineObj, el);
+            if (coords && coords.hidden) {
+                el.style.display = 'none';
+                return;
+            }
+            if (coords) {
+                let top = coords.top;
+                // Avoid colliding with an active confirm bar on the same line
+                const confirmBar = document.getElementById('tv-target-confirm-bar');
+                if (confirmBar && confirmBar.style.display !== 'none') {
+                    const cTop = parseInt(confirmBar.style.top, 10);
+                    if (Number.isFinite(cTop) && Math.abs(cTop - top) < 42) {
+                        const metrics = this._getLineCanvasHitMetrics(lineObj);
+                        const boxBottom = (metrics && metrics.cache && Number.isFinite(metrics.cache.bottom))
+                            ? (cTop > top ? top : metrics.cache.bottom + 48)
+                            : (cTop + 44);
+                        const confirmRect = typeof confirmBar.getBoundingClientRect === 'function' ? confirmBar.getBoundingClientRect() : null;
+                        const cH = (confirmRect && confirmRect.height > 0) ? confirmRect.height : 38;
+                        top = (cTop <= top + 8) ? (cTop + cH + 6) : Math.max(8, cTop - cH - 6);
+                    }
+                }
+                el.style.top = `${Math.round(top)}px`;
+                el.style.left = `${Math.round(coords.left)}px`;
+                el.style.bottom = 'auto';
+                el.style.transform = 'none';
+            } else {
+                el.style.bottom = '96px';
+                el.style.left = '50%';
+                el.style.transform = 'translateX(-50%)';
+                el.style.top = 'auto';
+            }
+        }
+
+        _onChartHoverForGroup(e, iframeDoc) {
+            try {
+                if (!e || (this._posDragSession && this._posDragSession.activated) || this._isDraggingTargetLine) {
+                    this._hideLineHoverProjection();
+                    return;
+                }
+                if (!this.nativeLines || this.nativeLines.size === 0 || !e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') {
+                    this._hoveredLineTarget = null;
+                    this._hideLineHoverProjection();
                     if (this._hoveredOrderTicket != null) {
                         this._hoveredOrderTicket = null;
                         this._refreshOrderGroupHighlight(iframeDoc);
@@ -1908,6 +2130,7 @@
                 const rect = e.target.getBoundingClientRect();
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
+                let hoveredLine = null;
 
                 for (const [ticket, data] of this.nativeLines.entries()) {
                     if (!data || data.destroyed) continue;
@@ -1920,16 +2143,37 @@
                         }
                         return Number.isFinite(m.y) && Math.abs(localY - m.y) <= 6;
                     };
-                    if (hitLine(data.posLine) || hitLine(data.tpLine) || hitLine(data.slLine)) {
+                    if (hitLine(data.tpLine)) {
                         foundTicket = ticket;
+                        hoveredLine = { kind: 'tp', data, pos: data.pos, lineObj: data.tpLine };
+                        break;
+                    }
+                    if (hitLine(data.slLine)) {
+                        foundTicket = ticket;
+                        hoveredLine = { kind: 'sl', data, pos: data.pos, lineObj: data.slLine };
+                        break;
+                    }
+                    if (hitLine(data.posLine)) {
+                        foundTicket = ticket;
+                        hoveredLine = { kind: 'pos', data, pos: data.pos, lineObj: data.posLine };
                         break;
                     }
                 }
-                if (this._hoveredOrderTicket !== foundTicket) {
-                    this._hoveredOrderTicket = foundTicket;
-                    this._refreshOrderGroupHighlight(iframeDoc);
-                } else if (foundTicket != null) {
-                    this._renderOrderGroupBracket(iframeDoc, foundTicket);
+
+                this._hoveredLineTarget = hoveredLine;
+                if (hoveredLine) {
+                    this._renderLineHoverProjection(hoveredLine);
+                } else {
+                    this._hideLineHoverProjection();
+                }
+
+                if (this.nativeLines.size > 1) {
+                    if (this._hoveredOrderTicket !== foundTicket) {
+                        this._hoveredOrderTicket = foundTicket;
+                        this._refreshOrderGroupHighlight(iframeDoc);
+                    } else if (foundTicket != null) {
+                        this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                    }
                 }
             } catch (_) {}
         }
@@ -2272,6 +2516,7 @@
             // Hide any visible confirmation pill while dragging so candles/price remain completely clear
             const bar = document.getElementById('tv-target-confirm-bar');
             if (bar) bar.style.display = 'none';
+            this._hideLineHoverProjection();
         }
 
         _queueClosePositionConfirm(data, fallbackPos, lineObj) {
@@ -3580,6 +3825,8 @@
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
             this._hoveredOrderTicket = null;
+            this._hoveredLineTarget = null;
+            this._hideLineHoverProjection();
             this._refreshOrderGroupHighlight();
             this._lineEpoch++;
             for (const [ticket, data] of this.nativeLines.entries()) {
