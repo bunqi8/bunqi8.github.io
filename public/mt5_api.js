@@ -4984,8 +4984,12 @@
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
                 // Preserve existing SL or TP if the caller only provided one target
-                const existingPos = (this.lastPositions || []).find(
-                    p => String(p.ticket) === String(ticket) && (!targetAcc || String(p.account_id) === String(targetAcc))
+                const candidatePositions = [
+                    ...(Array.isArray(this.positions) ? this.positions : []),
+                    ...((this.accounts || []).flatMap(a => Array.isArray(a.positions) ? a.positions : []))
+                ];
+                const existingPos = candidatePositions.find(
+                    p => String(p.ticket) === String(ticket) && (!targetAcc || !p.account_id || String(p.account_id) === String(targetAcc))
                 );
                 const safeSl = (sl !== undefined && sl !== null && !Number.isNaN(Number(sl)))
                     ? Number(sl)
@@ -4994,7 +4998,32 @@
                     ? Number(tp)
                     : Number((existingPos && existingPos.tp) || 0);
 
-                // 1. Try WebSocket RPC first
+                const applyLocalPatch = (finalSl, finalTp) => {
+                    let changed = false;
+                    const patchList = (list) => {
+                        if (!Array.isArray(list)) return;
+                        list.forEach(p => {
+                            if (String(p.ticket) === String(ticket) && (!targetAcc || !p.account_id || String(p.account_id) === String(targetAcc))) {
+                                p.sl = finalSl;
+                                p.tp = finalTp;
+                                changed = true;
+                            }
+                        });
+                    };
+                    patchList(this.positions);
+                    (this.accounts || []).forEach(a => patchList(a.positions));
+                    if (changed) {
+                        this.notifyPositionListeners(this.positions);
+                    }
+                };
+
+                // Ensure WebSocket is active so modifications travel over the persistent WS channel
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (!sock || sock.readyState !== WebSocket.OPEN) {
+                    this.ensureWebSocket();
+                }
+
+                // 1. Primary path: instant WebSocket RPC (zero HTTP/CORS preflight round-trip)
                 try {
                     const wsRes = await this.wsRequest(ep.id, {
                         action: 'order_modify',
@@ -5004,14 +5033,18 @@
                         tp: safeTp
                     }, 4500);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
-                        this.fetchPositions(targetAcc).catch(() => {});
+                        if (wsRes.success) {
+                            const finalSl = wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl;
+                            const finalTp = wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp;
+                            applyLocalPatch(finalSl, finalTp);
+                        }
                         return wsRes;
                     }
                 } catch (wsErr) {
                     console.warn('[MT5API] WS modifyPosition fallback to HTTP:', wsErr.message);
                 }
 
-                // 2. HTTP REST fallback
+                // 2. HTTP REST fallback (only when WebSocket is disconnected)
                 if (!ep.url) return { success: false, error: 'Bridge URL offline' };
                 const res = await fetch(`${ep.url}/api/orders/modify`, {
                     method: 'POST',
@@ -5024,6 +5057,11 @@
                     })
                 });
                 const data = await res.json();
+                if (data && data.success) {
+                    const finalSl = data.sl !== undefined ? Number(data.sl) : safeSl;
+                    const finalTp = data.tp !== undefined ? Number(data.tp) : safeTp;
+                    applyLocalPatch(finalSl, finalTp);
+                }
                 this.fetchPositions(targetAcc).catch(() => {});
                 return data;
             } catch (e) {
