@@ -4933,14 +4933,25 @@
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
+                // Preserve existing SL or TP if the caller only provided one target
+                const existingPos = (this.lastPositions || []).find(
+                    p => String(p.ticket) === String(ticket) && (!targetAcc || String(p.account_id) === String(targetAcc))
+                );
+                const safeSl = (sl !== undefined && sl !== null && !Number.isNaN(Number(sl)))
+                    ? Number(sl)
+                    : Number((existingPos && existingPos.sl) || 0);
+                const safeTp = (tp !== undefined && tp !== null && !Number.isNaN(Number(tp)))
+                    ? Number(tp)
+                    : Number((existingPos && existingPos.tp) || 0);
+
                 // 1. Try WebSocket RPC first
                 try {
                     const wsRes = await this.wsRequest(ep.id, {
                         action: 'order_modify',
                         account_id: targetAcc,
                         ticket: Number(ticket),
-                        sl: Number(sl),
-                        tp: Number(tp)
+                        sl: safeSl,
+                        tp: safeTp
                     }, 4500);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
                         this.fetchPositions(targetAcc).catch(() => {});
@@ -4958,8 +4969,8 @@
                     body: JSON.stringify({
                         account_id: targetAcc,
                         ticket: Number(ticket),
-                        sl: Number(sl),
-                        tp: Number(tp)
+                        sl: safeSl,
+                        tp: safeTp
                     })
                 });
                 const data = await res.json();

@@ -1357,6 +1357,7 @@
                 let data = this.nativeLines.get(pos.ticket);
                 if (!data) {
                     data = {
+                        pos: pos,
                         posLine: null,
                         tpLine: null,
                         slLine: null,
@@ -1374,6 +1375,8 @@
                         lastSl: null
                     };
                     this.nativeLines.set(pos.ticket, data);
+                } else {
+                    data.pos = pos;
                 }
 
                 // Position Line
@@ -1526,8 +1529,111 @@
             this.purgeOrphanedTradingLines(chart);
         }
 
+        _getSymbolDecimals(symbol) {
+            const clean = String(symbol || '').split(':').pop().toUpperCase().trim();
+            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function')
+                ? window.MT5API.getSymbolInfo(clean)
+                : null;
+            if (info && Number.isFinite(Number(info.digits)) && Number(info.digits) >= 0) {
+                return Number(info.digits);
+            }
+            if (clean.includes('JPY')) return 3;
+            if (/^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT)/.test(clean)) return 2;
+            return 5;
+        }
+
+        _roundTargetPrice(price, symbol) {
+            const num = Number(price);
+            if (!Number.isFinite(num) || num <= 0) return 0;
+            const digits = this._getSymbolDecimals(symbol);
+            return Number(num.toFixed(digits));
+        }
+
+        _formatTpText(pos, tpPrice) {
+            const isBuy = pos.type === 'BUY';
+            const tpDiff = isBuy ? (tpPrice - pos.open_price) : (pos.open_price - tpPrice);
+            const tpProfit = (tpDiff * pos.lots * 100).toFixed(2);
+            return `TP +$${tpProfit}`;
+        }
+
+        _formatSlText(pos, slPrice) {
+            const isBuy = pos.type === 'BUY';
+            const slDiff = isBuy ? (pos.open_price - slPrice) : (slPrice - pos.open_price);
+            const slLoss = (slDiff * pos.lots * 100).toFixed(2);
+            return `SL -$${slLoss}`;
+        }
+
+        async _modifyPositionTarget(data, fallbackPos, { sl, tp }, lineObj) {
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!curPos || !window.TradingEngine) return;
+
+            const prevSl = Number(curPos.sl || 0);
+            const prevTp = Number(curPos.tp || 0);
+            const isTpEdit = tp !== undefined;
+            const prevPrice = isTpEdit ? prevTp : prevSl;
+
+            const nextSl = (sl !== undefined) ? this._roundTargetPrice(sl, curPos.symbol) : prevSl;
+            const nextTp = (tp !== undefined) ? this._roundTargetPrice(tp, curPos.symbol) : prevTp;
+
+            // Optimistically update local position and line text while bridge confirms
+            curPos.sl = nextSl;
+            curPos.tp = nextTp;
+            if (isTpEdit && nextTp > 0) {
+                data.lastTp = nextTp;
+                if (lineObj && !data.destroyed) {
+                    try { lineObj.setText(this._formatTpText(curPos, nextTp)); } catch (_) {}
+                }
+            } else if (!isTpEdit && nextSl > 0) {
+                data.lastSl = nextSl;
+                if (lineObj && !data.destroyed) {
+                    try { lineObj.setText(this._formatSlText(curPos, nextSl)); } catch (_) {}
+                }
+            }
+
+            try {
+                const res = await window.TradingEngine.modifyPosition({
+                    ticket: curPos.ticket,
+                    sl: nextSl,
+                    tp: nextTp,
+                    accountId: curPos.account_id
+                });
+                if (!res || res.success === false) {
+                    throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP modification');
+                }
+                const targetLabel = isTpEdit ? `TP ${nextTp || 'None'}` : `SL ${nextSl || 'None'}`;
+                this.logActivity('Position Modified', `Ticket #${curPos.ticket} ${targetLabel}`);
+                if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+            } catch (err) {
+                // Revert optimistic state & line position on broker rejection
+                curPos.sl = prevSl;
+                curPos.tp = prevTp;
+                if (isTpEdit) {
+                    data.lastTp = prevTp > 0 ? prevTp : null;
+                    if (lineObj && !data.destroyed && prevPrice > 0) {
+                        try {
+                            lineObj.setPrice(prevPrice);
+                            lineObj.setText(this._formatTpText(curPos, prevPrice));
+                        } catch (_) {}
+                    }
+                } else {
+                    data.lastSl = prevSl > 0 ? prevSl : null;
+                    if (lineObj && !data.destroyed && prevPrice > 0) {
+                        try {
+                            lineObj.setPrice(prevPrice);
+                            lineObj.setText(this._formatSlText(curPos, prevPrice));
+                        } catch (_) {}
+                    }
+                }
+                console.warn('[TradeUI] SL/TP line modification failed:', err);
+                if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                    window.FyersAPI.showToast(`SL/TP update failed: ${err.message || err}`, 'error');
+                }
+            }
+        }
+
         applyPositionLineProperties(posLine, pos, data) {
             if (!posLine) return;
+            data.pos = pos;
             const isBuy = pos.type === 'BUY';
             const pnl = pos.profit || 0.0;
             const pnlFormatted = `${pnl >= 0 ? '+' : ''}$${Number(pnl).toFixed(2)}`;
@@ -1544,12 +1650,13 @@
                     .setCloseTooltip("Close Position")
                     .setProtectTooltip("Protect / Modify Position")
                     .onClose(() => {
+                        const curPos = data.pos || pos;
                         if (window.TradingEngine) {
-                            window.TradingEngine.closePosition({ ticket: pos.ticket });
+                            window.TradingEngine.closePosition({ ticket: curPos.ticket, accountId: curPos.account_id });
                         }
                     })
                     .onModify(() => {
-                        this.openProtectionModal(pos);
+                        this.openProtectionModal(data.pos || pos);
                     });
             }
 
@@ -1570,11 +1677,10 @@
 
         applyTpOrderProperties(tpLine, pos, data) {
             if (!tpLine) return;
+            data.pos = pos;
             const isBuy = pos.type === 'BUY';
             const tpPrice = Number(pos.tp);
-            const tpDiff = isBuy ? (tpPrice - pos.open_price) : (pos.open_price - tpPrice);
-            const tpProfit = (tpDiff * pos.lots * 100).toFixed(2);
-            const tpText = `TP +$${tpProfit}`;
+            const tpText = this._formatTpText(pos, tpPrice);
 
             if (!data.tpConfigured) {
                 data.tpConfigured = true;
@@ -1588,16 +1694,14 @@
                     .setModifyTooltip("Drag to adjust Take Profit")
                     .setCancellable(true)
                     .setEditable(true)
-                    .onMove(function() {
+                    .onMove(() => {
                         const newPrice = tpLine.getPrice();
-                        if (newPrice && newPrice > 0 && window.TradingEngine) {
-                            window.TradingEngine.modifyPosition({ ticket: pos.ticket, tp: Number(newPrice.toFixed(2)) });
+                        if (newPrice && newPrice > 0) {
+                            this._modifyPositionTarget(data, pos, { tp: newPrice }, tpLine);
                         }
                     })
-                    .onCancel(function() {
-                        if (window.TradingEngine) {
-                            window.TradingEngine.modifyPosition({ ticket: pos.ticket, tp: 0 });
-                        }
+                    .onCancel(() => {
+                        this._modifyPositionTarget(data, pos, { tp: 0 }, tpLine);
                     });
             }
 
@@ -1614,11 +1718,10 @@
 
         applySlOrderProperties(slLine, pos, data) {
             if (!slLine) return;
+            data.pos = pos;
             const isBuy = pos.type === 'BUY';
             const slPrice = Number(pos.sl);
-            const slDiff = isBuy ? (pos.open_price - slPrice) : (slPrice - pos.open_price);
-            const slLoss = (slDiff * pos.lots * 100).toFixed(2);
-            const slText = `SL -$${slLoss}`;
+            const slText = this._formatSlText(pos, slPrice);
 
             if (!data.slConfigured) {
                 data.slConfigured = true;
@@ -1632,16 +1735,14 @@
                     .setModifyTooltip("Drag to adjust Stop Loss")
                     .setCancellable(true)
                     .setEditable(true)
-                    .onMove(function() {
+                    .onMove(() => {
                         const newPrice = slLine.getPrice();
-                        if (newPrice && newPrice > 0 && window.TradingEngine) {
-                            window.TradingEngine.modifyPosition({ ticket: pos.ticket, sl: Number(newPrice.toFixed(2)) });
+                        if (newPrice && newPrice > 0) {
+                            this._modifyPositionTarget(data, pos, { sl: newPrice }, slLine);
                         }
                     })
-                    .onCancel(function() {
-                        if (window.TradingEngine) {
-                            window.TradingEngine.modifyPosition({ ticket: pos.ticket, sl: 0 });
-                        }
+                    .onCancel(() => {
+                        this._modifyPositionTarget(data, pos, { sl: 0 }, slLine);
                     });
             }
 
@@ -1848,7 +1949,12 @@
                 const newTp = parseFloat(modal.querySelector('#tv-prot-tp-in').value) || 0;
                 const newSl = parseFloat(modal.querySelector('#tv-prot-sl-in').value) || 0;
                 if (window.TradingEngine) {
-                    window.TradingEngine.modifyPosition({ ticket: pos.ticket, tp: newTp, sl: newSl });
+                    window.TradingEngine.modifyPosition({
+                        ticket: pos.ticket,
+                        tp: newTp,
+                        sl: newSl,
+                        accountId: pos.account_id
+                    });
                     this.logActivity('Position Modified', `Ticket #${pos.ticket} TP: ${newTp || 'None'}, SL: ${newSl || 'None'}`);
                 }
                 close();
