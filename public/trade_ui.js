@@ -3472,6 +3472,8 @@
                     ? '3px 0 0 3px'
                     : (coords.dockSide === 'right' ? '0 3px 3px 0' : '3px');
                 if (bar.style.borderRadius !== radius) bar.style.borderRadius = radius;
+                const flexDir = coords.dockSide === 'right' ? 'row-reverse' : 'row';
+                if (bar.style.flexDirection !== flexDir) bar.style.flexDirection = flexDir;
                 const borderC = bar.dataset && bar.dataset.borderColor ? bar.dataset.borderColor : '#d1d4dc';
                 bar.style.borderRight = coords.dockSide === 'left' ? 'none' : `1px solid ${borderC}`;
                 bar.style.borderLeft = coords.dockSide === 'right' ? 'none' : `1px solid ${borderC}`;
@@ -3482,6 +3484,7 @@
                 if (bar.style.transform !== 'translateX(-50%)') bar.style.transform = 'translateX(-50%)';
                 if (bar.style.height !== '24px') bar.style.height = '24px';
                 if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
+                if (bar.style.flexDirection !== 'row') bar.style.flexDirection = 'row';
             }
         }
 
@@ -3563,17 +3566,21 @@
             `;
             bar.style.display = 'inline-flex';
 
+            const ticketTag = pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '';
+
             const compactPriceHtml = () => {
                 if (isClosePos || isCancelOrder || isEditBoth) return '';
-                if (pending.nextPrice === 0) return `<span style="padding:0 7px;font-weight:600;color:${badgeColor};">Remove?</span>`;
-                if (pending.prevPrice > 0) {
-                    return `<span style="padding:0 7px;font-variant-numeric:tabular-nums;font-weight:600;"><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>`;
+                if (pending.nextPrice === 0) {
+                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${badgeColor};">${ticketTag}<span>Remove?</span></span>`;
                 }
-                return `<span style="padding:0 7px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${nextStr}</span>`;
+                if (pending.prevPrice > 0) {
+                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span></span>`;
+                }
+                return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>`;
             };
 
             const closeIconBtn = (title = 'Cancel') => `
-                <button id="tv-target-confirm-cancel" type="button" title="${title}" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
+                <button id="tv-target-confirm-cancel" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
             `;
 
             if (isSending) {
@@ -3581,11 +3588,11 @@
                     ? 'WS…'
                     : 'Sending…';
                 bar.innerHTML = `
-                    ${compactPriceHtml()}
-                    <span style="display:inline-flex;align-items:center;gap:4px;padding:0 7px;height:100%;background:${isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.09)'};color:#2962ff;font-weight:700;font-size:10.5px;">
+                    <span style="display:inline-flex;align-items:center;gap:4px;padding:0 7px;height:100%;border-right:1px solid ${dividerColor};background:${isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.09)'};color:#2962ff;font-weight:700;font-size:10.5px;">
                         <span style="width:5px;height:5px;border-radius:50%;background:#2962ff;display:inline-block;"></span>
                         ${shortVia}
                     </span>
+                    ${compactPriceHtml() || `<span style="padding:0 7px;">${ticketTag}</span>`}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3596,9 +3603,9 @@
                 const m = String(pending.statusText || '').match(/(\d+ms)/);
                 const shortDone = m ? `✓ ${m[1]}` : '✓ Done';
                 bar.innerHTML = `
-                    ${compactPriceHtml()}
-                    <span style="padding:0 7px;color:#089981;font-weight:700;font-size:10.5px;">${shortDone}</span>
+                    <span style="padding:0 7px;height:100%;display:inline-flex;align-items:center;border-right:1px solid ${dividerColor};color:#089981;font-weight:700;font-size:10.5px;">${shortDone}</span>
                     ${closeIconBtn('Dismiss')}
+                    ${compactPriceHtml() || `<span style="padding:0 7px;">${ticketTag}</span>`}
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
@@ -3609,8 +3616,8 @@
 
             if (isErr) {
                 bar.innerHTML = `
-                    <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
                     ${closeIconBtn('Dismiss')}
+                    <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
                 `;
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
@@ -3622,15 +3629,16 @@
             if (pending.mode === 'edit_both') {
                 const tpInit = pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '';
                 const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
-                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:4px;">${pending.statusText}</span>` : '';
+                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-left:4px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <span style="padding:0 4px 0 6px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
-                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:68px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <span style="padding:0 4px 0 6px;font-size:10.5px;font-weight:700;color:#f23645;">SL</span>
-                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:68px;height:15px;margin-right:6px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    ${errHint}
                     <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Save</button>
                     ${closeIconBtn('Cancel')}
+                    <span style="padding:0 4px 0 6px;">${ticketTag}</span>
+                    <span style="padding-right:3px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
+                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:66px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <span style="padding:0 3px 0 6px;font-size:10.5px;font-weight:700;color:#f23645;">SL</span>
+                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:6px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    ${errHint}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3672,10 +3680,11 @@
                 const initVal = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : (pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : '');
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:80px;height:15px;margin:0 5px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    ${errHint}
                     <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">Apply</button>
                     ${closeIconBtn('Cancel')}
+                    <span style="padding-left:6px;">${ticketTag}</span>
+                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:78px;height:15px;margin:0 5px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    ${errHint}
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3708,9 +3717,9 @@
 
             if (isClosePos || isCancelOrder) {
                 bar.innerHTML = `
-                    <span style="padding:0 7px;font-weight:600;color:${textColor};">${nextStr}</span>
                     <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
                     ${closeIconBtn('Keep')}
+                    <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${textColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3726,10 +3735,10 @@
                 const summary = warnInfo.summaryText || `${nextStr} crosses market`;
                 const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
                 bar.innerHTML = `
-                    <span style="padding:0 6px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${summary} (Mkt Exec)</span>
-                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
                     <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:#d97706;color:#fff;font-weight:700;font-size:11px;">Confirm</button>
                     ${closeIconBtn('Cancel')}
+                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
+                    <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${ticketTag}<span>${summary} (Mkt Exec)</span></span>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3766,15 +3775,15 @@
                 )
                 : null;
             const marketHintTag = marketHintCheck
-                ? `<span style="padding-right:5px;color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10px;">!Mkt</span>`
+                ? `<span style="padding-right:7px;color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10px;">!Mkt</span>`
                 : '';
 
             bar.innerHTML = `
-                ${compactPriceHtml()}
-                ${marketHintTag}
-                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
                 <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;height:100%;padding:0 8px;background:${marketHintCheck ? '#d97706' : badgeColor};color:#fff;font-weight:700;font-size:11px;">${actionLabel}</button>
                 ${closeIconBtn('Cancel')}
+                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;">&#9998;</button>
+                ${compactPriceHtml()}
+                ${marketHintTag}
             `;
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
