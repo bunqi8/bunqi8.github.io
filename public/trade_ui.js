@@ -1976,6 +1976,10 @@
         }
 
         _hideLineHoverProjection() {
+            if (this._hoverProjTimer) {
+                clearTimeout(this._hoverProjTimer);
+                this._hoverProjTimer = null;
+            }
             const el = document.getElementById('tv-line-hover-projection');
             if (el) el.style.display = 'none';
         }
@@ -2128,43 +2132,59 @@
                     return;
                 }
                 const rect = e.target.getBoundingClientRect();
+                const localX = e.clientX - rect.left;
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
-                let hoveredLine = null;
+                let hoveredQtyTarget = null;
 
                 for (const [ticket, data] of this.nativeLines.entries()) {
                     if (!data || data.destroyed) continue;
-                    const hitLine = (adapter) => {
-                        if (!adapter) return false;
+                    const hitBadge = (adapter) => {
+                        if (!adapter) return { inPill: false, inQty: false };
                         const m = this._getLineCanvasHitMetrics(adapter);
-                        if (!m) return false;
-                        if (m.cache && Number.isFinite(m.cache.top) && Number.isFinite(m.cache.bottom)) {
-                            if (localY >= m.cache.top - 4 && localY <= m.cache.bottom + 4) return true;
+                        if (!m || !m.cache) return { inPill: false, inQty: false };
+                        const c = m.cache;
+                        if (!Number.isFinite(c.top) || !Number.isFinite(c.bottom) || localY < c.top - 2 || localY > c.bottom + 2) {
+                            return { inPill: false, inQty: false };
                         }
-                        return Number.isFinite(m.y) && Math.abs(localY - m.y) <= 6;
+                        const inPill = Number.isFinite(c.left) && Number.isFinite(c.right) && localX >= c.left && localX <= c.right;
+                        const inQty = Number.isFinite(c.bodyRight) && Number.isFinite(c.quantityRight) && localX >= c.bodyRight && localX < c.quantityRight;
+                        return { inPill, inQty };
                     };
-                    if (hitLine(data.tpLine)) {
+
+                    const tpHit = hitBadge(data.tpLine);
+                    const slHit = hitBadge(data.slLine);
+                    const posHit = hitBadge(data.posLine);
+
+                    if (tpHit.inPill || slHit.inPill || posHit.inPill) {
                         foundTicket = ticket;
-                        hoveredLine = { kind: 'tp', data, pos: data.pos, lineObj: data.tpLine };
+                    }
+                    if (tpHit.inQty) {
+                        hoveredQtyTarget = { kind: 'tp', data, pos: data.pos, lineObj: data.tpLine };
                         break;
                     }
-                    if (hitLine(data.slLine)) {
-                        foundTicket = ticket;
-                        hoveredLine = { kind: 'sl', data, pos: data.pos, lineObj: data.slLine };
+                    if (slHit.inQty) {
+                        hoveredQtyTarget = { kind: 'sl', data, pos: data.pos, lineObj: data.slLine };
                         break;
                     }
-                    if (hitLine(data.posLine)) {
-                        foundTicket = ticket;
-                        hoveredLine = { kind: 'pos', data, pos: data.pos, lineObj: data.posLine };
+                    if (posHit.inQty) {
+                        hoveredQtyTarget = { kind: 'pos', data, pos: data.pos, lineObj: data.posLine };
                         break;
                     }
+                    if (foundTicket !== null) break;
                 }
 
-                this._hoveredLineTarget = hoveredLine;
-                if (hoveredLine) {
-                    this._renderLineHoverProjection(hoveredLine);
-                } else {
-                    this._hideLineHoverProjection();
+                // Always hide while moving & require a brief hover pause (~380ms) over the quantity area before showing
+                this._hideLineHoverProjection();
+                this._hoveredLineTarget = hoveredQtyTarget;
+                if (hoveredQtyTarget) {
+                    const snap = hoveredQtyTarget;
+                    this._hoverProjTimer = setTimeout(() => {
+                        this._hoverProjTimer = null;
+                        if (this._hoveredLineTarget === snap && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
+                            this._renderLineHoverProjection(snap);
+                        }
+                    }, 380);
                 }
 
                 if (this.nativeLines.size > 1) {
