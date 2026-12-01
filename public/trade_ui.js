@@ -867,6 +867,14 @@
                 iframeDoc.addEventListener('dblclick', (e) => {
                     this._handleChartCanvasDblClick(e, iframeDoc);
                 }, true);
+                const clearDragGuard = () => {
+                    if (this._isDraggingTargetLine) {
+                        setTimeout(() => { this._isDraggingTargetLine = false; }, 60);
+                    }
+                };
+                iframeDoc.addEventListener('mouseup', clearDragGuard, true);
+                iframeDoc.addEventListener('pointerup', clearDragGuard, true);
+                iframeDoc.addEventListener('pointercancel', clearDragGuard, true);
             }
         }
 
@@ -1797,12 +1805,74 @@
             return `SL -$${slLoss}`;
         }
 
-        _openProtectionModalSafe(pos) {
+        _openProtectionModalSafe(pos, data = null, lineObj = null) {
             if (!pos) return;
             const now = Date.now();
             if (now - (this._lastProtectionModalAt || 0) < 180) return;
             this._lastProtectionModalAt = now;
-            this.openProtectionModal(pos);
+            const resolvedData = data || this.nativeLines.get(pos.ticket) || { pos, posLine: lineObj || null };
+            const resolvedLine = lineObj || (resolvedData && resolvedData.posLine) || null;
+            this._openInlineProtectionEditor(resolvedData, resolvedData.pos || pos, resolvedLine);
+        }
+
+        _stopConfirmAnchorTracker() {
+            if (this._confirmTrackerRaf && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(this._confirmTrackerRaf);
+            }
+            this._confirmTrackerRaf = null;
+        }
+
+        _startConfirmAnchorTracker() {
+            this._stopConfirmAnchorTracker();
+            if (typeof requestAnimationFrame !== 'function') return;
+            const tick = () => {
+                this._confirmTrackerRaf = null;
+                const pending = this._pendingTargetConfirm;
+                if (!pending || this._isDraggingTargetLine) return;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (!bar || bar.style.display === 'none') return;
+                this._positionTargetConfirmBar(bar, pending);
+                this._confirmTrackerRaf = requestAnimationFrame(tick);
+            };
+            this._confirmTrackerRaf = requestAnimationFrame(tick);
+        }
+
+        _openInlineProtectionEditor(data, fallbackPos, lineObj) {
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!curPos) return;
+            const decimals = this._getSymbolDecimals(curPos.symbol);
+            const curTp = Number(curPos.tp || 0);
+            const curSl = Number(curPos.sl || 0);
+            const key = `${curPos.ticket}:edit_both`;
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            this._pendingTargetConfirm = {
+                actionType: 'edit_both',
+                key,
+                ticket: curPos.ticket,
+                data,
+                fallbackPos: curPos,
+                lineObj: lineObj || (data && data.posLine) || null,
+                isTpEdit: false,
+                prevTp: curTp,
+                prevSl: curSl,
+                nextTp: curTp,
+                nextSl: curSl,
+                prevPrice: Number(curPos.open_price || 0),
+                nextPrice: 0,
+                mode: 'edit_both',
+                status: 'idle',
+                statusText: '',
+                decimals
+            };
+            this._renderTargetConfirmBar();
         }
 
         _getLineCanvasHitMetrics(adapter) {
@@ -1878,7 +1948,7 @@
                     if (hitsAdapter(data.posLine)) {
                         e.preventDefault();
                         e.stopPropagation();
-                        this._openProtectionModalSafe(curPos);
+                        this._openProtectionModalSafe(curPos, data, data.posLine);
                         return;
                     }
                 }
@@ -1916,21 +1986,34 @@
 
                 const iframeRect = iframe.getBoundingClientRect();
                 const canvasRect = canvas.getBoundingClientRect();
+
+                // Hide bar cleanly if the anchored line has been panned off-screen vertically
+                if (metrics.y < -4 || metrics.y > canvasRect.height + 4) {
+                    return { hidden: true };
+                }
+
                 const barRect = (barEl && typeof barEl.getBoundingClientRect === 'function')
                     ? barEl.getBoundingClientRect()
                     : null;
                 const barW = (barRect && barRect.width > 0) ? barRect.width : 350;
-                const barH = (barRect && barRect.height > 0) ? barRect.height : 38;
+                const barH = (barRect && barRect.height > 0) ? barRect.height : 36;
 
                 const lineScreenY = iframeRect.top + canvasRect.top + metrics.y;
+                const boxTop = (metrics.cache && Number.isFinite(metrics.cache.top))
+                    ? (iframeRect.top + canvasRect.top + metrics.cache.top)
+                    : (lineScreenY - 12);
+                const boxBottom = (metrics.cache && Number.isFinite(metrics.cache.bottom))
+                    ? (iframeRect.top + canvasRect.top + metrics.cache.bottom)
+                    : (lineScreenY + 12);
+
                 const paneLeft = iframeRect.left + canvasRect.left;
                 const paneRight = paneLeft + canvasRect.width;
 
-                // Place immediately above the line; flip just below if near the top edge
+                // Sit 8px above the badge border; flip 8px below if near top of chart pane
                 const minTop = Math.max(8, iframeRect.top + 8);
-                let top = Math.round(lineScreenY - barH - 12);
+                let top = Math.round(boxTop - barH - 8);
                 if (top < minTop) {
-                    top = Math.round(lineScreenY + 12);
+                    top = Math.round(boxBottom + 8);
                 }
 
                 // Align near badge horizontally while staying strictly inside chart pane & viewport
@@ -1941,7 +2024,7 @@
                 const maxLeft = Math.max(minLeft, Math.min(paneRight, (window.innerWidth || paneRight)) - barW - 8);
                 const left = Math.round(Math.max(minLeft, Math.min(maxLeft, badgeMid - barW / 2)));
 
-                return { top, left };
+                return { top, left, hidden: false };
             } catch (_) {
                 return null;
             }
@@ -1951,26 +2034,24 @@
             if (!lineObj || !data || data.destroyed) return;
             const curPos = data.pos || fallbackPos;
             if (!curPos) return;
-            const rawPrice = lineObj.getPrice();
-            if (!rawPrice || rawPrice <= 0) return;
-            const nextPrice = this._roundTargetPrice(rawPrice, curPos.symbol);
-            if (!(nextPrice > 0)) return;
 
             this._isDraggingTargetLine = true;
-            if (targetType === 'tp') {
-                data.pendingTpCancel = false;
-                data.pendingTpPrice = nextPrice;
-                const label = this._formatTpText(curPos, nextPrice);
-                data.lastTp = nextPrice;
-                data.lastTpText = label;
-                try { lineObj.setText(label); } catch (_) {}
-            } else {
-                data.pendingSlCancel = false;
-                data.pendingSlPrice = nextPrice;
-                const label = this._formatSlText(curPos, nextPrice);
-                data.lastSl = nextPrice;
-                data.lastSlText = label;
-                try { lineObj.setText(label); } catch (_) {}
+            this._stopConfirmAnchorTracker();
+
+            const rawPrice = lineObj.getPrice();
+            if (rawPrice && rawPrice > 0) {
+                const nextPrice = this._roundTargetPrice(rawPrice, curPos.symbol);
+                if (nextPrice > 0) {
+                    if (targetType === 'tp') {
+                        data.pendingTpCancel = false;
+                        data.pendingTpPrice = nextPrice;
+                        data.lastTp = rawPrice;
+                    } else {
+                        data.pendingSlCancel = false;
+                        data.pendingSlPrice = nextPrice;
+                        data.lastSl = rawPrice;
+                    }
+                }
             }
 
             // Hide any visible confirmation pill while dragging so candles/price remain completely clear
@@ -2210,10 +2291,23 @@
                         this._dismissTargetConfirmBar({ revert: true });
                         return true;
                     }
+                } else if (e.target.id === 'tv-prot-inline-tp' || e.target.id === 'tv-prot-inline-sl') {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._applyInlineBothConfirm();
+                        return true;
+                    }
+                    if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._dismissTargetConfirmBar({ revert: false });
+                        return true;
+                    }
                 }
                 return false;
             }
-            if (e.key === 'Enter' && pending.mode !== 'edit' && pending.status === 'idle') {
+            if (e.key === 'Enter' && pending.mode !== 'edit' && pending.mode !== 'edit_both' && pending.status === 'idle') {
                 e.preventDefault();
                 e.stopPropagation();
                 this._confirmPendingTarget();
@@ -2222,10 +2316,106 @@
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                this._dismissTargetConfirmBar({ revert: pending.status === 'idle' });
+                this._dismissTargetConfirmBar({ revert: pending.status === 'idle' && pending.mode !== 'edit_both' });
                 return true;
             }
             return false;
+        }
+
+        _applyInlineBothConfirm() {
+            const pending = this._pendingTargetConfirm;
+            if (!pending || pending.status === 'sending') return;
+            const bar = document.getElementById('tv-target-confirm-bar');
+            const tpIn = bar ? bar.querySelector('#tv-prot-inline-tp') : null;
+            const slIn = bar ? bar.querySelector('#tv-prot-inline-sl') : null;
+            if (!tpIn || !slIn) return;
+
+            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            const parseTarget = (raw) => {
+                const s = String(raw || '').trim();
+                if (!s) return 0;
+                const n = Number(s);
+                if (!Number.isFinite(n) || n < 0) return NaN;
+                return n === 0 ? 0 : this._roundTargetPrice(n, curPos && curPos.symbol);
+            };
+            const nextTp = parseTarget(tpIn.value);
+            const nextSl = parseTarget(slIn.value);
+            if (!Number.isFinite(nextTp) || !Number.isFinite(nextSl)) {
+                pending.statusText = 'Invalid TP/SL price';
+                this._renderTargetConfirmBar();
+                return;
+            }
+
+            pending.nextTp = nextTp;
+            pending.nextSl = nextSl;
+            const activeBrokerKey = (window.TradingEngine && typeof window.TradingEngine.getActiveBrokerKey === 'function')
+                ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
+                : 'paper';
+            let statusMsg = 'Updating SL/TP…';
+            if (activeBrokerKey === 'mt5' && window.MT5API) {
+                const ep = window.MT5API.getEndpointForAccount((curPos || {}).account_id);
+                const sock = ep && window.MT5API.wsSockets && window.MT5API.wsSockets.get(ep.id);
+                statusMsg = (sock && sock.readyState === WebSocket.OPEN)
+                    ? 'Sending via WebSocket…'
+                    : 'Connecting WebSocket & updating…';
+            }
+            pending.status = 'sending';
+            pending.statusText = statusMsg;
+            this._renderTargetConfirmBar();
+
+            (async () => {
+                const prevTp = Number(curPos.tp || 0);
+                const prevSl = Number(curPos.sl || 0);
+                curPos.tp = nextTp;
+                curPos.sl = nextSl;
+                try {
+                    const t0 = Date.now();
+                    const res = await window.TradingEngine.modifyPosition({
+                        ticket: curPos.ticket,
+                        tp: nextTp,
+                        sl: nextSl,
+                        accountId: curPos.account_id
+                    });
+                    if (!res || res.success === false) {
+                        throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP update');
+                    }
+                    const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
+                    const via = res.transport === 'websocket'
+                        ? `Applied via WS · ${elapsed}ms`
+                        : (res.transport === 'http_fallback'
+                            ? `Applied via HTTP (${res.wsReason || 'WS offline'}) · ${elapsed}ms`
+                            : `Applied · ${elapsed}ms`);
+                    this.logActivity('Position Modified', `Ticket #${curPos.ticket} TP: ${nextTp || 'None'}, SL: ${nextSl || 'None'} (${via})`);
+                    this.syncNativeChartLines();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+
+                    if (this._pendingTargetConfirm === pending) {
+                        pending.status = 'done';
+                        pending.statusText = via;
+                        this._renderTargetConfirmBar();
+                        this._confirmAutoHideTimer = setTimeout(() => {
+                            if (this._pendingTargetConfirm === pending) {
+                                this._dismissTargetConfirmBar({ revert: false });
+                            }
+                        }, 2200);
+                    }
+                } catch (err) {
+                    curPos.tp = prevTp;
+                    curPos.sl = prevSl;
+                    this.syncNativeChartLines();
+                    const msg = String((err && err.message) || err);
+                    if (this._pendingTargetConfirm === pending) {
+                        pending.status = 'error';
+                        pending.statusText = msg.includes('AutoTrading disabled') ? 'Algo Trading is OFF on MT5.' : msg;
+                        this._renderTargetConfirmBar();
+                        this._confirmAutoHideTimer = setTimeout(() => {
+                            if (this._pendingTargetConfirm === pending) {
+                                this._dismissTargetConfirmBar({ revert: false });
+                            }
+                        }, 4800);
+                    }
+                }
+            })();
         }
 
         _applyNumericEditorConfirm() {
@@ -2281,16 +2471,18 @@
             }
 
             const isCancel = nextPrice === 0;
+            const shouldSetPrice = Boolean(opts.isDraft || opts.fromEditor);
             if (isTpEdit) {
                 data.pendingTpCancel = isCancel;
                 data.pendingTpPrice = isCancel ? 0 : nextPrice;
                 const activeLine = lineObj || data.tpLine;
                 if (activeLine && !data.destroyed) {
                     const label = isCancel ? 'TP Remove?' : this._formatTpText(curPos, nextPrice);
-                    data.lastTp = isCancel ? prevPrice : nextPrice;
+                    const nativePrice = !isCancel && !shouldSetPrice ? Number(activeLine.getPrice()) : null;
+                    data.lastTp = isCancel ? prevPrice : (nativePrice && nativePrice > 0 ? nativePrice : nextPrice);
                     data.lastTpText = label;
                     try {
-                        if (!isCancel) activeLine.setPrice(nextPrice);
+                        if (!isCancel && shouldSetPrice) activeLine.setPrice(nextPrice);
                         activeLine.setText(label);
                     } catch (_) {}
                 }
@@ -2300,10 +2492,11 @@
                 const activeLine = lineObj || data.slLine;
                 if (activeLine && !data.destroyed) {
                     const label = isCancel ? 'SL Remove?' : this._formatSlText(curPos, nextPrice);
-                    data.lastSl = isCancel ? prevPrice : nextPrice;
+                    const nativePrice = !isCancel && !shouldSetPrice ? Number(activeLine.getPrice()) : null;
+                    data.lastSl = isCancel ? prevPrice : (nativePrice && nativePrice > 0 ? nativePrice : nextPrice);
                     data.lastSlText = label;
                     try {
-                        if (!isCancel) activeLine.setPrice(nextPrice);
+                        if (!isCancel && shouldSetPrice) activeLine.setPrice(nextPrice);
                         activeLine.setText(label);
                     } catch (_) {}
                 }
@@ -2335,21 +2528,28 @@
             if (!bar || !pending) return;
             let anchorLine = pending.lineObj;
             if (!anchorLine && pending.data) {
-                if (pending.actionType === 'close_position') anchorLine = pending.data.posLine;
+                if (pending.actionType === 'close_position' || pending.actionType === 'edit_both') anchorLine = pending.data.posLine;
                 else if (pending.actionType === 'cancel_order') anchorLine = pending.data.line;
                 else anchorLine = pending.isTpEdit ? pending.data.tpLine : pending.data.slLine;
             }
             const coords = this._getConfirmBarAnchor(anchorLine, bar);
+            if (coords && coords.hidden) {
+                if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
+                return;
+            }
+            if (bar.style.visibility === 'hidden') bar.style.visibility = 'visible';
             if (coords) {
-                bar.style.top = `${coords.top}px`;
-                bar.style.left = `${coords.left}px`;
-                bar.style.bottom = 'auto';
-                bar.style.transform = 'none';
+                const topPx = `${coords.top}px`;
+                const leftPx = `${coords.left}px`;
+                if (bar.style.top !== topPx) bar.style.top = topPx;
+                if (bar.style.left !== leftPx) bar.style.left = leftPx;
+                if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
+                if (bar.style.transform !== 'none') bar.style.transform = 'none';
             } else {
-                bar.style.top = 'auto';
-                bar.style.bottom = '52px';
-                bar.style.left = '50%';
-                bar.style.transform = 'translateX(-50%)';
+                if (bar.style.top !== 'auto') bar.style.top = 'auto';
+                if (bar.style.bottom !== '52px') bar.style.bottom = '52px';
+                if (bar.style.left !== '50%') bar.style.left = '50%';
+                if (bar.style.transform !== 'translateX(-50%)') bar.style.transform = 'translateX(-50%)';
             }
         }
 
@@ -2374,6 +2574,7 @@
             const isDark = Boolean(theme && theme.isDark);
             const isClosePos = pending.actionType === 'close_position';
             const isCancelOrder = pending.actionType === 'cancel_order';
+            const isEditBoth = pending.actionType === 'edit_both';
             const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
             const side = isCancelOrder
                 ? String((pending.ord && pending.ord.type) || 'ORDER').replace('_', ' ').toUpperCase()
@@ -2381,17 +2582,19 @@
 
             const badgeColor = isClosePos
                 ? '#f23645'
-                : (isCancelOrder ? '#f59e0b' : (pending.isTpEdit ? '#089981' : '#f23645'));
+                : (isEditBoth ? '#2962ff' : (isCancelOrder ? '#f59e0b' : (pending.isTpEdit ? '#089981' : '#f23645')));
             const badgeLabel = isClosePos
                 ? 'CLOSE'
-                : (isCancelOrder ? 'CANCEL ORDER' : (pending.isTpEdit ? 'TP' : 'SL'));
+                : (isEditBoth ? 'SL/TP' : (isCancelOrder ? 'CANCEL ORDER' : (pending.isTpEdit ? 'TP' : 'SL')));
 
             const prevStr = pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : 'None';
             const nextStr = isClosePos
                 ? (curPos && Number.isFinite(Number(curPos.profit)) ? `${Number(curPos.profit) >= 0 ? '+' : ''}$${Number(curPos.profit).toFixed(2)}` : 'Market')
-                : (isCancelOrder
-                    ? (pending.prevPrice > 0 ? `@ ${pending.prevPrice.toFixed(pending.decimals)}` : `#${pending.ticket}`)
-                    : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove'));
+                : (isEditBoth
+                    ? `TP ${pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '—'} · SL ${pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '—'}`
+                    : (isCancelOrder
+                        ? (pending.prevPrice > 0 ? `@ ${pending.prevPrice.toFixed(pending.decimals)}` : `#${pending.ticket}`)
+                        : (pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : 'Remove')));
             const actionLabel = isClosePos
                 ? 'Close Position'
                 : (isCancelOrder ? 'Cancel Order' : (pending.nextPrice === 0 ? 'Remove' : (pending.prevPrice > 0 ? 'Update' : 'Set')));
@@ -2426,7 +2629,7 @@
             bar.style.display = 'inline-flex';
 
             if (isSending) {
-                const detailHtml = (isClosePos || isCancelOrder)
+                const detailHtml = (isClosePos || isCancelOrder || isEditBoth)
                     ? `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${nextStr}</span>`
                     : `<span style="font-variant-numeric:tabular-nums;font-weight:600;">${prevStr} &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>`;
                 bar.innerHTML = `
@@ -2439,6 +2642,7 @@
                     </span>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
                 return;
             }
 
@@ -2454,6 +2658,7 @@
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
                 return;
             }
 
@@ -2466,6 +2671,58 @@
                 const btnClose = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
                 this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
+                return;
+            }
+
+            if (pending.mode === 'edit_both') {
+                const tpInit = pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '';
+                const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
+                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:11px;font-weight:600;">${pending.statusText}</span>` : '';
+                bar.innerHTML = `
+                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:5px;background:${badgeColor};color:#fff;font-weight:700;font-size:11px;letter-spacing:0.3px;">${badgeLabel}</span>
+                    <span style="font-weight:600;opacity:0.85;">${side} #${pending.ticket}</span>
+                    <span style="font-size:11px;font-weight:700;color:#089981;">TP</span>
+                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None (0)" style="width:92px;border:1.5px solid #089981;border-radius:6px;padding:3px 6px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${isDark ? '#f0f3fa' : '#131722'};" />
+                    <span style="font-size:11px;font-weight:700;color:#f23645;">SL</span>
+                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None (0)" style="width:92px;border:1.5px solid #f23645;border-radius:6px;padding:3px 6px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${isDark ? '#f0f3fa' : '#131722'};" />
+                    ${errHint}
+                    <button id="tv-target-confirm-apply" type="button" style="cursor:pointer;border:none;border-radius:6px;padding:4px 11px;background:${badgeColor};color:#fff;font-weight:700;font-size:11.5px;">Save</button>
+                    <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
+                `;
+                this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
+                const tpInput = bar.querySelector('#tv-prot-inline-tp');
+                const slInput = bar.querySelector('#tv-prot-inline-sl');
+                const btnApply = bar.querySelector('#tv-target-confirm-apply');
+                const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
+                if (btnApply) btnApply.onclick = () => this._applyInlineBothConfirm();
+                if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
+                const bindKey = (inp) => {
+                    if (!inp) return;
+                    inp.onkeydown = (ev) => {
+                        if (ev.key === 'Enter') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            this._applyInlineBothConfirm();
+                        } else if (ev.key === 'Escape') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    };
+                };
+                bindKey(tpInput);
+                bindKey(slInput);
+                const focusTarget = (slInit || !tpInit) ? (slInput || tpInput) : tpInput;
+                if (focusTarget) {
+                    setTimeout(() => {
+                        try {
+                            focusTarget.focus();
+                            focusTarget.select();
+                        } catch (_) {}
+                    }, 0);
+                }
                 return;
             }
 
@@ -2481,6 +2738,7 @@
                     <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
                 const input = bar.querySelector('#tv-target-price-input');
                 const btnApply = bar.querySelector('#tv-target-confirm-apply');
                 const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
@@ -2520,6 +2778,7 @@
                     <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Keep</button>
                 `;
                 this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
                 const btnApply = bar.querySelector('#tv-target-confirm-apply');
                 const btnCancel = bar.querySelector('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
@@ -2536,6 +2795,7 @@
                 <button id="tv-target-confirm-cancel" type="button" style="cursor:pointer;border:1px solid ${isDark ? '#434651' : '#d1d4dc'};border-radius:6px;padding:4px 9px;background:transparent;color:${isDark ? '#b2b5be' : '#4a4e5a'};font-weight:600;font-size:11.5px;">Cancel</button>
             `;
             this._positionTargetConfirmBar(bar, pending);
+            this._startConfirmAnchorTracker();
 
             const btnEdit = bar.querySelector('#tv-target-confirm-edit');
             const btnApply = bar.querySelector('#tv-target-confirm-apply');
@@ -2600,6 +2860,7 @@
 
         _dismissTargetConfirmBar({ revert = true } = {}) {
             this._isDraggingTargetLine = false;
+            this._stopConfirmAnchorTracker();
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
                 this._confirmAutoHideTimer = null;
@@ -2829,7 +3090,7 @@
                         const now = Date.now();
                         if (now - (data._lastPosModClick || 0) <= 420) {
                             data._lastPosModClick = 0;
-                            this._openProtectionModalSafe(data.pos || pos);
+                            this._openProtectionModalSafe(data.pos || pos, data, posLine);
                         } else {
                             data._lastPosModClick = now;
                         }
@@ -2891,9 +3152,13 @@
                     });
             }
 
-            if (data.lastTp !== tpPrice) {
+            if (this._isDraggingTargetLine) return;
+            const roundedLastTp = data.lastTp != null ? this._roundTargetPrice(data.lastTp, pos.symbol) : null;
+            if (roundedLastTp !== tpPrice) {
                 data.lastTp = tpPrice;
-                tpLine.setPrice(tpPrice);
+                if (data.pendingTpPrice == null || tpPrice > 0) {
+                    tpLine.setPrice(tpPrice);
+                }
             }
             if (data.lastTpText !== tpText) {
                 data.lastTpText = tpText;
@@ -2950,9 +3215,13 @@
                     });
             }
 
-            if (data.lastSl !== slPrice) {
+            if (this._isDraggingTargetLine) return;
+            const roundedLastSl = data.lastSl != null ? this._roundTargetPrice(data.lastSl, pos.symbol) : null;
+            if (roundedLastSl !== slPrice) {
                 data.lastSl = slPrice;
-                slLine.setPrice(slPrice);
+                if (data.pendingSlPrice == null || slPrice > 0) {
+                    slLine.setPrice(slPrice);
+                }
             }
             if (data.lastSlText !== slText) {
                 data.lastSlText = slText;
