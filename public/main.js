@@ -644,6 +644,9 @@ function bootWidget() {
 
         activeChart.onSymbolChanged().subscribe(null, updateUrl);
         activeChart.onSymbolChanged().subscribe(null, () => {
+            if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
+                try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
+            }
             if (window.WatchlistUI && typeof window.WatchlistUI.highlightActiveRow === 'function') {
                 try {
                     window.WatchlistUI.activeChartSymbol = activeChart.symbol().toUpperCase();
@@ -655,6 +658,9 @@ function bootWidget() {
         
         // Push initial state
         updateUrl();
+        if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
+            try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
+        }
     });
 }
 

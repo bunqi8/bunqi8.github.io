@@ -127,6 +127,11 @@
             this.nativeLines = new Map(); // Official TradingView line tool adapters
             this.nativeOrderLines = new Map(); // Official TradingView pending order line tool adapters
             this._lineEpoch = 0;
+            this._symbolDailyMeta = new Map();
+            this._lastDocTitle = '';
+            this._lastDocTitleAt = 0;
+            this._docTitleTimer = null;
+            this._titleQuotePrefetched = new Set();
 
             // Activity Log Tracking
             this.activityLogs = this.loadActivityLogs();
@@ -278,10 +283,20 @@
 
             // Bind to live ticks from broker: execute SL/TP immediately on raw tick, coalesce DOM writes to rAF
             this._mt5TickHandler = (tick) => {
+                if (tick && (tick.daily_open || tick.daily_change !== undefined)) {
+                    this._recordSymbolDailyMeta(tick.symbol || this.currentSymbol, {
+                        dailyOpen: tick.daily_open,
+                        dailyChange: tick.daily_change
+                    });
+                }
                 if (tick && tick.bid && tick.ask) {
                     if (tick.symbol && !this._isMatchingSymbol(tick.symbol)) {
                         this.detectSymbolChange();
                         if (!this._isMatchingSymbol(tick.symbol)) return;
+                    }
+                    const refLast = (tick.last && Number(tick.last) > 0) ? Number(tick.last) : Number(tick.bid);
+                    if (Number.isFinite(refLast) && refLast > 0) {
+                        this.lastLiveCandlePrice = refLast;
                     }
                     this._hasBrokerBidAsk = true;
                     this._applyTickAndExecute(Number(tick.bid), Number(tick.ask));
@@ -290,6 +305,7 @@
             if (window.MT5API && window.MT5API.isMt5Symbol(this.currentSymbol)) {
                 window.MT5API.subscribeQuotes(this.currentSymbol, this._mt5TickHandler);
             }
+            this._prefetchTitleQuoteIfMissing(this.currentSymbol);
 
             // Periodic sync interval (prices, symbol, toolbar button, chart lines, launcher)
             // Throttled to 2000ms to preserve idle event loop and prevent high-frequency DOM churn
@@ -330,6 +346,137 @@
             this.renderBottomLauncherBar();
             this.injectToolbarButton();
             this.updateChartContainerLayout();
+            this._scheduleDocumentTitleUpdate(true);
+        }
+
+        _recordSymbolDailyMeta(sym, meta) {
+            if (!sym || !meta) return;
+            const clean = String(sym).split(':').pop().toUpperCase().trim();
+            if (!clean) return;
+            const cur = this._symbolDailyMeta.get(clean) || {};
+            const nextOpen = (meta.dailyOpen != null && Number(meta.dailyOpen) > 0) ? Number(meta.dailyOpen) : cur.open;
+            const nextChg = (meta.dailyChange != null && Number.isFinite(Number(meta.dailyChange))) ? Number(meta.dailyChange) : cur.change;
+            if (nextOpen || Number.isFinite(nextChg)) {
+                this._symbolDailyMeta.set(clean, { open: nextOpen || 0, change: nextChg });
+            }
+        }
+
+        _formatTabTicker(rawSym) {
+            const base = String(rawSym || '').split(':').pop().trim().toUpperCase();
+            if (!base) return '';
+            return base.replace(/-(INDEX|EQ|FUT)$/i, '');
+        }
+
+        _formatTitlePrice(price, symbol) {
+            const num = Number(price);
+            if (!Number.isFinite(num) || num <= 0) return '';
+            let decimals = this._getSymbolDecimals(symbol);
+            if (decimals === 5 && num >= 50) decimals = 2;
+            return num.toFixed(decimals);
+        }
+
+        _resolveDailyChangePct(rawSym, livePrice) {
+            const clean = String(rawSym || '').split(':').pop().toUpperCase().trim();
+            if (!clean) return null;
+            const meta = this._symbolDailyMeta ? this._symbolDailyMeta.get(clean) : null;
+            const wl = (typeof window !== 'undefined' && window.WatchlistUI && window.WatchlistUI.liveQuotes)
+                ? (window.WatchlistUI.liveQuotes[clean] || window.WatchlistUI.liveQuotes[this._formatTabTicker(clean)])
+                : null;
+            const open = (meta && meta.open > 0)
+                ? meta.open
+                : ((wl && Number(wl.open) > 0) ? Number(wl.open) : 0);
+            if (open > 0 && Number(livePrice) > 0) {
+                return ((Number(livePrice) - open) / open) * 100;
+            }
+            if (meta && Number.isFinite(meta.change)) return meta.change;
+            if (wl && wl.change !== undefined && wl.change !== null && Number.isFinite(Number(wl.change))) {
+                return Number(wl.change);
+            }
+            return null;
+        }
+
+        _prefetchTitleQuoteIfMissing(rawSym) {
+            if (!rawSym || typeof window === 'undefined') return;
+            const clean = String(rawSym).split(':').pop().toUpperCase().trim();
+            if (!clean || (this._titleQuotePrefetched && this._titleQuotePrefetched.has(clean))) return;
+            if (this._symbolDailyMeta && this._symbolDailyMeta.has(clean)) return;
+            if (this._titleQuotePrefetched) this._titleQuotePrefetched.add(clean);
+            setTimeout(async () => {
+                try {
+                    if (this._symbolDailyMeta && this._symbolDailyMeta.has(clean)) return;
+                    if (window.MT5API && window.MT5API.isConnected && typeof window.MT5API.fetchQuotes === 'function' && window.MT5API.isMt5Symbol(rawSym)) {
+                        const quotes = await window.MT5API.fetchQuotes([clean]);
+                        const q = quotes && (quotes[clean] || quotes[rawSym]);
+                        if (q) {
+                            this._recordSymbolDailyMeta(clean, {
+                                dailyOpen: q.open,
+                                dailyChange: q.change
+                            });
+                            if (!this.lastLiveCandlePrice && q.last > 0) {
+                                this.lastLiveCandlePrice = Number(q.last);
+                            }
+                            if (this._isMatchingSymbol(clean)) {
+                                this._scheduleDocumentTitleUpdate(true);
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }, 600);
+        }
+
+        _updateDocumentTitle() {
+            if (typeof document === 'undefined') return;
+            const rawSym = this.currentSymbol;
+            const ticker = this._formatTabTicker(rawSym);
+            if (!ticker) return;
+
+            let price = (Number.isFinite(this.lastLiveCandlePrice) && this.lastLiveCandlePrice > 0)
+                ? Number(this.lastLiveCandlePrice)
+                : (this._hasBrokerBidAsk && Number.isFinite(this.currentBid) && this.currentBid > 0 ? Number(this.currentBid) : 0);
+            if (!(price > 0) && typeof this.getChartPrice === 'function') {
+                const fallback = Number(this.getChartPrice());
+                if (Number.isFinite(fallback) && fallback > 0) price = fallback;
+            }
+
+            let nextTitle = ticker;
+            if (price > 0) {
+                const priceStr = this._formatTitlePrice(price, rawSym);
+                const pct = this._resolveDailyChangePct(rawSym, price);
+                if (pct !== null && Number.isFinite(pct)) {
+                    const roundedPct = Math.abs(pct) < 0.005 ? 0 : pct;
+                    const pctSign = roundedPct > 0 ? '+' : '';
+                    nextTitle = `${ticker} ${priceStr} ${pctSign}${roundedPct.toFixed(2)}%`;
+                } else {
+                    nextTitle = `${ticker} ${priceStr}`;
+                }
+            }
+
+            if (nextTitle && document.title !== nextTitle) {
+                document.title = nextTitle;
+                this._lastDocTitle = nextTitle;
+            }
+        }
+
+        _scheduleDocumentTitleUpdate(immediate = false) {
+            if (typeof document === 'undefined') return;
+            const now = Date.now();
+            const elapsed = now - (this._lastDocTitleAt || 0);
+            if (immediate || elapsed >= 250) {
+                if (this._docTitleTimer) {
+                    clearTimeout(this._docTitleTimer);
+                    this._docTitleTimer = null;
+                }
+                this._lastDocTitleAt = now;
+                this._updateDocumentTitle();
+                return;
+            }
+            if (!this._docTitleTimer) {
+                this._docTitleTimer = setTimeout(() => {
+                    this._docTitleTimer = null;
+                    this._lastDocTitleAt = Date.now();
+                    this._updateDocumentTitle();
+                }, Math.max(40, 250 - elapsed));
+            }
         }
 
         _isMatchingSymbol(sym) {
@@ -366,6 +513,9 @@
                 window.PaperTrading.onPriceTick(this.currentSymbol, this.currentBid, this.currentAsk);
             }
 
+            // Always update browser tab title even when tab is in the background
+            this._scheduleDocumentTitleUpdate();
+
             this.schedulePriceUiUpdate();
         }
 
@@ -392,7 +542,10 @@
             }
         }
 
-        onLivePriceUpdate(price, symbol = null, bid = null, ask = null) {
+        onLivePriceUpdate(price, symbol = null, bid = null, ask = null, meta = null) {
+            if (meta && (symbol || this.currentSymbol)) {
+                this._recordSymbolDailyMeta(symbol || this.currentSymbol, meta);
+            }
             if (!price || isNaN(price) || price <= 0) return;
             const num = Number(price);
             const hasValidBrokerQuotes = (bid != null && ask != null && !isNaN(bid) && !isNaN(ask) && Number(ask) >= Number(bid));
@@ -415,6 +568,7 @@
             if (hasValidBrokerQuotes) {
                 this._hasBrokerBidAsk = true;
             }
+            this._scheduleDocumentTitleUpdate();
             this._applyTickAndExecute(nextBid, nextAsk);
         }
 
@@ -517,6 +671,8 @@
                     this.renderHeader();
                     this.updatePrices();
                     this.renderOnChartWidget();
+                    this._scheduleDocumentTitleUpdate(true);
+                    this._prefetchTitleQuoteIfMissing(newSym);
                     if (this.isOrderTicketOpen) this.renderSideOrderTicket();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     this.updateBottomLauncherBadge();
@@ -1852,7 +2008,7 @@
                 return Number(info.digits);
             }
             if (clean.includes('JPY')) return 3;
-            if (/^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT)/.test(clean)) return 2;
+            if (/^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT|NIFTY|BANKNIFTY|SENSEX|FINNIFTY|MIDCP)/.test(clean) || /-(INDEX|EQ|FUT)$/i.test(clean)) return 2;
             return 5;
         }
 

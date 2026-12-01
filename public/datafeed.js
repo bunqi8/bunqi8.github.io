@@ -2394,7 +2394,10 @@ const Datafeed = {
                 // Safely update TradeUI and Watchlist without disrupting chart streaming
                 try {
                     if (window.TradeUIInstance && typeof window.TradeUIInstance.onLivePriceUpdate === 'function') {
-                        window.TradeUIInstance.onLivePriceUpdate(price, symbolInfo.name, tick.bid, tick.ask);
+                        window.TradeUIInstance.onLivePriceUpdate(price, symbolInfo.name, tick.bid, tick.ask, {
+                            dailyOpen: tick.daily_open,
+                            dailyChange: tick.daily_change
+                        });
                     }
                 } catch (_) {}
 
@@ -2697,7 +2700,10 @@ const Datafeed = {
             syncGlobalLivePrice(symbolInfo, fyersSymbol, fLivePrice);
 
             if (window.TradeUIInstance && typeof window.TradeUIInstance.onLivePriceUpdate === 'function') {
-                window.TradeUIInstance.onLivePriceUpdate(fLivePrice, fyersSymbol, alignedTick.bid, alignedTick.ask);
+                window.TradeUIInstance.onLivePriceUpdate(fLivePrice, fyersSymbol, alignedTick.bid, alignedTick.ask, {
+                    dailyOpen: alignedTick.daily_open,
+                    dailyChange: alignedTick.change
+                });
             }
 
             if (window.WatchlistUI && typeof window.WatchlistUI.onLivePrice === 'function') {

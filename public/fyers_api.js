@@ -2280,7 +2280,10 @@ class FyersEngine {
 
         // 4. Dispatch to TradeUI
         if (window.TradeUIInstance && typeof window.TradeUIInstance.onLivePriceUpdate === 'function') {
-            window.TradeUIInstance.onLivePriceUpdate(tick.close, symbol, tick.bid, tick.ask);
+            window.TradeUIInstance.onLivePriceUpdate(tick.close, symbol, tick.bid, tick.ask, {
+                dailyOpen: tick.open,
+                dailyChange: tick.chp
+            });
         }
     }
 
