@@ -365,7 +365,7 @@
                             const manifest = await res.json();
                             manifest._author = author;
                             manifestCache.set(repoKey, { manifest, fetchedAt: Date.now() });
-                            console.log(`[MT5Parquet] ✓ Loaded manifest from ${author}/${repoName}: ${Object.keys(manifest['1m'] || {}).length} 1m months, ${Object.keys(manifest['1D'] || {}).length} 1D decades`);
+                            console.log(`[MT5Parquet] ✓ Loaded manifest from ${author}/${repoName}: ${Object.keys(manifest['1m'] || {}).length} 1m, ${Object.keys(manifest['5m'] || {}).length} 5m, ${Object.keys(manifest['1h'] || {}).length} 1h, ${Object.keys(manifest['1D'] || {}).length} 1D chunks`);
                             return manifest;
                         } else {
                             console.debug(`[MT5Parquet] Manifest not available (${res.status}) for ${author}/${repoName}`);
@@ -427,9 +427,12 @@
             let earliestSec = inceptionSec > 0 ? inceptionSec : Infinity;
             let latestSec = 0;
 
+            const isValidChunk = (c) => Boolean(c && c.file && typeof c.file === 'string' && c.file !== 'undefined' && !c.file.includes('undefined') && c.bars && c.bars > 0);
+            const resMinutes = getResolutionMinutes(resolution);
+
             if (isDwm && manifest['1D']) {
                 for (const [decadeKey, chunk] of Object.entries(manifest['1D'])) {
-                    if (!chunk || !chunk.file || typeof chunk.file !== 'string' || chunk.file === 'undefined' || chunk.file.includes('undefined') || !chunk.bars || chunk.bars <= 0) continue;
+                    if (!isValidChunk(chunk)) continue;
                     const cFrom = chunk.from || 0;
                     const cTo = chunk.to || Infinity;
                     earliestSec = Math.min(earliestSec, cFrom);
@@ -439,16 +442,47 @@
                         urls.push(`https://huggingface.co/datasets/${author}/${repoName}/resolve/main/${chunk.file}`);
                     }
                 }
-            } else if (!isDwm && manifest['1m']) {
-                for (const [monthKey, chunk] of Object.entries(manifest['1m'])) {
-                    if (!chunk || !chunk.file || typeof chunk.file !== 'string' || chunk.file === 'undefined' || chunk.file.includes('undefined') || !chunk.bars || chunk.bars <= 0) continue;
-                    const cFrom = chunk.from || 0;
-                    const cTo = chunk.to || Infinity;
+            } else if (!isDwm) {
+                // Candidate source tiers sorted from fastest/coarsest valid tier to finest
+                const candidateTiers = ['1m'];
+                if (resMinutes >= 5 && resMinutes % 5 === 0) candidateTiers.unshift('5m');
+                if (resMinutes >= 60 && resMinutes % 60 === 0) candidateTiers.unshift('1h');
+
+                const allMonths = new Set();
+                for (const tfKey of candidateTiers) {
+                    if (manifest[tfKey]) {
+                        Object.keys(manifest[tfKey]).forEach(m => allMonths.add(m));
+                    }
+                }
+
+                // Pick the single best chunk per month across eligible tiers:
+                // prefer fresher/more complete data (higher `to`, then verified, then tier order)
+                const tierRank = { '1h': 3, '5m': 2, '1m': 1 };
+                const sortedMonths = Array.from(allMonths).sort();
+                for (const monthKey of sortedMonths) {
+                    let bestChunk = null;
+                    let bestScore = -1;
+                    for (const tfKey of candidateTiers) {
+                        const chunk = manifest[tfKey] && manifest[tfKey][monthKey];
+                        if (!isValidChunk(chunk)) continue;
+                        const cTo = Number(chunk.to || 0);
+                        const isVer = chunk.verified ? 1 : 0;
+                        // Prefer verified chunks; bucket verified end-times to 2h so 1h (:00) and 5m (:55) tie cleanly on tierRank
+                        const effTo = isVer ? Math.floor(cTo / 7200) * 7200 : cTo;
+                        const score = effTo + (isVer ? 86400 : 0) + (tierRank[tfKey] || 0);
+                        if (!bestChunk || score > bestScore) {
+                            bestChunk = chunk;
+                            bestScore = score;
+                        }
+                    }
+                    if (!bestChunk) continue;
+                    const cFrom = bestChunk.from || 0;
+                    const cTo = bestChunk.to || Infinity;
                     earliestSec = Math.min(earliestSec, cFrom);
                     latestSec = Math.max(latestSec, cTo);
 
                     if (cTo >= fromSec && cFrom <= toSec) {
-                        urls.push(`https://huggingface.co/datasets/${author}/${repoName}/resolve/main/${chunk.file}`);
+                        urls.push(`https://huggingface.co/datasets/${author}/${repoName}/resolve/main/${bestChunk.file}`);
                     }
                 }
             }
@@ -491,8 +525,12 @@
                 conn = await window.db.connect();
                 const unionStmts = vfsNames.map(v => `SELECT * FROM read_parquet('${v}')`).join(' UNION ALL ');
 
-                // Query bars strictly prior to toSec
-                const fetchLimit = firstDataRequest ? Math.max(countBack * 10, 5000) : Math.max(countBack * 3, 2000);
+                // Query bars strictly prior to toSec (scale limit when 1m chunks feed coarser resolutions)
+                const resMinutesForLimit = getResolutionMinutes(resolution);
+                const denseScale = Math.min(Math.max(1, resMinutesForLimit), 60);
+                const fetchLimit = firstDataRequest
+                    ? Math.max(countBack * denseScale, 12000)
+                    : Math.max(countBack * denseScale, 6000);
                 const sql = `
                     SELECT time, open, high, low, close, volume
                     FROM (${unionStmts})

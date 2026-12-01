@@ -1834,7 +1834,7 @@ const Datafeed = {
                             let tailBars = firstDataRequest
                                 ? await Promise.race([
                                     tailPromise,
-                                    new Promise(r => setTimeout(() => r(null), 2500))
+                                    new Promise(r => setTimeout(() => r(null), 3500))
                                 ])
                                 : await tailPromise;
                             if (tailBars === null) {
