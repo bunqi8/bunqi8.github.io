@@ -3680,7 +3680,8 @@
             const compactPriceHtml = () => {
                 if (isClosePos || isCancelOrder || isEditBoth) return '';
                 if (pending.nextPrice === 0) {
-                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${badgeColor};">${ticketTag}<span>Remove?</span></span>`;
+                    // Native pill already shows "SL Remove?" / "TP Remove?"; only show Order ID here
+                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;">${ticketTag}</span>`;
                 }
                 if (pending.prevPrice > 0) {
                     return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span></span>`;
@@ -3688,9 +3689,14 @@
                 return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>`;
             };
 
-            const renderActionPair = ({ confirmBg, confirmSvg, confirmTitle, undoTitle }) => {
+            const targetKindLabel = isEditBoth ? 'SL / TP' : (pending.isTpEdit ? 'TP' : 'SL');
+            const renderActionPair = ({ confirmBg, confirmSvg, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price` }) => {
+                const editBtnHtml = showEdit
+                    ? `<button id="tv-target-confirm-edit" type="button" title="${editTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>`
+                    : '';
                 actionsEl.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
+                    ${editBtnHtml}
                     <button id="tv-target-confirm-apply" type="button" title="${confirmTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${confirmBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${confirmSvg}</button>
                 `;
             };
@@ -3865,13 +3871,13 @@
                 const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
                 bar.innerHTML = `
                     <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${ticketTag}<span>${summary} (Mkt Exec)</span></span>
-                    <button id="tv-target-confirm-edit" type="button" title="Edit price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>
                 `;
                 renderActionPair({
                     confirmBg: '#d97706',
                     confirmSvg: iconCheckSvg,
                     confirmTitle: 'Confirm immediate market execution',
-                    undoTitle: 'Discard change (Esc)'
+                    undoTitle: 'Discard change (Esc)',
+                    showEdit: true
                 });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
@@ -3914,13 +3920,13 @@
             bar.innerHTML = `
                 ${compactPriceHtml()}
                 ${marketHintTag}
-                <button id="tv-target-confirm-edit" type="button" title="Type exact price" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>
             `;
             renderActionPair({
                 confirmBg: isDestructive ? '#f23645' : (marketHintCheck ? '#d97706' : badgeColor),
                 confirmSvg: isDestructive ? iconTrashSvg : iconCheckSvg,
                 confirmTitle: isDestructive ? 'Confirm Remove' : (pending.prevPrice > 0 ? 'Confirm Update' : 'Confirm Set'),
-                undoTitle: 'Undo / Discard modification (Esc)'
+                undoTitle: 'Undo / Discard modification (Esc)',
+                showEdit: !isDestructive && pending.nextPrice > 0
             });
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
