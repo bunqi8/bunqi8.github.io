@@ -2198,8 +2198,10 @@
             const isDark = Boolean(theme && theme.isDark);
             const side = String(pos.type || 'BUY').toUpperCase();
 
-            let badgeBg = side === 'BUY' ? '#2962ff' : '#f23645';
-            let badgeText = side;
+            const bgColor = isDark ? '#1e222d' : '#ffffff';
+            const textColor = isDark ? '#d1d4dc' : '#131722';
+            const mutedColor = isDark ? '#787b86' : '#6a6d78';
+            let accentColor = side === 'BUY' ? '#2962ff' : '#f23645';
             let bodyHtml = '';
 
             if (kind === 'tp' || kind === 'sl') {
@@ -2214,42 +2216,49 @@
                 const projBal = balance + estPnl;
                 const pct = balance > 0 ? (estPnl / balance) * 100 : 0;
                 const pctStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-                const deltaColor = estPnl >= 0 ? '#089981' : '#f23645';
-                badgeBg = kind === 'tp' ? '#089981' : '#f23645';
-                badgeText = kind === 'tp' ? 'TP HIT' : 'SL HIT';
+                accentColor = kind === 'tp' ? '#089981' : '#f23645';
+                const balColor = estPnl >= 0 ? '#089981' : '#f23645';
+                const pctSpan = balance > 0
+                    ? `<span style="color:${balColor};font-weight:700;">${pctStr}</span>`
+                    : '';
 
                 bodyHtml = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:4px;background:${badgeBg};color:#fff;font-weight:700;font-size:10.5px;">${badgeText}</span>
-                    <span style="font-weight:600;opacity:0.8;">#${pos.ticket} @ ${targetPrice.toFixed(decimals)}</span>
-                    <span style="opacity:0.4;">|</span>
-                    <span style="font-variant-numeric:tabular-nums;">Final Bal: <strong style="color:${isDark ? '#fff' : '#131722'};">${this._formatMoneyPlain(projBal, currencySym)}</strong> <span style="color:${deltaColor};font-weight:700;">(${this._formatMoneySigned(estPnl, currencySym)} · ${pctStr})</span></span>
+                    <span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pos.ticket}</span>
+                    <span style="color:${mutedColor};">&middot;</span>
+                    <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
+                    <span style="color:${mutedColor};">&middot;</span>
+                    <span style="font-variant-numeric:tabular-nums;">Bal <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
                 `;
             } else {
                 const entryPrice = Number(pos.open_price || 0);
                 const curProfit = Number(pos.profit || 0);
                 const closeNowBal = balance + curProfit;
                 const curColor = curProfit >= 0 ? '#089981' : '#f23645';
+                const pctNow = balance > 0 ? (curProfit / balance) * 100 : 0;
+                const pctNowSpan = balance > 0
+                    ? ` <span style="color:${curColor};font-weight:700;">${pctNow >= 0 ? '+' : ''}${pctNow.toFixed(2)}%</span>`
+                    : '';
 
                 const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
                 const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
                 const parts = [
-                    `<span style="font-variant-numeric:tabular-nums;">@ Entry → <strong>${this._formatMoneyPlain(balance, currencySym)}</strong> <span style="opacity:0.7;">($0.00)</span></span>`,
-                    `<span style="font-variant-numeric:tabular-nums;">Now → <strong>${this._formatMoneyPlain(closeNowBal, currencySym)}</strong> <span style="color:${curColor};font-weight:700;">(${this._formatMoneySigned(curProfit, currencySym)})</span></span>`
+                    `<span style="font-variant-numeric:tabular-nums;">Now <strong style="color:${textColor};">${this._formatMoneyPlain(closeNowBal, currencySym)}</strong>${pctNowSpan}</span>`
                 ];
                 if (effTp > 0) {
                     const tpPnl = this._estimatePositionPnlAtPrice(pos, effTp);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP → ${this._formatMoneyPlain(balance + tpPnl, currencySym)} (${this._formatMoneySigned(tpPnl, currencySym)})</span>`);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP ${this._formatMoneyPlain(balance + tpPnl, currencySym)}</span>`);
                 }
                 if (effSl > 0) {
                     const slPnl = this._estimatePositionPnlAtPrice(pos, effSl);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL → ${this._formatMoneyPlain(balance + slPnl, currencySym)} (${this._formatMoneySigned(slPnl, currencySym)})</span>`);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL ${this._formatMoneyPlain(balance + slPnl, currencySym)}</span>`);
                 }
 
                 bodyHtml = `
-                    <span style="display:inline-flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:4px;background:${badgeBg};color:#fff;font-weight:700;font-size:10.5px;">${side} #${pos.ticket}</span>
-                    <span style="font-weight:600;opacity:0.78;">@ ${entryPrice.toFixed(decimals)}</span>
-                    <span style="opacity:0.4;">|</span>
-                    ${parts.join('<span style="opacity:0.35;margin:0 2px;">·</span>')}
+                    <span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pos.ticket}</span>
+                    <span style="color:${mutedColor};">&middot;</span>
+                    <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${entryPrice.toFixed(decimals)}</span>
+                    <span style="color:${mutedColor};">&middot;</span>
+                    ${parts.join(`<span style="color:${mutedColor};">&middot;</span>`)}
                 `;
             }
 
@@ -2259,53 +2268,69 @@
                 z-index: 10040;
                 display: inline-flex;
                 align-items: center;
-                gap: 7px;
-                padding: 5px 10px;
-                border-radius: 8px;
-                background: ${isDark ? 'rgba(26, 30, 41, 0.96)' : 'rgba(255, 255, 255, 0.97)'};
-                border: 1px solid ${isDark ? '#363a45' : '#e0e3eb'};
-                box-shadow: 0 6px 18px rgba(0, 0, 0, ${isDark ? '0.4' : '0.14'});
-                color: ${isDark ? '#d1d4dc' : '#131722'};
+                gap: 5px;
+                height: 21px;
+                padding: 0 7px;
+                border-radius: 3px 0 0 3px;
+                background: ${bgColor};
+                border: 1px solid ${accentColor};
+                color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-                font-size: 11.5px;
-                backdrop-filter: blur(6px);
+                font-size: 11px;
+                line-height: 1;
                 white-space: nowrap;
                 max-width: calc(100vw - 16px);
                 box-sizing: border-box;
+                overflow: hidden;
             `;
             el.style.display = 'inline-flex';
             el.innerHTML = bodyHtml;
 
-            const coords = this._getConfirmBarAnchor(lineObj, el);
+            const coords = this._getConfirmBarAnchor(lineObj, el, { dock: true });
             if (coords && coords.hidden) {
                 el.style.display = 'none';
                 return;
             }
             if (coords) {
+                const lineH = coords.lineH || 21;
                 let top = coords.top;
-                // Avoid colliding with an active confirm bar on the same line
+                let left = coords.left;
+                let dockSide = coords.dockSide || 'left';
+
+                // If an active confirm bar is docked on this same row, step cleanly above/below it
                 const confirmBar = document.getElementById('tv-target-confirm-bar');
                 if (confirmBar && confirmBar.style.display !== 'none') {
                     const cTop = parseInt(confirmBar.style.top, 10);
-                    if (Number.isFinite(cTop) && Math.abs(cTop - top) < 42) {
-                        const metrics = this._getLineCanvasHitMetrics(lineObj);
-                        const boxBottom = (metrics && metrics.cache && Number.isFinite(metrics.cache.bottom))
-                            ? (cTop > top ? top : metrics.cache.bottom + 48)
-                            : (cTop + 44);
-                        const confirmRect = typeof confirmBar.getBoundingClientRect === 'function' ? confirmBar.getBoundingClientRect() : null;
-                        const cH = (confirmRect && confirmRect.height > 0) ? confirmRect.height : 38;
-                        top = (cTop <= top + 8) ? (cTop + cH + 6) : Math.max(8, cTop - cH - 6);
+                    if (Number.isFinite(cTop) && Math.abs(cTop - top) < lineH) {
+                        const boxTop = Number.isFinite(coords.boxTop) ? coords.boxTop : top;
+                        const boxBottom = Number.isFinite(coords.boxBottom) ? coords.boxBottom : (top + lineH);
+                        const minTop = coords.minTop || 6;
+                        top = (boxTop - lineH - 2 >= minTop) ? Math.round(boxTop - lineH - 2) : Math.round(boxBottom + 2);
+                        const elRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+                        const elW = (elRect && elRect.width > 0) ? elRect.width : 220;
+                        const viewRight = coords.viewRight || (window.innerWidth || 1200);
+                        const minLeft = coords.minLeft || 6;
+                        const anchorX = Number.isFinite(coords.badgeLeft) ? coords.badgeLeft : left;
+                        left = Math.round(Math.max(minLeft, Math.min(viewRight - elW - 6, anchorX - elW + 1)));
+                        dockSide = 'float';
                     }
                 }
+
                 el.style.top = `${Math.round(top)}px`;
-                el.style.left = `${Math.round(coords.left)}px`;
+                el.style.left = `${Math.round(left)}px`;
+                el.style.height = `${lineH}px`;
                 el.style.bottom = 'auto';
                 el.style.transform = 'none';
+                el.style.borderRadius = dockSide === 'left' ? '3px 0 0 3px' : (dockSide === 'right' ? '0 3px 3px 0' : '3px');
+                el.style.borderRight = dockSide === 'left' ? 'none' : `1px solid ${accentColor}`;
+                el.style.borderLeft = dockSide === 'right' ? 'none' : `1px solid ${accentColor}`;
             } else {
                 el.style.bottom = '96px';
                 el.style.left = '50%';
                 el.style.transform = 'translateX(-50%)';
                 el.style.top = 'auto';
+                el.style.height = '24px';
+                el.style.borderRadius = '3px';
             }
         }
 
