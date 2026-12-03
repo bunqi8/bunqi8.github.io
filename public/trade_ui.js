@@ -58,6 +58,11 @@
             this.keypadPopupId = 'tv-native-qty-keypad-popup';
             this.tooltipId = 'tv-native-chart-tooltip';
             this.overlayContainerId = 'tv-chart-positions-overlay';
+            this.multiOrderBarId = 'tv-multi-order-pill-bar';
+            this._focusedOrderTicket = null;
+            this._showAllOrderTargets = false;
+            this._knownPositionTickets = new Set();
+            this._knownPositionSymbol = '';
 
             // Settings & Persistence
             this.settings = this.loadSettings();
@@ -1409,6 +1414,12 @@
                 session.activated = true;
                 this._isDraggingTargetLine = true;
                 this._stopConfirmAnchorTracker();
+                if (this.nativeLines && this.nativeLines.size > 1 && session.pos && String(this._focusedOrderTicket) !== String(session.pos.ticket)) {
+                    this._focusedOrderTicket = session.pos.ticket;
+                    if (!this._showAllOrderTargets) {
+                        this._syncFocusedOrderVisualsOnly();
+                    }
+                }
                 const bar = document.getElementById('tv-target-confirm-bar');
                 const actionsEl = document.getElementById('tv-target-confirm-actions');
                 if (actionsEl) actionsEl.style.display = 'none';
@@ -1510,6 +1521,13 @@
 
             if (!session.activated || !session.activeTargetType || !(session.latestPrice > 0)) {
                 this._hideRRGuides();
+                if (e && !session.activated && session.pos && this.nativeLines && this.nativeLines.size > 1) {
+                    const dx = Math.abs((e.clientX || 0) - session.startClientX);
+                    const dy = Math.abs((e.clientY || 0) - session.startClientY);
+                    if (dx < 6 && dy < 6 && (this._showAllOrderTargets || String(this._focusedOrderTicket) !== String(session.pos.ticket))) {
+                        this.setFocusedOrderTicket(session.pos.ticket);
+                    }
+                }
                 return;
             }
 
@@ -1818,6 +1836,7 @@
             });
             const activeTickets = new Set(symPositions.map(p => p.ticket));
             this._symPositionCount = symPositions.length;
+            this._syncFocusedOrderSelection(symPositions, currentSym);
             const epoch = this._lineEpoch;
 
             // Remove closed lines
@@ -1907,19 +1926,21 @@
                     this.applyPositionLineProperties(data.posLine, pos, data);
                 }
 
-                // Take Profit Line (live TP or unconfirmed draft/dragged TP)
-                const effectiveTp = data.pendingTpCancel
+                // Take Profit Line (live TP or unconfirmed draft/dragged TP; hidden for unfocused orders unless All is on)
+                const showTargets = this._shouldShowOrderTargets(pos, data);
+                const effectiveTp = !showTargets ? 0 : (data.pendingTpCancel
                     ? Number(pos.tp || 0)
-                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0));
+                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0)));
                 if (effectiveTp > 0) {
                     if (!data.tpLine && !data.creatingTp) {
                         data.creatingTp = true;
                         chart.createOrderLine().then(line => {
                             data.creatingTp = false;
                             if (!line) return;
-                            const latestEffectiveTp = data.pendingTpCancel
+                            const latestShow = this._shouldShowOrderTargets(data.pos || pos, data);
+                            const latestEffectiveTp = !latestShow ? 0 : (data.pendingTpCancel
                                 ? Number((data.pos || pos).tp || 0)
-                                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number((data.pos || pos).tp || 0));
+                                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number((data.pos || pos).tp || 0)));
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffectiveTp > 0)) {
                                 try { line.remove(); } catch (_) {}
                                 return;
@@ -1927,6 +1948,8 @@
                             this._markLineNonPersistent(line);
                             data.tpLine = line;
                             this.applyTpOrderProperties(line, data.pos || pos, data);
+                            this._refreshOrderGroupHighlight();
+                            this._scheduleLayoutOverlappingLines(40);
                         }).catch(err => {
                             data.creatingTp = false;
                             const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
@@ -1944,21 +1967,24 @@
                     data.lastTp = null;
                     data.lastTpText = null;
                     data.lastTpLots = null;
+                    data.lastTpThemeDark = undefined;
+                    data._groupVisKey = null;
                 }
 
                 // Stop Loss Line (live SL or unconfirmed draft/dragged SL)
-                const effectiveSl = data.pendingSlCancel
+                const effectiveSl = !showTargets ? 0 : (data.pendingSlCancel
                     ? Number(pos.sl || 0)
-                    : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
+                    : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(pos.sl || 0)));
                 if (effectiveSl > 0) {
                     if (!data.slLine && !data.creatingSl) {
                         data.creatingSl = true;
                         chart.createOrderLine().then(line => {
                             data.creatingSl = false;
                             if (!line) return;
-                            const latestEffectiveSl = data.pendingSlCancel
+                            const latestShow = this._shouldShowOrderTargets(data.pos || pos, data);
+                            const latestEffectiveSl = !latestShow ? 0 : (data.pendingSlCancel
                                 ? Number((data.pos || pos).sl || 0)
-                                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number((data.pos || pos).sl || 0));
+                                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number((data.pos || pos).sl || 0)));
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffectiveSl > 0)) {
                                 try { line.remove(); } catch (_) {}
                                 return;
@@ -1966,6 +1992,8 @@
                             this._markLineNonPersistent(line);
                             data.slLine = line;
                             this.applySlOrderProperties(line, data.pos || pos, data);
+                            this._refreshOrderGroupHighlight();
+                            this._scheduleLayoutOverlappingLines(40);
                         }).catch(err => {
                             data.creatingSl = false;
                             const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
@@ -1983,6 +2011,8 @@
                     data.lastSl = null;
                     data.lastSlText = null;
                     data.lastSlLots = null;
+                    data.lastSlThemeDark = undefined;
+                    data._groupVisKey = null;
                 }
 
                 // Dynamic (Candle-Close) Stop Loss Line (24/7 bridge rule)
@@ -1992,24 +2022,25 @@
                         ? Number(dynRule.resolved_exit_price)
                         : Number(dynRule.trigger_price || 0))
                     : 0;
-                const effectiveDynSl = data.pendingDynSlCancel
+                const effectiveDynSl = !showTargets ? 0 : (data.pendingDynSlCancel
                     ? liveDynPrice
-                    : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : liveDynPrice);
+                    : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : liveDynPrice));
                 if (effectiveDynSl > 0) {
                     if (!data.dynSlLine && !data.creatingDynSl) {
                         data.creatingDynSl = true;
                         chart.createOrderLine().then(line => {
                             data.creatingDynSl = false;
                             if (!line) return;
+                            const latestShow = this._shouldShowOrderTargets(data.pos || pos, data);
                             const latestRule = this._getDynamicSlRuleForPos(data.pos || pos);
                             const latestLiveDyn = latestRule
                                 ? (latestRule.state === 'awaiting_exit_price' && Number(latestRule.resolved_exit_price) > 0
                                     ? Number(latestRule.resolved_exit_price)
                                     : Number(latestRule.trigger_price || 0))
                                 : 0;
-                            const latestEffDyn = data.pendingDynSlCancel
+                            const latestEffDyn = !latestShow ? 0 : (data.pendingDynSlCancel
                                 ? latestLiveDyn
-                                : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : latestLiveDyn);
+                                : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : latestLiveDyn));
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffDyn > 0)) {
                                 try { line.remove(); } catch (_) {}
                                 return;
@@ -2017,6 +2048,8 @@
                             this._markLineNonPersistent(line);
                             data.dynSlLine = line;
                             this.applyDynSlOrderProperties(line, data.pos || pos, data, latestRule);
+                            this._refreshOrderGroupHighlight();
+                            this._scheduleLayoutOverlappingLines(40);
                         }).catch(err => {
                             data.creatingDynSl = false;
                             const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
@@ -2034,6 +2067,8 @@
                     data.lastDynSl = null;
                     data.lastDynSlText = null;
                     data.lastDynSlLots = null;
+                    data.lastDynThemeDark = undefined;
+                    data._groupVisKey = null;
                 }
             }
 
@@ -2099,6 +2134,7 @@
             // Sweep any orphaned ghost LineToolPosition / LineToolOrder entities (e.g. "position | 0" leftovers)
             this.purgeOrphanedTradingLines(chart);
             this._refreshOrderGroupHighlight();
+            this._renderMultiOrderPillBar(symPositions);
             this._scheduleLayoutOverlappingLines();
         }
 
@@ -2130,6 +2166,229 @@
             return Number(num.toFixed(digits));
         }
 
+        _sortPositionsChronologically(positions) {
+            return [...(positions || [])].sort((a, b) => {
+                const ta = Number(a && (a.open_time || a.time || 0));
+                const tb = Number(b && (b.open_time || b.time || 0));
+                if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+                return Number((a && a.ticket) || 0) - Number((b && b.ticket) || 0);
+            });
+        }
+
+        _syncFocusedOrderSelection(symPositions, currentSym = '') {
+            if (!this._knownPositionTickets) this._knownPositionTickets = new Set();
+            const symKey = String(currentSym || '');
+            if (this._knownPositionSymbol !== symKey) {
+                this._knownPositionSymbol = symKey;
+                this._knownPositionTickets = new Set();
+                this._focusedOrderTicket = null;
+            }
+
+            const ordered = this._sortPositionsChronologically(symPositions);
+            const activeIds = new Set(ordered.map(p => String(p.ticket)));
+
+            // Auto-focus any newly opened order once initial symbol state has been observed
+            if (this._knownPositionTickets.size > 0) {
+                const newlyAdded = ordered.filter(p => !this._knownPositionTickets.has(String(p.ticket)));
+                if (newlyAdded.length > 0) {
+                    this._focusedOrderTicket = newlyAdded[newlyAdded.length - 1].ticket;
+                }
+            }
+
+            if (ordered.length === 0) {
+                this._focusedOrderTicket = null;
+            } else if (this._focusedOrderTicket == null || !activeIds.has(String(this._focusedOrderTicket))) {
+                this._focusedOrderTicket = ordered[ordered.length - 1].ticket;
+            }
+            this._knownPositionTickets = activeIds;
+        }
+
+        _isOrderFocusedOnChart(pos) {
+            if (!pos) return true;
+            const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            if (multiCount <= 1) return true;
+            return String(pos.ticket) === String(this._focusedOrderTicket);
+        }
+
+        _shouldShowOrderTargets(pos, data = null) {
+            if (!pos) return true;
+            const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            if (multiCount <= 1) return true;
+            if (this._showAllOrderTargets) return true;
+            if (String(pos.ticket) === String(this._focusedOrderTicket)) return true;
+            if (this._posDragSession && this._posDragSession.pos && String(this._posDragSession.pos.ticket) === String(pos.ticket)) return true;
+            if (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === String(pos.ticket)) return true;
+            if (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(pos.ticket)) return true;
+            if (data && (data.pendingTpPrice != null || data.pendingSlPrice != null || data.pendingDynSlPrice != null || data.pendingTpCancel || data.pendingSlCancel || data.pendingDynSlCancel)) {
+                return true;
+            }
+            return false;
+        }
+
+        _syncFocusedOrderVisualsOnly() {
+            if (this.nativeLines) {
+                for (const data of this.nativeLines.values()) {
+                    if (!data || data.destroyed) continue;
+                    data._groupVisKey = null;
+                }
+            }
+            this._refreshOrderGroupHighlight();
+        }
+
+        setFocusedOrderTicket(ticket, opts = {}) {
+            if (String(ticket) === 'ALL') {
+                this._showAllOrderTargets = opts.showAll !== undefined ? Boolean(opts.showAll) : !this._showAllOrderTargets;
+            } else {
+                this._focusedOrderTicket = ticket;
+                if (!opts.keepAll) this._showAllOrderTargets = false;
+            }
+            if (this.nativeLines) {
+                for (const data of this.nativeLines.values()) {
+                    if (!data || data.destroyed) continue;
+                    data._groupVisKey = null;
+                }
+            }
+            this.syncNativeChartLines();
+            if (this.isBottomPanelOpen && this.bottomActiveTab === 'positions') {
+                this.renderBottomTradingPanel();
+            }
+            this._scheduleLayoutOverlappingLines(45);
+        }
+
+        _getOrderProtectionTag(pos) {
+            if (!pos) return '';
+            const hasDyn = Boolean(this._getDynamicSlRuleForPos(pos));
+            const hasSl = Number(pos.sl || 0) > 0;
+            const hasTp = Number(pos.tp || 0) > 0;
+            const parts = [];
+            if (hasDyn) parts.push('⚡');
+            if (hasSl) parts.push('SL');
+            if (hasTp) parts.push('TP');
+            return parts.join('·');
+        }
+
+        _renderMultiOrderPillBar(symPositions = []) {
+            try {
+                const iframeDoc = this._resolveIframeDoc();
+                if (!iframeDoc) return;
+                let bar = iframeDoc.getElementById(this.multiOrderBarId);
+                const ordered = this._sortPositionsChronologically(symPositions);
+                if (!ordered || ordered.length <= 1) {
+                    if (bar) {
+                        bar.style.display = 'none';
+                        bar.dataset.sig = '';
+                    }
+                    return;
+                }
+
+                if (!bar) {
+                    bar = iframeDoc.createElement('div');
+                    bar.id = this.multiOrderBarId;
+                    ['mousedown', 'pointerdown', 'dblclick', 'click'].forEach(evtName => {
+                        bar.addEventListener(evtName, (ev) => ev.stopPropagation());
+                    });
+                    iframeDoc.body.appendChild(bar);
+                }
+
+                const theme = this.getTheme ? this.getTheme() : { isDark: false };
+                const isDark = Boolean(theme && theme.isDark);
+                const canvas = this._getMainChartPaneCanvas(iframeDoc);
+                const cRect = canvas && typeof canvas.getBoundingClientRect === 'function'
+                    ? canvas.getBoundingClientRect()
+                    : { top: 0, left: 0, width: iframeDoc.documentElement.clientWidth || 960, height: 500 };
+                const centerX = Math.round(cRect.left + cRect.width / 2);
+                const topPx = Math.max(8, Math.round(cRect.top + 8));
+                const maxW = Math.max(220, Math.min(720, Math.round(cRect.width * 0.72)));
+
+                const surfaceBg = isDark ? 'rgba(24, 28, 39, 0.92)' : 'rgba(255, 255, 255, 0.94)';
+                const surfaceBorder = isDark ? '#363a45' : '#d1d4dc';
+                const shadow = isDark ? '0 4px 14px rgba(0, 0, 0, 0.42)' : '0 4px 14px rgba(19, 23, 34, 0.12)';
+                bar.style.cssText = `
+                    position: fixed;
+                    left: ${centerX}px;
+                    top: ${topPx}px;
+                    transform: translateX(-50%);
+                    max-width: ${maxW}px;
+                    display: flex;
+                    align-items: center;
+                    gap: 5px;
+                    padding: 4px 6px;
+                    border-radius: 999px;
+                    background: ${surfaceBg};
+                    border: 1px solid ${surfaceBorder};
+                    box-shadow: ${shadow};
+                    backdrop-filter: blur(8px);
+                    z-index: 9994;
+                    overflow-x: auto;
+                    scrollbar-width: none;
+                    white-space: nowrap;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+                    pointer-events: auto;
+                    user-select: none;
+                `;
+
+                const sig = `${isDark ? 1 : 0}|${this._showAllOrderTargets ? 1 : 0}|${String(this._focusedOrderTicket ?? '')}|${ordered.map(p => `${p.ticket}:${p.type}:${Number(p.tp) > 0 ? 1 : 0}:${Number(p.sl) > 0 ? 1 : 0}:${this._getDynamicSlRuleForPos(p) ? 1 : 0}`).join(',')}`;
+                if (bar.dataset.sig !== sig) {
+                    bar.dataset.sig = sig;
+                    const textMain = isDark ? '#d1d4dc' : '#131722';
+                    const textMuted = isDark ? '#868993' : '#787b86';
+                    const chipIdleBg = isDark ? 'rgba(42, 46, 57, 0.72)' : 'rgba(240, 243, 250, 0.85)';
+                    const chipIdleBorder = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.08)';
+
+                    const chipsHtml = ordered.map(p => {
+                        const group = this._getOrderGroupTheme(p.ticket);
+                        const rawId = String(p.ticket || '');
+                        const shortId = rawId.length > 4 ? rawId.slice(-4) : rawId;
+                        const isBuy = String(p.type || 'BUY').toUpperCase() === 'BUY';
+                        const sideLabel = isBuy ? 'BUY' : 'SELL';
+                        const sideColor = isBuy ? '#2962ff' : '#f23645';
+                        const isFocused = !this._showAllOrderTargets && String(p.ticket) === String(this._focusedOrderTicket);
+                        const protTag = this._getOrderProtectionTag(p);
+                        const bg = isFocused ? this._hexWithAlpha(group.color, isDark ? 0.22 : 0.13) : chipIdleBg;
+                        const border = isFocused ? group.color : chipIdleBorder;
+                        const pnl = Number(p.profit || 0);
+                        const pnlColor = pnl >= 0 ? '#089981' : '#f23645';
+                        const pnlStr = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
+
+                        return `<button type="button" class="tv-mo-chip" data-ticket="${p.ticket}" title="Focus #${shortId} ${sideLabel}${protTag ? ` (${protTag})` : ''}" style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1.5px solid ${border};background:${bg};color:${textMain};font-size:11px;font-weight:700;cursor:pointer;line-height:1.2;outline:none;flex-shrink:0;transition:border-color 0.12s,background 0.12s;">`
+                            + `<span style="width:7px;height:7px;border-radius:50%;background:${group.color};display:inline-block;flex-shrink:0;"></span>`
+                            + `<span>#${shortId}</span>`
+                            + `<span style="color:${sideColor};font-size:10px;letter-spacing:0.2px;">${sideLabel}</span>`
+                            + `<span class="tv-mo-pnl" data-ticket="${p.ticket}" style="color:${pnlColor};font-variant-numeric:tabular-nums;">${pnlStr}</span>`
+                            + (protTag ? `<span style="color:${protTag.includes('⚡') ? '#8b5cf6' : textMuted};font-size:10px;font-weight:600;">${protTag}</span>` : '')
+                            + `</button>`;
+                    }).join('');
+
+                    const allActive = Boolean(this._showAllOrderTargets);
+                    const allChip = `<button type="button" class="tv-mo-chip" data-ticket="ALL" title="Show all orders side-by-side in separate columns" style="display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;border:1.5px solid ${allActive ? '#2962ff' : chipIdleBorder};background:${allActive ? '#2962ff' : chipIdleBg};color:${allActive ? '#ffffff' : textMain};font-size:11px;font-weight:700;cursor:pointer;line-height:1.2;outline:none;flex-shrink:0;">All (${ordered.length})</button>`;
+                    bar.innerHTML = chipsHtml + allChip;
+
+                    bar.querySelectorAll('.tv-mo-chip').forEach(btn => {
+                        btn.onclick = (ev) => {
+                            ev.stopPropagation();
+                            const tAttr = btn.getAttribute('data-ticket');
+                            if (tAttr === 'ALL') {
+                                this.setFocusedOrderTicket('ALL');
+                            } else {
+                                this.setFocusedOrderTicket(Number.isFinite(Number(tAttr)) && String(Number(tAttr)) === tAttr ? Number(tAttr) : tAttr);
+                            }
+                        };
+                    });
+                } else {
+                    for (const p of ordered) {
+                        const pnlEl = bar.querySelector(`.tv-mo-pnl[data-ticket="${p.ticket}"]`);
+                        if (!pnlEl) continue;
+                        const pnl = Number(p.profit || 0);
+                        const pnlStr = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
+                        if (pnlEl.textContent !== pnlStr) {
+                            pnlEl.textContent = pnlStr;
+                            pnlEl.style.color = pnl >= 0 ? '#089981' : '#f23645';
+                        }
+                    }
+                }
+            } catch (_) {}
+        }
+
         _getOrderTicketTag(pos) {
             if (!pos) return '';
             const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
@@ -2142,8 +2401,17 @@
         }
 
         _formatPositionBodyText(pos) {
-            const pnl = pos.profit || 0.0;
-            const pnlFormatted = `${pnl >= 0 ? '+' : ''}$${Number(pnl).toFixed(2)}`;
+            const pnl = Number(pos.profit || 0.0);
+            const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            const isMutedCompact = multiCount > 1 && !this._showAllOrderTargets && !this._isOrderFocusedOnChart(pos);
+            if (isMutedCompact) {
+                const absVal = Math.abs(pnl);
+                const shortAmt = absVal >= 10 ? String(Math.round(absVal)) : absVal.toFixed(2);
+                const pnlCompact = `${pnl >= 0 ? '+' : '-'}$${shortAmt}`;
+                const prot = this._getOrderProtectionTag(pos);
+                return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlCompact}${prot ? ` ${prot}` : ''}`;
+            }
+            const pnlFormatted = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
             return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlFormatted}`;
         }
 
@@ -2905,16 +3173,32 @@
                         this._hoveredOrderTicket = foundTicket;
                         this._refreshOrderGroupHighlight(iframeDoc);
                     } else if (foundTicket != null) {
-                        this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                        const brTicket = this._showAllOrderTargets ? foundTicket : this._focusedOrderTicket;
+                        this._renderOrderGroupBracket(iframeDoc, brTicket);
                     }
                 }
             } catch (_) {}
         }
 
         _layoutOverlappingChartLines() {
-            if (!this.nativeLines || this.nativeLines.size <= 1) return;
+            if (!this.nativeLines || this.nativeLines.size === 0) return;
             if (this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
             try {
+                // Single-order fast path: restore any prior column/stagger offsets cleanly
+                if (this.nativeLines.size <= 1) {
+                    for (const data of this.nativeLines.values()) {
+                        if (!data || data.destroyed) continue;
+                        for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine]) {
+                            if (adapter && adapter._tvStaggerApplied && adapter._tvBaseLineLoc && typeof adapter.setLineLength === 'function') {
+                                adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
+                                adapter._tvStaggerApplied = false;
+                                this._forceLineRedraw(adapter);
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 const items = [];
                 const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3 };
                 for (const [ticket, data] of this.nativeLines.entries()) {
@@ -2939,13 +3223,93 @@
                         const natRightDist = adapter._tvBaseLineLoc
                             ? adapter._tvBaseLineLoc.rightDist
                             : Math.max(20, Math.round(paneW - c.right));
-                        items.push({ ticket, role, adapter, y: m.y, width, paneW, natRightDist });
+                        items.push({ ticket, pos: data.pos, role, adapter, y: m.y, width, paneW, natRightDist });
                     }
                 }
                 if (items.length <= 1) return;
 
+                // All-Mode: assign each order its own dedicated vertical X-column so targets never interleave
+                if (this._showAllOrderTargets) {
+                    const orderedPos = this._sortPositionsChronologically(
+                        Array.from(this.nativeLines.values()).filter(d => d && !d.destroyed && d.pos).map(d => d.pos)
+                    );
+                    const ticketColMap = new Map();
+                    orderedPos.forEach((p, idx) => ticketColMap.set(String(p.ticket), idx));
+
+                    const colWidths = new Map();
+                    let samplePaneW = 900;
+                    for (const it of items) {
+                        samplePaneW = it.paneW || samplePaneW;
+                        const colIdx = ticketColMap.has(String(it.ticket)) ? ticketColMap.get(String(it.ticket)) : 0;
+                        colWidths.set(colIdx, Math.max(colWidths.get(colIdx) || 140, it.width));
+                    }
+
+                    const numCols = Math.max(1, orderedPos.length);
+                    const baseRightPx = 28;
+                    const maxColW = Math.max(...Array.from(colWidths.values()), 180);
+                    const rawTotalSpan = baseRightPx + Array.from({ length: numCols }, (_, i) => (colWidths.get(i) || 180) + 16).reduce((a, b) => a + b, 0);
+                    const availableSpan = Math.max(240, samplePaneW - baseRightPx - 20);
+                    const colGap = rawTotalSpan <= availableSpan ? 16 : 8;
+
+                    const colRightDist = new Map();
+                    let cursor = baseRightPx;
+                    for (let cIdx = 0; cIdx < numCols; cIdx++) {
+                        const w = colWidths.get(cIdx) || 180;
+                        const maxDist = Math.max(baseRightPx, samplePaneW - w - 16);
+                        if (rawTotalSpan > availableSpan && numCols > 1) {
+                            const compressedStep = Math.max(48, Math.floor((availableSpan - maxColW) / (numCols - 1)));
+                            colRightDist.set(cIdx, Math.min(maxDist, baseRightPx + cIdx * compressedStep));
+                        } else {
+                            colRightDist.set(cIdx, Math.min(maxDist, cursor));
+                            cursor += w + colGap;
+                        }
+                    }
+
+                    const placed = [];
+                    items.sort((a, b) => {
+                        const ca = ticketColMap.get(String(a.ticket)) ?? 0;
+                        const cb = ticketColMap.get(String(b.ticket)) ?? 0;
+                        if (ca !== cb) return ca - cb;
+                        return a.y - b.y;
+                    });
+                    for (const it of items) {
+                        const colIdx = ticketColMap.get(String(it.ticket)) ?? 0;
+                        let targetDist = colRightDist.get(colIdx) ?? it.natRightDist;
+                        const maxRightDist = Math.max(24, it.paneW - it.width - 14);
+                        targetDist = Math.round(Math.max(24, Math.min(maxRightDist, targetDist)));
+
+                        const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
+                        const overlaps = (candDist) => {
+                            const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                            const candLeft = candRight - it.width;
+                            return peers.some(p => !(candRight <= p.left - 10 || candLeft >= p.right + 10));
+                        };
+                        if (overlaps(targetDist)) {
+                            const shiftLeft = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
+                            for (const cDist of shiftLeft) {
+                                const clamped = Math.round(Math.max(24, Math.min(maxRightDist, cDist)));
+                                if (!overlaps(clamped)) { targetDist = clamped; break; }
+                            }
+                        }
+
+                        const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                        const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                        if (curUnit !== 'pixel' || Math.abs(Number(curLen) - targetDist) > 2) {
+                            it.adapter.setLineLength(targetDist, 'pixel');
+                            it.adapter._tvStaggerApplied = true;
+                            this._forceLineRedraw(it.adapter);
+                        }
+                        const finalRight = it.paneW - Math.min(it.paneW - it.width, targetDist);
+                        placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
+                    }
+                    return;
+                }
+
+                // Focus Mode: keep non-colliding lines at natural center/right while neatly staggering Y overlaps
                 items.sort((a, b) => {
                     if (Math.abs(a.y - b.y) > 4) return a.y - b.y;
+                    if (String(a.ticket) === String(this._focusedOrderTicket) && String(b.ticket) !== String(this._focusedOrderTicket)) return -1;
+                    if (String(b.ticket) === String(this._focusedOrderTicket) && String(a.ticket) !== String(this._focusedOrderTicket)) return 1;
                     if (String(a.ticket) !== String(b.ticket)) return Number(a.ticket) - Number(b.ticket);
                     return (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9);
                 });
@@ -2960,7 +3324,6 @@
                     };
 
                     if (peers.length === 0 || !overlaps(it.natRightDist)) {
-                        // Keep non-colliding lines at TradingView's natural horizontal position
                         if (it.adapter._tvStaggerApplied && it.adapter._tvBaseLineLoc) {
                             it.adapter.setLineLength(it.adapter._tvBaseLineLoc.len, it.adapter._tvBaseLineLoc.unit);
                             it.adapter._tvStaggerApplied = false;
@@ -2971,7 +3334,6 @@
                         continue;
                     }
 
-                    // Only colliding peer pills shift cleanly left side-by-side
                     const minRightPx = 24;
                     const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
                     let chosenDist = null;
@@ -3007,20 +3369,36 @@
 
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
             const multi = Boolean(this.nativeLines && this.nativeLines.size > 1);
-            const rawActive = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
+            const dragActiveTicket = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
                 || this._draggingTargetTicket
                 || (this._pendingTargetConfirm && this._pendingTargetConfirm.ticket)
-                || this._hoveredOrderTicket
                 || null;
-            const activeTicket = multi ? rawActive : null;
+            const hoverTicket = this._hoveredOrderTicket != null ? this._hoveredOrderTicket : null;
+            const focusedTicket = (multi && !this._showAllOrderTargets) ? this._focusedOrderTicket : null;
             const isDark = Boolean(this.getTheme && this.getTheme().isDark);
 
             for (const [ticket, data] of this.nativeLines.entries()) {
                 if (!data || data.destroyed) continue;
-                const isFocused = Boolean(multi && activeTicket != null && String(ticket) === String(activeTicket));
-                const isDimmed = Boolean(multi && activeTicket != null && !isFocused);
-                const width = isFocused ? 2 : 1;
-                const opacity = isDimmed ? 0.16 : 1;
+                let width = 1;
+                let opacity = 1;
+
+                if (multi) {
+                    if (this._showAllOrderTargets) {
+                        // All mode: highlight hovered/dragged order and dim others
+                        const allActive = dragActiveTicket ?? hoverTicket ?? null;
+                        const isMatched = allActive != null && String(ticket) === String(allActive);
+                        const isDimmed = allActive != null && !isMatched;
+                        width = isMatched ? 2 : 1;
+                        opacity = isDimmed ? 0.16 : 1;
+                    } else {
+                        // Focus mode: focused order is sharp (opacity 1), background entries are muted (0.45, or 0.88 on hover)
+                        const activeRef = dragActiveTicket ?? focusedTicket;
+                        const isFocused = activeRef != null && String(ticket) === String(activeRef);
+                        const isHoveredBg = !isFocused && hoverTicket != null && String(ticket) === String(hoverTicket);
+                        width = isFocused ? 2 : 1;
+                        opacity = isFocused ? 1 : (isHoveredBg ? 0.88 : 0.45);
+                    }
+                }
                 const visKey = `${width}:${opacity}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
@@ -3053,7 +3431,10 @@
             const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
             const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
             if (oldTags) oldTags.style.display = 'none';
-            this._renderOrderGroupBracket(iframeDoc, activeTicket);
+            const bracketTicket = multi
+                ? (this._showAllOrderTargets ? (dragActiveTicket ?? hoverTicket ?? null) : (dragActiveTicket ?? focusedTicket ?? null))
+                : null;
+            this._renderOrderGroupBracket(iframeDoc, bracketTicket);
         }
 
         _resolveIframeDoc(iframeDocOverride = null) {
@@ -3156,6 +3537,10 @@
             const now = Date.now();
             if (now - (this._lastProtectionModalAt || 0) < 180) return;
             this._lastProtectionModalAt = now;
+            if (this.nativeLines && this.nativeLines.size > 1 && String(this._focusedOrderTicket) !== String(pos.ticket)) {
+                this._focusedOrderTicket = pos.ticket;
+                if (!this._showAllOrderTargets) this.syncNativeChartLines();
+            }
             const resolvedData = data || this.nativeLines.get(pos.ticket) || { pos, posLine: lineObj || null };
             const resolvedLine = lineObj || (resolvedData && resolvedData.posLine) || null;
             this._openInlineProtectionEditor(resolvedData, resolvedData.pos || pos, resolvedLine);
@@ -6262,6 +6647,7 @@
             this._hoveredLineTarget = null;
             this._hideLineHoverProjection();
             this._hideRRGuides();
+            this._renderMultiOrderPillBar([]);
             this._refreshOrderGroupHighlight();
             this._lineEpoch++;
             for (const [ticket, data] of this.nativeLines.entries()) {
@@ -9169,6 +9555,13 @@
                             const tradeValue = (p.open_price * p.lots).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
                             const symFormatted = p.symbol.includes(':') ? p.symbol : `OANDA:${p.symbol}`;
+                            const isMultiPos = curPositions.length > 1;
+                            const grp = this._getOrderGroupTheme(p.ticket);
+                            const rawId = String(p.ticket || '');
+                            const shortId = rawId.length > 4 ? rawId.slice(-4) : rawId;
+                            const isFocusedRow = isMultiPos && !this._showAllOrderTargets && String(p.ticket) === String(this._focusedOrderTicket);
+                            const rowBg = isFocusedRow ? this._hexWithAlpha(grp.color, theme.isDark ? 0.14 : 0.08) : 'transparent';
+                            const rowBorderLeft = isFocusedRow ? `3px solid ${grp.color}` : '3px solid transparent';
 
                             const dynRuleRow = this._getDynamicSlRuleForPos(p);
                             const slCellHtml = [
@@ -9177,11 +9570,12 @@
                             ].filter(Boolean).join('') || '—';
 
                             return `
-                                <tr style="height: 40px; border-bottom: 1px solid #f0f3fa; transition: background 0.1s;">
+                                <tr class="tv-pos-focus-row" data-ticket="${p.ticket}" title="${isMultiPos ? 'Click row to focus this order on chart' : ''}" style="height: 40px; border-bottom: 1px solid #f0f3fa; border-left: ${rowBorderLeft}; background: ${rowBg}; cursor: ${isMultiPos ? 'pointer' : 'default'}; transition: background 0.1s;">
                                     <td style="padding: 0 16px;">
                                         <div style="display: flex; align-items: center; gap: 6px;">
-                                            <div style="width: 16px; height: 16px; border-radius: 50%; background: #f59e0b; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">O</div>
+                                            <div style="width: 16px; height: 16px; border-radius: 50%; background: ${isMultiPos ? grp.color : '#f59e0b'}; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">${isMultiPos ? '●' : 'O'}</div>
                                             <span style="background: #2962ff; color: #ffffff; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 3px; letter-spacing: 0.3px;">${symFormatted}</span>
+                                            ${isMultiPos ? `<span style="font-size: 11px; font-weight: 700; color: ${theme.textMuted};">#${shortId}</span>` : ''}
                                         </div>
                                     </td>
                                     <td style="padding: 0 12px; color: ${sideColor}; font-weight: 600;">${sideText}</td>
@@ -9539,6 +9933,17 @@
                     this.openOrderTicket('BUY');
                 };
             }
+
+            // Clicking a position row focuses that order's targets on the chart
+            panel.querySelectorAll('.tv-pos-focus-row').forEach(row => {
+                row.onclick = (e) => {
+                    if (e.target && e.target.closest('button')) return;
+                    const tAttr = row.getAttribute('data-ticket');
+                    if (tAttr == null) return;
+                    const parsed = Number.isFinite(Number(tAttr)) && String(Number(tAttr)) === tAttr ? Number(tAttr) : tAttr;
+                    this.setFocusedOrderTicket(parsed);
+                };
+            });
 
             // Position protect & close buttons
             panel.querySelectorAll('.tv-btn-pos-protect').forEach(btn => {
