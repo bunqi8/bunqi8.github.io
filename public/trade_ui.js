@@ -2098,6 +2098,15 @@
             // Sweep any orphaned ghost LineToolPosition / LineToolOrder entities (e.g. "position | 0" leftovers)
             this.purgeOrphanedTradingLines(chart);
             this._refreshOrderGroupHighlight();
+            this._scheduleLayoutOverlappingLines();
+        }
+
+        _scheduleLayoutOverlappingLines(delayMs = 50) {
+            if (this._overlapLayoutTimer) clearTimeout(this._overlapLayoutTimer);
+            this._overlapLayoutTimer = setTimeout(() => {
+                this._overlapLayoutTimer = null;
+                this._layoutOverlappingChartLines();
+            }, delayMs);
         }
 
         _getSymbolDecimals(symbol) {
@@ -2416,6 +2425,18 @@
                 return { timeframe: this._normalizeDynTf(entryTf), source: 'entry' };
             }
             return { timeframe: this._getActiveChartResolution(), source: 'chart' };
+        }
+
+        _computeDefaultSafetyHardSl(pos, dynTriggerPrice) {
+            if (!pos) return 0;
+            const openPx = Number(pos.open_price || pos.price_open || 0);
+            const trig = Number(dynTriggerPrice || 0);
+            if (!(openPx > 0 && trig > 0)) return 0;
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const diff = Math.abs(openPx - trig);
+            if (!(diff > 0)) return 0;
+            const rawHard = isBuy ? (trig - diff) : (trig + diff);
+            return rawHard > 0 ? this._roundTargetPrice(rawHard, pos.symbol) : 0;
         }
 
         _estimateCostToCostPrice(pos) {
@@ -2804,8 +2825,12 @@
                 let foundTicket = null;
                 let hoveredQtyTarget = null;
 
-                // Pass 1: exact badge/pill hit (also drives quantity hover projection)
-                for (const [ticket, data] of this.nativeLines.entries()) {
+                // Pass 1: exact badge/pill hit (check currently hovered order first so overlapping badges stay stable)
+                const pass1Entries = Array.from(this.nativeLines.entries());
+                if (this._hoveredOrderTicket != null) {
+                    pass1Entries.sort((a, b) => (String(a[0]) === String(this._hoveredOrderTicket) ? -1 : (String(b[0]) === String(this._hoveredOrderTicket) ? 1 : 0)));
+                }
+                for (const [ticket, data] of pass1Entries) {
                     if (!data || data.destroyed) continue;
                     const hitBadge = (adapter) => {
                         if (!adapter) return { inPill: false, inQty: false };
@@ -2848,7 +2873,7 @@
                     let bestDist = 7;
                     for (const [ticket, data] of this.nativeLines.entries()) {
                         if (!data || data.destroyed) continue;
-                        for (const adapter of [data.posLine, data.tpLine, data.slLine]) {
+                        for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine]) {
                             if (!adapter) continue;
                             const m = this._getLineCanvasHitMetrics(adapter);
                             if (!m || !Number.isFinite(m.y)) continue;
@@ -2885,6 +2910,96 @@
             } catch (_) {}
         }
 
+        _bringOrderLinesToFront(ticket) {
+            if (ticket == null || !this.nativeLines) return;
+            const data = this.nativeLines.get(ticket);
+            if (!data || data.destroyed) return;
+            for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine]) {
+                try {
+                    const src = adapter && adapter._line;
+                    if (src && src._model && typeof src._model.bringToFront === 'function') {
+                        src._model.bringToFront([src]);
+                    }
+                } catch (_) {}
+            }
+        }
+
+        _layoutOverlappingChartLines() {
+            if (!this.nativeLines || this.nativeLines.size === 0) return;
+            if (this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
+            try {
+                const items = [];
+                const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3 };
+                for (const [ticket, data] of this.nativeLines.entries()) {
+                    if (!data || data.destroyed) continue;
+                    for (const [role, adapter] of [['pos', data.posLine], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine]]) {
+                        if (!adapter || typeof adapter.setLineLength !== 'function') continue;
+                        const m = this._getLineCanvasHitMetrics(adapter);
+                        if (!m || !Number.isFinite(m.y)) continue;
+                        const c = m.cache;
+                        const width = (c && Number.isFinite(c.left) && Number.isFinite(c.right) && (c.right - c.left) > 30)
+                            ? Math.round(c.right - c.left)
+                            : 175;
+                        const paneW = (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width()))
+                            ? Number(m.pane.width())
+                            : ((c && Number.isFinite(c.right)) ? Math.max(820, Math.round(c.right * 1.9)) : 900);
+                        items.push({ ticket, role, adapter, y: m.y, width, paneW, cache: c });
+                    }
+                }
+                if (items.length <= 1) return;
+
+                items.sort((a, b) => {
+                    if (Math.abs(a.y - b.y) > 4) return a.y - b.y;
+                    if (String(a.ticket) !== String(b.ticket)) return Number(a.ticket) - Number(b.ticket);
+                    return (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9);
+                });
+
+                const placed = [];
+                for (const it of items) {
+                    const baseRightDist = Math.max(80, Math.round(it.paneW * 0.42));
+                    const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
+                    let chosenDist = baseRightDist;
+
+                    if (peers.length > 0) {
+                        const overlaps = (candDist) => {
+                            const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                            const candLeft = candRight - it.width;
+                            return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
+                        };
+                        if (overlaps(chosenDist)) {
+                            const minRightPx = 68;
+                            const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
+                            let found = null;
+                            // Try stepping left cleanly past existing peers
+                            const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
+                            for (const cDist of stepLeftCands) {
+                                const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                                if (!overlaps(clamped)) { found = clamped; break; }
+                            }
+                            // Fallback: try stepping right toward price scale
+                            if (found === null) {
+                                const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
+                                for (const cDist of stepRightCands) {
+                                    const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                                    if (!overlaps(clamped)) { found = clamped; break; }
+                                }
+                            }
+                            if (found !== null) chosenDist = found;
+                        }
+                    }
+
+                    const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                    const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                    if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
+                        it.adapter.setLineLength(chosenDist, 'pixel');
+                        this._forceLineRedraw(it.adapter);
+                    }
+                    const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
+                    placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
+                }
+            } catch (_) {}
+        }
+
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
             const multi = Boolean(this.nativeLines && this.nativeLines.size > 1);
             const rawActive = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
@@ -2900,7 +3015,7 @@
                 const isFocused = Boolean(multi && activeTicket != null && String(ticket) === String(activeTicket));
                 const isDimmed = Boolean(multi && activeTicket != null && !isFocused);
                 const width = isFocused ? 2 : 1;
-                const opacity = isDimmed ? 0.20 : 1;
+                const opacity = isDimmed ? 0.14 : 1;
                 const visKey = `${width}:${opacity}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
@@ -2930,6 +3045,10 @@
                     } catch (_) {}
                 }
             }
+            if (multi && activeTicket != null) {
+                this._bringOrderLinesToFront(activeTicket);
+            }
+            this._layoutOverlappingChartLines();
             const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
             const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
             if (oldTags) oldTags.style.display = 'none';
@@ -3792,16 +3911,38 @@
                             try { lineObj.setText(txt); } catch (_) {}
                         }
                     } else {
+                        const activePend = this._pendingTargetConfirm;
+                        const isEditingDynSafetyHard = Boolean(
+                            activePend &&
+                            String(activePend.ticket) === String(curPos.ticket) &&
+                            (activePend.slMode === 'dyn' || activePend.actionType === 'modify_dyn_sl') &&
+                            activePend.dynExitMode === 'specific_price'
+                        );
                         data.pendingSlCancel = false;
                         data.pendingSlPrice = nextPrice;
                         data.lastSl = rawPrice;
-                        const txt = this._formatTargetDragText(curPos, data, 'sl', nextPrice);
+                        if (isEditingDynSafetyHard) {
+                            activePend.dynHardSl = nextPrice;
+                            activePend._hardSlUserEdited = true;
+                            activePend.statusText = '';
+                            const hIn = document.getElementById('tv-dyn-hardsl-input');
+                            if (hIn) hIn.value = nextPrice.toFixed(activePend.decimals || this._getSymbolDecimals(curPos.symbol));
+                        }
+                        const txt = isEditingDynSafetyHard
+                            ? `${this._getOrderTicketTag(curPos)}Safety SL ${(this._estimatePositionPnlAtPrice(curPos, nextPrice) > 0.004 ? '+' : '-')}$${Math.abs(this._estimatePositionPnlAtPrice(curPos, nextPrice)).toFixed(2)}`
+                            : this._formatTargetDragText(curPos, data, 'sl', nextPrice);
                         if (data.lastSlText !== txt) {
                             data.lastSlText = txt;
                             try { lineObj.setText(txt); } catch (_) {}
                         }
                     }
-                    if (targetType !== 'dyn_sl') {
+                    const activePendNow = this._pendingTargetConfirm;
+                    const skipRrForDyn = Boolean(
+                        activePendNow &&
+                        String(activePendNow.ticket) === String(curPos.ticket) &&
+                        (activePendNow.slMode === 'dyn' || activePendNow.actionType === 'modify_dyn_sl')
+                    );
+                    if (targetType !== 'dyn_sl' && !skipRrForDyn) {
                         this._renderRRGuides(data, curPos, targetType, nextPrice, { lineObj, clickable: false });
                     }
                 }
@@ -4350,6 +4491,30 @@
             const rawNext = isTpEdit ? tp : sl;
             const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curPos.symbol);
 
+            // If user is currently configuring Dynamic SL with Specific Exit Price and drags the Safety Hard SL line,
+            // update dynHardSl in-place instead of discarding the Dynamic SL edit.
+            const curPend = this._pendingTargetConfirm;
+            if (!isTpEdit && nextPrice > 0 && curPend && curPend.status === 'idle' &&
+                String(curPend.ticket) === String(curPos.ticket) &&
+                (curPend.slMode === 'dyn' || curPend.actionType === 'modify_dyn_sl') &&
+                curPend.dynExitMode === 'specific_price') {
+                this._removeTargetDecoyLine(data, 'sl');
+                curPend.dynHardSl = nextPrice;
+                curPend._hardSlUserEdited = true;
+                curPend.statusText = '';
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = nextPrice;
+                if (lineObj && !data.destroyed) {
+                    const pnl = this._estimatePositionPnlAtPrice(curPos, nextPrice);
+                    const sTxt = `${this._getOrderTicketTag(curPos)}Safety SL ${(pnl > 0.004 ? '+' : '-')}$${Math.abs(pnl).toFixed(2)}`;
+                    data.lastSl = nextPrice;
+                    data.lastSlText = sTxt;
+                    try { lineObj.setText(sTxt); } catch (_) {}
+                }
+                this._renderTargetConfirmBar();
+                return;
+            }
+
             if (!opts.isDraft && nextPrice === prevPrice) {
                 const sameKey = `${curPos.ticket}:${field}`;
                 if (this._pendingTargetConfirm && this._pendingTargetConfirm.key === sameKey) {
@@ -4489,7 +4654,19 @@
             }
 
             const defTf = this._getDefaultDynamicSlTimeframe(curPos);
+            const existingRule = this._getDynamicSlRuleForPos(curPos);
             const existingHardSl = Number(curPos.sl || 0);
+            const prevPend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(curPos.ticket) &&
+                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl'))
+                ? this._pendingTargetConfirm
+                : null;
+            const resolvedExitMode = prevPend ? prevPend.dynExitMode : ((existingRule && existingRule.exit_mode) ? existingRule.exit_mode : 'market');
+            const resolvedHardSl = (prevPend && prevPend._hardSlUserEdited && prevPend.dynHardSl > 0)
+                ? prevPend.dynHardSl
+                : (existingHardSl > 0
+                    ? existingHardSl
+                    : (resolvedExitMode === 'specific_price' ? this._computeDefaultSafetyHardSl(curPos, nextPrice) : 0));
+
             this._pendingTargetConfirm = {
                 actionType: 'modify_dyn_sl',
                 key,
@@ -4507,14 +4684,46 @@
                 isDraft: !(prevPrice > 0),
                 decimals,
                 slMode: 'dyn',
-                dynTf: (rule && rule.timeframe) ? rule.timeframe : defTf.timeframe,
+                dynTf: prevPend ? prevPend.dynTf : ((existingRule && existingRule.timeframe) ? existingRule.timeframe : defTf.timeframe),
                 dynTfSource: defTf.source,
-                dynExitMode: (rule && rule.exit_mode) ? rule.exit_mode : 'market',
-                dynExitPreset: (rule && rule.exit_preset) ? rule.exit_preset : 'last_candle_close',
-                dynExitPrice: (rule && rule.exit_price) ? Number(rule.exit_price) : 0,
-                dynHardSl: existingHardSl > 0 ? existingHardSl : 0
+                dynExitMode: resolvedExitMode,
+                dynExitPreset: prevPend ? prevPend.dynExitPreset : ((existingRule && existingRule.exit_preset) ? existingRule.exit_preset : 'last_candle_close'),
+                dynExitPrice: prevPend ? prevPend.dynExitPrice : ((existingRule && existingRule.exit_price) ? Number(existingRule.exit_price) : 0),
+                dynHardSl: resolvedHardSl,
+                _hardSlUserEdited: Boolean(prevPend && prevPend._hardSlUserEdited)
             };
+            this._syncDynSlConfirmChartLines(this._pendingTargetConfirm);
             this._renderTargetConfirmBar();
+        }
+
+        _syncDynSlConfirmChartLines(pending) {
+            if (!pending || !pending.data || pending.data.destroyed) return;
+            const { data, fallbackPos } = pending;
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!curPos) return;
+            const isDyn = Boolean(pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn');
+            if (isDyn && pending.nextPrice > 0) {
+                data.pendingDynSlCancel = false;
+                data.pendingDynSlPrice = pending.nextPrice;
+                if (pending.dynExitMode === 'specific_price') {
+                    if (!(pending.dynHardSl > 0)) {
+                        pending.dynHardSl = Number(curPos.sl) > 0
+                            ? Number(curPos.sl)
+                            : this._computeDefaultSafetyHardSl(curPos, pending.nextPrice);
+                    }
+                    data.pendingSlCancel = false;
+                    data.pendingSlPrice = pending.dynHardSl > 0 ? pending.dynHardSl : null;
+                } else {
+                    data.pendingSlCancel = false;
+                    data.pendingSlPrice = null;
+                }
+            } else if (!isDyn && pending.actionType === 'modify_target') {
+                data.pendingDynSlCancel = false;
+                data.pendingDynSlPrice = null;
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = pending.nextPrice > 0 ? pending.nextPrice : null;
+            }
+            this.syncNativeChartLines();
         }
 
         _positionTargetConfirmBar(bar, pending) {
@@ -5111,6 +5320,12 @@
                 btnSlMode.onclick = () => {
                     pending.slMode = (pending.slMode === 'dyn') ? 'hard' : 'dyn';
                     pending.statusText = '';
+                    if (pending.slMode === 'dyn' && pending.dynExitMode === 'specific_price' && !(pending.dynHardSl > 0)) {
+                        pending.dynHardSl = Number(curPos.sl) > 0
+                            ? Number(curPos.sl)
+                            : this._computeDefaultSafetyHardSl(curPos, pending.nextPrice);
+                    }
+                    this._syncDynSlConfirmChartLines(pending);
                     this._renderTargetConfirmBar();
                 };
             }
@@ -5131,8 +5346,14 @@
                         const [, preset] = val.split(':');
                         pending.dynExitMode = 'specific_price';
                         pending.dynExitPreset = preset || 'last_candle_close';
+                        if (!(pending.dynHardSl > 0)) {
+                            pending.dynHardSl = Number(curPos.sl) > 0
+                                ? Number(curPos.sl)
+                                : this._computeDefaultSafetyHardSl(curPos, pending.nextPrice);
+                        }
                     }
                     pending.statusText = '';
+                    this._syncDynSlConfirmChartLines(pending);
                     this._renderTargetConfirmBar();
                 };
             }
@@ -5151,7 +5372,9 @@
             if (dynHardSlInp) {
                 dynHardSlInp.oninput = () => {
                     pending.dynHardSl = parseFloat(dynHardSlInp.value) || 0;
+                    pending._hardSlUserEdited = true;
                     pending.statusText = '';
+                    this._syncDynSlConfirmChartLines(pending);
                 };
                 dynHardSlInp.onkeydown = (ev) => {
                     if (ev.key === 'Enter') { ev.preventDefault(); this._confirmPendingTarget(); }
@@ -5404,9 +5627,12 @@
             if (!data) return;
 
             this._removeTargetDecoyLine(data, pending.actionType === 'edit_both' ? null : (pending.actionType === 'modify_dyn_sl' ? 'dyn_sl' : (isTpEdit ? 'tp' : 'sl')));
-            if (pending.actionType === 'modify_dyn_sl') {
+            const hadDynPreview = Boolean(pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn');
+            if (hadDynPreview) {
                 data.pendingDynSlPrice = null;
                 data.pendingDynSlCancel = false;
+                data.pendingSlPrice = null;
+                data.pendingSlCancel = false;
             } else if (isTpEdit) {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
@@ -5417,23 +5643,35 @@
 
             if (revert && !data.destroyed) {
                 const curPos = data.pos || fallbackPos;
-                if (pending.actionType === 'modify_dyn_sl') {
+                if (hadDynPreview) {
                     const rule = this._getDynamicSlRuleForPos(curPos);
-                    if (prevPrice > 0 && data.dynSlLine) {
-                        const txt = this._formatDynSlText(curPos, rule, prevPrice);
-                        data.lastDynSl = prevPrice;
+                    const liveDyn = rule ? Number(rule.trigger_price || 0) : 0;
+                    if (liveDyn > 0 && data.dynSlLine) {
+                        const txt = this._formatDynSlText(curPos, rule, liveDyn);
+                        data.lastDynSl = liveDyn;
                         data.lastDynSlText = txt;
-                        try {
-                            data.dynSlLine.setPrice(prevPrice);
-                            data.dynSlLine.setText(txt);
-                        } catch (_) {}
-                    } else if (!(prevPrice > 0) && data.dynSlLine) {
+                        try { data.dynSlLine.setPrice(liveDyn); data.dynSlLine.setText(txt); } catch (_) {}
+                    } else if (!(liveDyn > 0) && data.dynSlLine) {
                         try { data.dynSlLine.remove(); } catch (_) {}
                         data.dynSlLine = null;
                         data.dynSlConfigured = false;
                         data.lastDynSl = null;
                         data.lastDynSlText = null;
                         data.lastDynSlLots = null;
+                    }
+                    const liveSl = Number(curPos.sl || 0);
+                    if (liveSl > 0 && data.slLine) {
+                        const txt = this._formatSlText(curPos, liveSl);
+                        data.lastSl = liveSl;
+                        data.lastSlText = txt;
+                        try { data.slLine.setPrice(liveSl); data.slLine.setText(txt); } catch (_) {}
+                    } else if (!(liveSl > 0) && data.slLine) {
+                        try { data.slLine.remove(); } catch (_) {}
+                        data.slLine = null;
+                        data.slConfigured = false;
+                        data.lastSl = null;
+                        data.lastSlText = null;
+                        data.lastSlLots = null;
                     }
                 } else if (isTpEdit) {
                     if (prevPrice > 0 && data.tpLine) {
@@ -5747,7 +5985,18 @@
             const slPrice = data.pendingSlCancel
                 ? Number(pos.sl || 0)
                 : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
-            const slText = data.pendingSlCancel ? 'SL Remove?' : this._formatSlText(pos, slPrice);
+            const isEditingDynSafety = Boolean(
+                this._pendingTargetConfirm &&
+                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
+                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl') &&
+                this._pendingTargetConfirm.dynExitMode === 'specific_price'
+            );
+            const dynSafetyPnl = isEditingDynSafety ? this._estimatePositionPnlAtPrice(pos, slPrice) : 0;
+            const slText = data.pendingSlCancel
+                ? 'SL Remove?'
+                : (isEditingDynSafety
+                    ? `${this._getOrderTicketTag(pos)}Safety SL ${(dynSafetyPnl > 0.004 ? '+' : '-')}$${Math.abs(dynSafetyPnl).toFixed(2)}`
+                    : this._formatSlText(pos, slPrice));
 
             if (!data.slConfigured) {
                 data.slConfigured = true;
@@ -6179,9 +6428,23 @@
                 });
             };
 
-            if (dynCheck) dynCheck.onchange = refreshDynModalState;
+            const slIn = modal.querySelector('#tv-prot-sl-in');
+            const dynTrigIn = modal.querySelector('#tv-prot-dyn-trigger');
+            let slUserEdited = Boolean(Number(pos.sl) > 0);
+            const maybeAutofillSafetyHardSl = () => {
+                if (slUserEdited || !(dynCheck && dynCheck.checked) || exitMode !== 'specific_price') return;
+                const curTrig = parseFloat((dynTrigIn || {}).value) || 0;
+                const defHard = this._computeDefaultSafetyHardSl(pos, curTrig);
+                if (defHard > 0 && slIn) {
+                    slIn.value = defHard.toFixed(decimals);
+                }
+            };
+            if (slIn) slIn.oninput = () => { slUserEdited = true; };
+            if (dynTrigIn) dynTrigIn.oninput = () => maybeAutofillSafetyHardSl();
+
+            if (dynCheck) dynCheck.onchange = () => { maybeAutofillSafetyHardSl(); refreshDynModalState(); };
             if (btnMkt) btnMkt.onclick = () => { exitMode = 'market'; refreshDynModalState(); };
-            if (btnPx) btnPx.onclick = () => { exitMode = 'specific_price'; refreshDynModalState(); };
+            if (btnPx) btnPx.onclick = () => { exitMode = 'specific_price'; maybeAutofillSafetyHardSl(); refreshDynModalState(); };
             modal.querySelectorAll('.tv-prot-preset-btn').forEach(btn => {
                 btn.onclick = () => {
                     exitPreset = btn.getAttribute('data-preset') || 'custom';
