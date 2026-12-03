@@ -5673,6 +5673,29 @@
             this._persistTradeTimeframesCache();
         }
 
+        _accountIdsMatch(aId, bId) {
+            const a = String(aId || '').trim();
+            const b = String(bId || '').trim();
+            if (!a || !b) return true;
+            if (a === b) return true;
+            const cleanA = a.replace(/^mt5_/, '');
+            const cleanB = b.replace(/^mt5_/, '');
+            if (cleanA && cleanA === cleanB) return true;
+            const accA = (this.accounts || []).find(acc => {
+                const id = String(acc.id || '').trim();
+                const lg = String(acc.login || '').trim();
+                return id === a || id.replace(/^mt5_/, '') === cleanA || (lg && (lg === a || lg === cleanA));
+            });
+            if (accA) {
+                const id = String(accA.id || '').trim();
+                const lg = String(accA.login || '').trim();
+                if (b === id || cleanB === id.replace(/^mt5_/, '') || (lg && (b === lg || cleanB === lg))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         getTradeEntryTimeframe(ticket, accountId = null) {
             const tkt = String(ticket || '').trim();
             if (!tkt || !this.tradeTimeframes) return null;
@@ -5681,7 +5704,11 @@
                 return this.tradeTimeframes.get(`${targetAcc}:${tkt}`);
             }
             for (const [k, v] of this.tradeTimeframes.entries()) {
-                if (k.endsWith(`:${tkt}`) && (!targetAcc || k.startsWith(`${targetAcc}:`))) {
+                const idx = k.lastIndexOf(':');
+                if (idx <= 0) continue;
+                const kAcc = k.slice(0, idx);
+                const kTkt = k.slice(idx + 1);
+                if (kTkt === tkt && this._accountIdsMatch(kAcc, targetAcc)) {
                     return v;
                 }
             }
@@ -5697,7 +5724,7 @@
             }
             for (const rule of this.dynamicSlRules.values()) {
                 if (!rule) continue;
-                if (String(rule.ticket) === tkt && (!targetAcc || !rule.account_id || String(rule.account_id) === targetAcc)) {
+                if (String(rule.ticket) === tkt && this._accountIdsMatch(rule.account_id, targetAcc)) {
                     return rule;
                 }
             }
@@ -5816,14 +5843,30 @@
                         headers: this.getReqHeaders(ep),
                         body: JSON.stringify(payload)
                     });
-                    result = await res.json();
+                    let data = null;
+                    try { data = await res.json(); } catch (_) {}
+                    if (!res.ok) {
+                        const errDetail = (data && (data.error || data.detail)) || `HTTP ${res.status}`;
+                        const friendly = res.status === 404
+                            ? 'Bridge server does not have Dynamic SL enabled yet — pull & restart mt5-bridge-server'
+                            : String(errDetail);
+                        return { success: false, status: res.status, error: friendly };
+                    }
+                    result = data;
                 }
                 if (!result) return { success: false, error: 'Bridge request failed' };
-                if (result.success) {
-                    this._handleDynamicSlSnapshot(result, ep.id);
-                    if (result.hard_sl_applied && Number(result.hard_sl_applied) > 0) {
-                        this.fetchPositions(targetAcc).catch(() => {});
-                    }
+                if (!result.success) {
+                    return {
+                        success: false,
+                        error: result.error || result.detail || 'Bridge rejected Dynamic SL rule'
+                    };
+                }
+                if (result.rule && result.rule.ticket != null && !Array.isArray(result.rules)) {
+                    result.rules = [result.rule];
+                }
+                this._handleDynamicSlSnapshot(result, ep.id);
+                if (result.hard_sl_applied && Number(result.hard_sl_applied) > 0) {
+                    this.fetchPositions(targetAcc).catch(() => {});
                 }
                 return result;
             } catch (e) {
@@ -5859,7 +5902,15 @@
                         method: 'DELETE',
                         headers: this.getReqHeaders(ep)
                     });
-                    result = await res.json();
+                    let data = null;
+                    try { data = await res.json(); } catch (_) {}
+                    if (!res.ok) {
+                        return {
+                            success: false,
+                            error: (data && (data.error || data.detail)) || `HTTP ${res.status}`
+                        };
+                    }
+                    result = data;
                 }
                 if (result && result.success) {
                     this._handleDynamicSlSnapshot(result, ep.id);

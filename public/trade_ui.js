@@ -2016,8 +2016,12 @@
                             this._markLineNonPersistent(line);
                             data.dynSlLine = line;
                             this.applyDynSlOrderProperties(line, data.pos || pos, data, latestRule);
-                        }).catch(() => {
+                        }).catch(err => {
                             data.creatingDynSl = false;
+                            const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
+                            if (!isNullErr) {
+                                console.error("[TradeUI] Error creating Dyn SL line:", err);
+                            }
                         });
                     } else if (data.dynSlLine) {
                         this.applyDynSlOrderProperties(data.dynSlLine, pos, data, dynRule);
@@ -2442,12 +2446,12 @@
             const pnl = price > 0 ? this._estimatePositionPnlAtPrice(pos, price) : 0;
             const sign = pnl > 0.004 ? '+' : '-';
             if (isAwaiting) {
-                return `${this._getOrderTicketTag(pos)}Dyn Wait (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                return `${this._getOrderTicketTag(pos)}⚡ Dyn Wait (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const exitTag = (rule && rule.exit_mode === 'specific_price')
                 ? (rule.exit_preset === 'cost_to_cost' ? 'C2C' : (rule.exit_preset === 'last_candle_close' ? 'Close' : (rule.exit_preset === 'initial_entry' ? 'Entry' : (rule.exit_preset === 'initial_trigger' ? 'Trig' : 'Px'))))
                 : 'Mkt';
-            return `${this._getOrderTicketTag(pos)}Dyn (${tfLabel}·${exitTag}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            return `${this._getOrderTicketTag(pos)}⚡ Dyn (${tfLabel}·${exitTag}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatTargetDragText(pos, data, targetType, targetPrice) {
@@ -5310,10 +5314,13 @@
                     });
                 }
 
-                if (!res || res.success === false) {
+                if (!res || !res.success) {
                     pending.status = 'error';
-                    pending.statusText = (res && res.error) ? res.error : 'Dynamic SL failed';
+                    pending.statusText = (res && (res.error || res.detail)) ? (res.error || res.detail) : 'Dynamic SL failed';
                     this._renderTargetConfirmBar();
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast(`Dynamic SL failed: ${pending.statusText}`, 'error');
+                    }
                     return;
                 }
 
@@ -6248,12 +6255,15 @@
                                 hardSl: exitMode === 'specific_price' ? this._roundTargetPrice(newSl, pos.symbol) : 0,
                                 digits: decimals
                             });
-                            if (!dynRes || dynRes.success === false) {
-                                throw new Error((dynRes && dynRes.error) ? dynRes.error : 'Dynamic SL save failed');
+                            if (!dynRes || !dynRes.success) {
+                                throw new Error((dynRes && (dynRes.error || dynRes.detail)) ? (dynRes.error || dynRes.detail) : 'Dynamic SL save failed');
                             }
                             this.logActivity('Dynamic SL', `Ticket #${pos.ticket} Armed ${this._formatDynTfLabel(dynTf)} @ ${dynTrig}`);
                         } else if (curRule) {
-                            await window.TradingEngine.deleteDynamicSlRule(pos.ticket, pos.account_id, pos.symbol);
+                            const delRes = await window.TradingEngine.deleteDynamicSlRule(pos.ticket, pos.account_id, pos.symbol);
+                            if (delRes && !delRes.success) {
+                                throw new Error(delRes.error || delRes.detail || 'Dynamic SL remove failed');
+                            }
                             this.logActivity('Dynamic SL', `Ticket #${pos.ticket} Removed`);
                         }
 
@@ -6264,6 +6274,10 @@
                     }
                     close();
                 } catch (err) {
+                    if (dynErrEl) {
+                        dynErrEl.style.display = 'block';
+                        dynErrEl.textContent = err.message || String(err);
+                    }
                     if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                         window.FyersAPI.showToast(`SL/TP update failed: ${err.message || err}`, 'error');
                     }
@@ -8870,6 +8884,12 @@
 
                             const symFormatted = p.symbol.includes(':') ? p.symbol : `OANDA:${p.symbol}`;
 
+                            const dynRuleRow = this._getDynamicSlRuleForPos(p);
+                            const slCellHtml = [
+                                p.sl ? `<span>${p.sl}</span>` : '',
+                                dynRuleRow ? `<span style="display:inline-flex;align-items:center;gap:2px;margin-left:${p.sl ? '4px' : '0'};padding:1px 5px;border-radius:3px;background:rgba(139,92,246,0.14);color:#8b5cf6;font-size:11px;font-weight:700;">⚡ ${dynRuleRow.trigger_price} (${this._formatDynTfLabel(dynRuleRow.timeframe)})</span>` : ''
+                            ].filter(Boolean).join('') || '—';
+
                             return `
                                 <tr style="height: 40px; border-bottom: 1px solid #f0f3fa; transition: background 0.1s;">
                                     <td style="padding: 0 16px;">
@@ -8882,7 +8902,7 @@
                                     <td style="padding: 0 12px; font-weight: 700; color: ${theme.text};">${p.lots}</td>
                                     <td style="padding: 0 12px; font-weight: 700; color: ${theme.text};">${p.open_price}</td>
                                     <td style="padding: 0 12px; color: ${theme.textMuted};">${p.tp ? p.tp : '—'}</td>
-                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${p.sl ? p.sl : '—'}</td>
+                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${slCellHtml}</td>
                                     <td style="padding: 0 12px; font-weight: 700; color: ${theme.text};">${lastPrice}</td>
                                     <td style="padding: 0 12px; font-weight: 700; color: ${pnlColor};">${pnlFormatted}</td>
                                     <td style="padding: 0 12px; font-weight: 700; color: ${pnlColor};">${pnlPctFormatted}</td>
