@@ -1324,17 +1324,59 @@
 
                 let bestUnfocused = null;
                 let bestUnfocusedDist = 7;
+
+                // Pass 1: exact pill click on any visible TP / SL / Dyn SL / Entry badge of an unfocused order (ignoring Cancel/Close X button)
                 for (const [ticket, data] of this.nativeLines.entries()) {
-                    if (!data || data.destroyed || !data.posLine || !data.pos) continue;
+                    if (!data || data.destroyed || !data.pos) continue;
                     if (String(ticket) === String(this._focusedOrderTicket)) continue;
-                    const m = this._getLineCanvasHitMetrics(data.posLine);
-                    if (!m || !Number.isFinite(m.y)) continue;
-                    const d = Math.abs(localY - m.y);
-                    if (d <= bestUnfocusedDist) {
-                        bestUnfocusedDist = d;
-                        bestUnfocused = ticket;
+                    for (const adapter of [data.tpLine, data.slLine, data.dynSlLine, data.posLine]) {
+                        if (!adapter) continue;
+                        const m = this._getLineCanvasHitMetrics(adapter);
+                        if (!m || !m.cache) continue;
+                        const c = m.cache;
+                        if (!Number.isFinite(c.top) || !Number.isFinite(c.bottom) || localY < c.top - 4 || localY > c.bottom + 4) continue;
+                        const maxClickX = Number.isFinite(c.reverseButtonRight)
+                            ? c.reverseButtonRight
+                            : (Number.isFinite(c.quantityRight) && typeof adapter.getCancellable === 'function' && adapter.getCancellable()
+                                ? c.quantityRight
+                                : (Number.isFinite(c.right) ? c.right - 22 : c.bodyRight));
+                        if (Number.isFinite(c.left) && localX >= c.left - 4 && localX < maxClickX) {
+                            bestUnfocused = ticket;
+                            break;
+                        }
+                    }
+                    if (bestUnfocused != null) break;
+                }
+
+                // Pass 2: click anywhere along any visible horizontal line (TP / SL / Dyn SL / Entry) of an unfocused order
+                if (bestUnfocused == null) {
+                    for (const [ticket, data] of this.nativeLines.entries()) {
+                        if (!data || data.destroyed || !data.pos) continue;
+                        if (String(ticket) === String(this._focusedOrderTicket)) continue;
+                        for (const adapter of [data.tpLine, data.slLine, data.dynSlLine, data.posLine]) {
+                            if (!adapter) continue;
+                            const m = this._getLineCanvasHitMetrics(adapter);
+                            if (!m || !Number.isFinite(m.y)) continue;
+                            // Do not intercept clicks inside a badge's Cancel / Close X button
+                            if (m.cache && Number.isFinite(m.cache.right) && localY >= (m.cache.top - 4) && localY <= (m.cache.bottom + 4)) {
+                                const maxClickX = Number.isFinite(m.cache.reverseButtonRight)
+                                    ? m.cache.reverseButtonRight
+                                    : (Number.isFinite(m.cache.quantityRight) && typeof adapter.getCancellable === 'function' && adapter.getCancellable()
+                                        ? m.cache.quantityRight
+                                        : (m.cache.right - 22));
+                                if (Number.isFinite(m.cache.left) && localX >= maxClickX && localX <= m.cache.right + 4) {
+                                    continue;
+                                }
+                            }
+                            const d = Math.abs(localY - m.y);
+                            if (d <= bestUnfocusedDist) {
+                                bestUnfocusedDist = d;
+                                bestUnfocused = ticket;
+                            }
+                        }
                     }
                 }
+
                 if (bestUnfocused != null) {
                     this._pendingLineClick = { ticket: bestUnfocused, startX: e.clientX, startY: e.clientY };
                 }
@@ -3582,12 +3624,18 @@
                     if (hitsAdapter(data.tpLine)) {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (this.nativeLines.size > 1 && curPos && String(this._focusedOrderTicket) !== String(curPos.ticket)) {
+                            this.setFocusedOrderTicket(curPos.ticket);
+                        }
                         this._openTargetPriceEditor(data, curPos, 'tp', data.tpLine);
                         return;
                     }
                     if (hitsAdapter(data.slLine)) {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (this.nativeLines.size > 1 && curPos && String(this._focusedOrderTicket) !== String(curPos.ticket)) {
+                            this.setFocusedOrderTicket(curPos.ticket);
+                        }
                         this._openTargetPriceEditor(data, curPos, 'sl', data.slLine);
                         return;
                     }
@@ -4175,6 +4223,9 @@
             if (!curPos) return;
 
             this._isDraggingTargetLine = true;
+            if (this.nativeLines && this.nativeLines.size > 1 && String(this._focusedOrderTicket) !== String(curPos.ticket)) {
+                this._focusedOrderTicket = curPos.ticket;
+            }
             if (this._draggingTargetTicket !== curPos.ticket) {
                 this._draggingTargetTicket = curPos.ticket;
                 this._refreshOrderGroupHighlight();
