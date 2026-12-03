@@ -3092,18 +3092,23 @@
         }
 
         _getOrderGroupTheme(ticket) {
-            const themes = [
-                { color: '#f97316', dot: '🟠' },
-                { color: '#a855f7', dot: '🟣' },
-                { color: '#eab308', dot: '🟡' },
-                { color: '#3b82f6', dot: '🔵' },
-                { color: '#92400e', dot: '🟤' },
-                { color: '#06b6d4', dot: '🔷' },
-                { color: '#f59e0b', dot: '🔶' }
+            // Strictly non-colliding palette: avoids Blue (#2962ff BUY), Red (#f23645 SELL/SL),
+            // Green (#089981 TP/Profit), Teal (#0d9488 ProjTP), Purple (#8b5cf6 DynSL), Amber/Orange (#f59e0b !Mkt)
+            const palette = [
+                { light: '#db2777', dark: '#f472b6', dot: '●' }, // Rose Pink
+                { light: '#334155', dark: '#cbd5e1', dot: '●' }, // Graphite / Silver
+                { light: '#8b5a2b', dark: '#cd853f', dot: '●' }, // Cocoa / Espresso
+                { light: '#6d4c5d', dark: '#d1b3c4', dot: '●' }, // Dusty Plum-Taupe
+                { light: '#9d174d', dark: '#fda4af', dot: '●' }  // Deep Berry
             ];
+            const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+            const resolveSlot = (idx) => {
+                const slot = palette[((Number(idx) || 0) % palette.length + palette.length) % palette.length];
+                return { color: isDark ? slot.dark : slot.light, light: slot.light, dark: slot.dark, dot: slot.dot, slotIdx: idx };
+            };
             if (!this._orderGroupColorMap) this._orderGroupColorMap = new Map();
             const key = String(ticket ?? '');
-            if (!key) return themes[0];
+            if (!key) return resolveSlot(0);
 
             // Evict closed tickets only when active positions are tracked
             if (this.nativeLines && this.nativeLines.size > 0) {
@@ -3113,19 +3118,111 @@
                     }
                 }
             }
-            if (this._orderGroupColorMap.has(key)) return this._orderGroupColorMap.get(key);
+            if (this._orderGroupColorMap.has(key)) return resolveSlot(this._orderGroupColorMap.get(key));
 
-            const usedColors = new Set(Array.from(this._orderGroupColorMap.values()).map(v => v.color));
-            let chosen = themes.find(t => !usedColors.has(t.color));
-            if (!chosen) {
-                chosen = themes[this._orderGroupColorMap.size % themes.length];
+            const usedSlots = new Set(Array.from(this._orderGroupColorMap.values()));
+            let chosenIdx = palette.findIndex((_, i) => !usedSlots.has(i));
+            if (chosenIdx < 0) {
+                chosenIdx = this._orderGroupColorMap.size % palette.length;
             }
-            this._orderGroupColorMap.set(key, chosen);
-            return chosen;
+            this._orderGroupColorMap.set(key, chosenIdx);
+            return resolveSlot(chosenIdx);
         }
 
         _getOrderGroupColor(ticket) {
             return this._getOrderGroupTheme(ticket).color;
+        }
+
+        _patchLineOrderIdCanvasRenderer(adapter, ticket, opacity = null) {
+            if (!adapter) return false;
+            adapter._tvGroupTicket = ticket;
+            if (opacity != null && Number.isFinite(Number(opacity))) {
+                adapter._tvGroupOpacity = Number(opacity);
+            } else if (!Number.isFinite(adapter._tvGroupOpacity)) {
+                adapter._tvGroupOpacity = 1;
+            }
+            try {
+                const src = adapter._line;
+                if (!src || typeof src.paneViews !== 'function') return false;
+                const pvs = src.paneViews();
+                if (!Array.isArray(pvs) || pvs.length === 0) return false;
+                let patchedAny = false;
+                for (const pv of pvs) {
+                    if (!pv) continue;
+                    const targets = [];
+                    if (pv._orderRenderer && typeof pv._orderRenderer._drawBodyText === 'function') {
+                        targets.push({ r: pv._orderRenderer, isOrder: true });
+                    }
+                    if (pv._renderer && pv._renderer !== pv._orderRenderer && typeof pv._renderer._drawBodyText === 'function') {
+                        targets.push({ r: pv._renderer, isOrder: false });
+                    }
+                    for (const { r, isOrder } of targets) {
+                        r._tvGroupMgr = this;
+                        r._tvLineAdapter = adapter;
+                        if (!r._tvPatchedDrawBodyText) {
+                            const origDrawBodyText = r._drawBodyText;
+                            r._tvPatchedDrawBodyText = true;
+                            r._drawBodyText = function (ctx, t, i) {
+                                try {
+                                    const la = this._tvLineAdapter;
+                                    const mgr = this._tvGroupMgr;
+                                    const txt = (this._adapter && typeof this._adapter.getText === 'function') ? this._adapter.getText() : '';
+                                    const match = typeof txt === 'string' ? txt.match(/^(Prev\s+)?●(\s+)(#[A-Za-z0-9_-]+)([\s\S]*)$/) : null;
+                                    if (match && mgr && la && la._tvGroupTicket != null) {
+                                        const baseColor = mgr._getOrderGroupColor(la._tvGroupTicket);
+                                        const op = Number.isFinite(la._tvGroupOpacity) ? la._tvGroupOpacity : 1;
+                                        const badgeColor = op < 1 ? mgr._hexWithAlpha(baseColor, Math.max(0.50, op)) : baseColor;
+                                        const bodyColor = this._adapter.getBodyTextColor();
+                                        ctx.save();
+                                        ctx.font = this._adapter.getBodyFont();
+                                        ctx.textBaseline = 'middle';
+                                        ctx.textAlign = 'left';
+                                        const centerX = t + this._bodyWidth(ctx) / 2 + (isOrder ? 3 : 0);
+                                        const centerY = i + this._height() / 2;
+                                        const fullW = ctx.measureText(txt).width;
+                                        const startX = centerX - fullW / 2;
+
+                                        const prevPart = match[1] || '';
+                                        const gapPart = match[2];
+                                        const idPart = match[3];
+                                        const restPart = match[4] || '';
+                                        const prevW = prevPart ? ctx.measureText(prevPart).width : 0;
+                                        const bulletW = ctx.measureText('●').width;
+                                        const idOffset = ctx.measureText(prevPart + '●' + gapPart).width;
+                                        const restOffset = ctx.measureText(prevPart + '●' + gapPart + idPart).width;
+
+                                        if (prevPart) {
+                                            ctx.fillStyle = bodyColor;
+                                            ctx.fillText(prevPart, startX, centerY);
+                                        }
+                                        const dotR = Math.min(4.6, Math.max(3.6, bulletW * 0.44));
+                                        ctx.beginPath();
+                                        ctx.arc(startX + prevW + bulletW / 2, centerY, dotR, 0, Math.PI * 2);
+                                        ctx.fillStyle = badgeColor;
+                                        ctx.fill();
+
+                                        ctx.fillStyle = badgeColor;
+                                        ctx.fillText(idPart, startX + idOffset, centerY);
+
+                                        if (restPart) {
+                                            ctx.fillStyle = bodyColor;
+                                            ctx.fillText(restPart, startX + restOffset, centerY);
+                                        }
+                                        ctx.restore();
+                                        return;
+                                    }
+                                } catch (_) {}
+                                return origDrawBodyText.call(this, ctx, t, i);
+                            };
+                        }
+                        patchedAny = true;
+                    }
+                }
+                if (patchedAny) adapter._tvOrderRendererPatched = true;
+                return patchedAny;
+            } catch (_) {
+                return false;
+            }
         }
 
         _forceLineRedraw(adapter) {
@@ -3539,6 +3636,9 @@
                     if (!data || data.destroyed) continue;
                     for (const [role, adapter] of [['pos', data.posLine], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine]]) {
                         if (!adapter || typeof adapter.setLineLength !== 'function') continue;
+                        if (!adapter._tvOrderRendererPatched) {
+                            this._patchLineOrderIdCanvasRenderer(adapter, ticket);
+                        }
                         const m = this._getLineCanvasHitMetrics(adapter);
                         if (!m || !Number.isFinite(m.y)) continue;
                         const c = m.cache;
@@ -3562,15 +3662,34 @@
                 }
                 if (items.length <= 1) return;
 
-                // Focus / Proximity Mode: process Entry badges first so hovering SL/TP previews never jump Entry pills under the cursor
+                // Partition overlapping vertical bands (within 23px pill height) per role class
+                // so clicking/focusing stacked orders never swaps their horizontal slots
+                const assignBands = (subset) => {
+                    subset.sort((a, b) => a.y - b.y);
+                    let curBandY = null;
+                    let prevY = null;
+                    for (const it of subset) {
+                        if (prevY === null || Math.abs(it.y - prevY) > 23) {
+                            curBandY = it.y;
+                        }
+                        it.bandMinY = curBandY;
+                        prevY = it.y;
+                    }
+                };
+                assignBands(items.filter(it => (roleRank[it.role] ?? 9) === 0));
+                assignBands(items.filter(it => (roleRank[it.role] ?? 9) !== 0));
+
+                // Strictly deterministic sort (invariant to click/focus/hover):
+                // Entry pills first, grouped by vertical band, then fixed chronological/ticket order
                 items.sort((a, b) => {
                     const ra = roleRank[a.role] ?? 9;
                     const rb = roleRank[b.role] ?? 9;
                     if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
-                    if (Math.abs(a.y - b.y) > 4) return a.y - b.y;
-                    if (String(a.ticket) === String(this._focusedOrderTicket) && String(b.ticket) !== String(this._focusedOrderTicket)) return -1;
-                    if (String(b.ticket) === String(this._focusedOrderTicket) && String(a.ticket) !== String(this._focusedOrderTicket)) return 1;
-                    if (String(a.ticket) !== String(b.ticket)) return Number(a.ticket) - Number(b.ticket);
+                    if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
+                    const otA = Number((a.pos && a.pos.open_time) || 0);
+                    const otB = Number((b.pos && b.pos.open_time) || 0);
+                    if (otA !== otB) return otB - otA;
+                    if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
                     return ra - rb;
                 });
 
@@ -3675,6 +3794,7 @@
                         if (data.posLine) {
                             if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
                             this._stylePositionLine(data.posLine, isBuy, opacity);
+                            this._patchLineOrderIdCanvasRenderer(data.posLine, ticket, opacity);
                             this._forceLineRedraw(data.posLine);
                         }
                         if (data.tpLine) {
@@ -3682,6 +3802,7 @@
                             const tpOp = tpNear ? 1 : (tpNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(tpW);
                             this._styleOrderTargetLine(data.tpLine, '#089981', tpOp);
+                            this._patchLineOrderIdCanvasRenderer(data.tpLine, ticket, tpOp);
                             this._forceLineRedraw(data.tpLine);
                         }
                         if (data.slLine) {
@@ -3689,6 +3810,7 @@
                             const slOp = slNear ? 1 : (slNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(slW);
                             this._styleOrderTargetLine(data.slLine, '#f23645', slOp);
+                            this._patchLineOrderIdCanvasRenderer(data.slLine, ticket, slOp);
                             this._forceLineRedraw(data.slLine);
                         }
                         if (data.dynSlLine) {
@@ -3696,12 +3818,14 @@
                             const dynOp = dynNear ? 1 : (dynNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.dynSlLine.setLineWidth === 'function') data.dynSlLine.setLineWidth(dynW);
                             this._styleOrderTargetLine(data.dynSlLine, '#8b5cf6', dynOp);
+                            this._patchLineOrderIdCanvasRenderer(data.dynSlLine, ticket, dynOp);
                             this._forceLineRedraw(data.dynSlLine);
                         }
                         if (data.projTpLine) {
                             const projOp = Math.min(0.82, Math.max(0.32, opacity * 0.85));
                             if (typeof data.projTpLine.setLineWidth === 'function') data.projTpLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.projTpLine, '#0d9488', projOp);
+                            this._patchLineOrderIdCanvasRenderer(data.projTpLine, ticket, projOp);
                             this._forceLineRedraw(data.projTpLine);
                         }
                     } catch (_) {}
@@ -4518,7 +4642,7 @@
                 const ghostColor = isTp ? 'rgba(8, 153, 129, 0.5)' : (isDyn ? 'rgba(139, 92, 246, 0.5)' : 'rgba(242, 54, 69, 0.5)');
                 const txt = isTp
                     ? `Prev ${this._formatTpText(latestPos, latestOrig)}`
-                    : (isDyn ? `Prev Dyn (${this._roundTargetPrice(latestOrig, latestPos.symbol)})` : `Prev ${this._formatSlText(latestPos, latestOrig)}`);
+                    : (isDyn ? `Prev ${this._getOrderTicketTag(latestPos)}Dyn (${this._roundTargetPrice(latestOrig, latestPos.symbol)})` : `Prev ${this._formatSlText(latestPos, latestOrig)}`);
                 try {
                     decoy
                         .setDirection(isBuy ? 'sell' : 'buy')
@@ -4532,6 +4656,8 @@
                         .setEditable(false)
                         .setTooltip(isDyn ? 'Previous Dynamic SL level before edit' : 'Original level before edit');
                     this._styleOrderTargetLine(decoy, ghostColor, 0.72);
+                    this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.72);
+                    this._forceLineRedraw(decoy);
                 } catch (_) {}
             }).catch(() => {
                 data[creatingKey] = false;
@@ -6767,6 +6893,9 @@
                 data._groupVisKey = null;
                 this._stylePositionLine(posLine, isBuy, 1);
             }
+            if (!posLine._tvOrderRendererPatched || String(posLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(posLine, pos.ticket);
+            }
 
             if (data.lastPrice !== pos.open_price) {
                 data.lastPrice = pos.open_price;
@@ -6827,6 +6956,9 @@
                 data.lastTpThemeDark = isDarkThemeTp;
                 data._groupVisKey = null;
                 this._styleOrderTargetLine(tpLine, '#089981', 1);
+            }
+            if (!tpLine._tvOrderRendererPatched || String(tpLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(tpLine, pos.ticket);
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -6907,6 +7039,9 @@
                 data._groupVisKey = null;
                 this._styleOrderTargetLine(slLine, '#f23645', 1);
             }
+            if (!slLine._tvOrderRendererPatched || String(slLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(slLine, pos.ticket);
+            }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
             const roundedLastSl = data.lastSl != null ? this._roundTargetPrice(data.lastSl, pos.symbol) : null;
@@ -6977,6 +7112,9 @@
                 data._groupVisKey = null;
                 this._styleOrderTargetLine(dynLine, '#8b5cf6', 1);
             }
+            if (!dynLine._tvOrderRendererPatched || String(dynLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(dynLine, pos.ticket);
+            }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
             const roundedLastDyn = data.lastDynSl != null ? this._roundTargetPrice(data.lastDynSl, pos.symbol) : null;
@@ -7029,6 +7167,9 @@
                 data.lastProjTpThemeDark = isDarkThemeProj;
                 data._groupVisKey = null;
                 this._styleOrderTargetLine(projLine, '#0d9488', 0.82);
+            }
+            if (!projLine._tvOrderRendererPatched || String(projLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(projLine, pos.ticket, 0.82);
             }
 
             const roundedLastProj = data.lastProjTp != null ? this._roundTargetPrice(data.lastProjTp, pos.symbol) : null;
@@ -10117,9 +10258,11 @@
                                 <tr class="tv-pos-focus-row" data-ticket="${p.ticket}" title="${isMultiPos ? 'Click row to focus this order on chart' : ''}" style="height: 40px; border-bottom: 1px solid #f0f3fa; border-left: ${rowBorderLeft}; background: ${rowBg}; cursor: ${isMultiPos ? 'pointer' : 'default'}; transition: background 0.1s;">
                                     <td style="padding: 0 16px;">
                                         <div style="display: flex; align-items: center; gap: 6px;">
-                                            <div style="width: 16px; height: 16px; border-radius: 50%; background: ${isMultiPos ? grp.color : '#f59e0b'}; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">${isMultiPos ? '●' : 'O'}</div>
+                                            ${isMultiPos
+                                                ? `<div style="width: 12px; height: 12px; border-radius: 50%; background: ${grp.color}; flex-shrink: 0;"></div>`
+                                                : `<div style="width: 16px; height: 16px; border-radius: 50%; background: #f59e0b; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">O</div>`}
                                             <span style="background: #2962ff; color: #ffffff; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 3px; letter-spacing: 0.3px;">${symFormatted}</span>
-                                            ${isMultiPos ? `<span style="font-size: 11px; font-weight: 700; color: ${theme.textMuted};">#${shortId}</span>` : ''}
+                                            ${isMultiPos ? `<span style="font-size: 11.5px; font-weight: 800; color: ${grp.color};">#${shortId}</span>` : ''}
                                         </div>
                                     </td>
                                     <td style="padding: 0 12px; color: ${sideColor}; font-weight: 600;">${sideText}</td>
