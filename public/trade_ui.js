@@ -5725,6 +5725,15 @@
                 ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
                 : '';
 
+            const isRemovingDynSl = Boolean(isDynLineEdit && pending.nextPrice === 0);
+            const isRemovingHardSl = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynLineEdit && !pending.isTpEdit && pending.nextPrice === 0 && pending.actionType === 'modify_target');
+            const curHardSlVal = Number((curPos && curPos.sl) || 0);
+            const curDynRuleVal = this._getDynamicSlRuleForPos(curPos);
+            const hasCounterpartSl = Boolean((isRemovingDynSl && curHardSlVal > 0) || (isRemovingHardSl && curDynRuleVal));
+            const removeBothChipHtml = (hasCounterpartSl && pending.mode === 'confirm' && !isSending && !isDone && !isErr)
+                ? `<button id="tv-remove-both-sl-btn" type="button" title="${isRemovingDynSl ? 'Remove both Dynamic SL and Hard MT5 SL' : 'Remove both Hard MT5 SL and Dynamic SL'}" style="cursor:pointer;margin-right:5px;padding:0 6px;height:15px;border-radius:2px;border:1px solid #f23645;background:${isDark ? 'rgba(242,54,69,0.16)' : 'rgba(242,54,69,0.09)'};color:#f23645;font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isRemovingDynSl ? '+ Hard SL' : '+ Dyn SL'}</button>`
+                : '';
+
             const dynControlsHtml = (() => {
                 if (!isDynActive || !(pending.nextPrice > 0)) return '';
                 const tfs = [
@@ -5760,13 +5769,19 @@
             bar.innerHTML = `
                 ${compactPriceHtml()}
                 ${slModeChipHtml}
+                ${removeBothChipHtml}
                 ${dynControlsHtml}
                 ${marketHintTag}
             `;
+            const confirmBtnTitle = isDestructive
+                ? (isRemovingDynSl && hasCounterpartSl
+                    ? 'Remove Dynamic SL only'
+                    : (isRemovingHardSl && hasCounterpartSl ? 'Remove Hard MT5 SL only' : 'Confirm Remove'))
+                : (isDynActive ? 'Arm Dynamic SL' : (pending.prevPrice > 0 ? 'Confirm Update' : 'Confirm Set'));
             renderActionPair({
                 confirmBg: isDestructive ? '#f23645' : (marketHintCheck ? '#d97706' : badgeColor),
                 confirmSvg: isDestructive ? iconTrashSvg : iconCheckSvg,
-                confirmTitle: isDestructive ? 'Confirm Remove' : (isDynActive ? 'Arm Dynamic SL' : (pending.prevPrice > 0 ? 'Confirm Update' : 'Confirm Set')),
+                confirmTitle: confirmBtnTitle,
                 undoTitle: 'Undo / Discard modification (Esc)',
                 showEdit: !isDestructive && pending.nextPrice > 0
             });
@@ -5880,6 +5895,67 @@
             }
             if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
             if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
+            const btnRemoveBoth = bar.querySelector('#tv-remove-both-sl-btn');
+            if (btnRemoveBoth) {
+                btnRemoveBoth.onclick = () => this._executeRemoveBothSls(pending);
+            }
+        }
+
+        async _executeRemoveBothSls(pending) {
+            if (!pending || pending.status === 'sending') return;
+            const { data, fallbackPos } = pending;
+            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            if (!curPos || !window.TradingEngine) return;
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            pending.status = 'sending';
+            pending.statusText = 'Removing Both SLs…';
+            this._renderTargetConfirmBar();
+
+            try {
+                if (this._getDynamicSlRuleForPos(curPos)) {
+                    const dynRes = await window.TradingEngine.deleteDynamicSlRule(curPos.ticket, curPos.account_id, curPos.symbol);
+                    if (!dynRes || !dynRes.success) {
+                        pending.status = 'error';
+                        pending.statusText = (dynRes && (dynRes.error || dynRes.detail)) ? (dynRes.error || dynRes.detail) : 'Dyn SL delete failed';
+                        this._renderTargetConfirmBar();
+                        return;
+                    }
+                }
+                if (data && !data.destroyed) {
+                    data.pendingDynSlPrice = null;
+                    data.pendingDynSlCancel = false;
+                    data.pendingSlPrice = null;
+                    data.pendingSlCancel = false;
+                    if (data.dynSlLine) {
+                        try { data.dynSlLine.remove(); } catch (_) {}
+                        data.dynSlLine = null;
+                        data.dynSlConfigured = false;
+                        data.lastDynSl = null;
+                        data.lastDynSlText = null;
+                        data.lastDynSlLots = null;
+                    }
+                }
+                this.logActivity('Dynamic SL', `Ticket #${curPos.ticket} Removed (with Hard SL)`);
+                if (Number(curPos.sl || 0) > 0) {
+                    await this._modifyPositionTarget(data, curPos, { sl: 0 }, data ? data.slLine : null, pending);
+                } else {
+                    this.syncNativeChartLines();
+                    pending.status = 'done';
+                    pending.statusText = '✓ Both Removed';
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) this._dismissTargetConfirmBar({ revert: false });
+                    }, 850);
+                }
+            } catch (e) {
+                pending.status = 'error';
+                pending.statusText = e.message || 'Remove failed';
+                this._renderTargetConfirmBar();
+            }
         }
 
         _confirmPendingTarget(opts = {}) {
