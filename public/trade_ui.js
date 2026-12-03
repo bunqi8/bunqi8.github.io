@@ -2858,6 +2858,12 @@
         }
 
         _formatDynSlText(pos, rule, overridePrice = null) {
+            const pend = (this._pendingTargetConfirm &&
+                pos &&
+                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
+                (this._pendingTargetConfirm.actionType === 'modify_dyn_sl' || this._pendingTargetConfirm.slMode === 'dyn'))
+                ? this._pendingTargetConfirm
+                : null;
             const awaitingPx = Number((rule && rule.resolved_exit_price) || 0);
             const isAwaiting = Boolean(
                 rule &&
@@ -2869,15 +2875,18 @@
                 : (isAwaiting && awaitingPx > 0
                     ? awaitingPx
                     : Number((rule && rule.trigger_price) || 0));
-            const tfLabel = this._formatDynTfLabel((rule && rule.timeframe) || this._getDefaultDynamicSlTimeframe(pos).timeframe);
+            const rawTf = (pend && pend.dynTf) || (rule && rule.timeframe) || this._getDefaultDynamicSlTimeframe(pos).timeframe;
+            const tfLabel = this._formatDynTfLabel(rawTf);
             const pnl = price > 0 ? this._estimatePositionPnlAtPrice(pos, price) : 0;
             const sign = pnl > 0.004 ? '+' : '-';
-            if (isAwaiting) {
+            if (isAwaiting && !pend) {
                 const isTpSynced = this._isBrokerTpManagedByDynSl(pos, rule) || Boolean(rule && Number(rule.broker_tp_synced) > 0);
                 return `${this._getOrderTicketTag(pos)}⚡ ${isTpSynced ? 'Dyn TP' : 'Dyn Wait'} (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
-            const exitTag = (rule && rule.exit_mode === 'specific_price')
-                ? (rule.exit_preset === 'cost_to_cost' ? 'C2C' : (rule.exit_preset === 'last_candle_close' ? 'Close' : (rule.exit_preset === 'initial_entry' ? 'Entry' : (rule.exit_preset === 'initial_trigger' ? 'Trig' : 'Px'))))
+            const effExitMode = pend ? pend.dynExitMode : (rule && rule.exit_mode);
+            const effExitPreset = pend ? pend.dynExitPreset : (rule && rule.exit_preset);
+            const exitTag = (effExitMode === 'specific_price')
+                ? (effExitPreset === 'cost_to_cost' ? 'C2C' : (effExitPreset === 'last_candle_close' ? 'Close' : (effExitPreset === 'initial_entry' ? 'Entry' : (effExitPreset === 'initial_trigger' ? 'Trig' : 'Px'))))
                 : 'Mkt';
             return `${this._getOrderTicketTag(pos)}⚡ Dyn (${tfLabel}·${exitTag}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
@@ -5180,6 +5189,8 @@
             if (!curPos) return;
             const isDyn = Boolean(pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn');
             if (isDyn && pending.nextPrice > 0) {
+                this._removeTargetDecoyLine(data, 'sl');
+                this._hideRRGuides();
                 data.pendingDynSlCancel = false;
                 data.pendingDynSlPrice = pending.nextPrice;
                 if (pending.dynExitMode === 'specific_price') {
@@ -5199,6 +5210,10 @@
                 data.pendingDynSlPrice = null;
                 data.pendingSlCancel = false;
                 data.pendingSlPrice = pending.nextPrice > 0 ? pending.nextPrice : null;
+                if (Number(curPos.sl || 0) > 0 && pending.nextPrice > 0 &&
+                    this._roundTargetPrice(pending.nextPrice, curPos.symbol) !== this._roundTargetPrice(Number(curPos.sl), curPos.symbol)) {
+                    this._ensureTargetDecoyLine(data, curPos, 'sl');
+                }
             }
             this.syncNativeChartLines();
         }
@@ -5822,6 +5837,8 @@
             this._refreshOrderGroupHighlight();
             if (!isDynActive) {
                 this._syncRRGuidesForPending(pending);
+            } else {
+                this._hideRRGuides();
             }
 
             const btnSlMode = bar.querySelector('#tv-sl-mode-toggle');
@@ -5842,6 +5859,7 @@
             if (dynTfSel) {
                 dynTfSel.onchange = () => {
                     pending.dynTf = dynTfSel.value;
+                    this.syncNativeChartLines();
                 };
             }
             const dynExitSel = bar.querySelector('#tv-dyn-exit-select');
