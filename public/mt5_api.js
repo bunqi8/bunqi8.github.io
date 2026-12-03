@@ -67,6 +67,8 @@
             this._hasInitialPositionsSnapshot = false;
             this.isConnected = false;
             this.pingMs = 0;
+            this._bootedAt = Date.now();
+            this._lastVisibleTs = Date.now();
 
             // Auto-sync accounts periodically across all enabled bridges
             this.syncTimer = null;
@@ -79,13 +81,21 @@
             // Listen for system network recovery, tab visibility change, and window focus
             if (typeof window !== 'undefined') {
                 const triggerWake = () => {
-                    const elapsed = Date.now() - (this._lastVisibleTs || Date.now());
-                    if (elapsed > 3000) {
-                        const isMajorWake = elapsed > 15000;
+                    const now = Date.now();
+                    if ((now - (this._bootedAt || 0)) < 15000) {
+                        this._lastVisibleTs = now;
+                        return;
+                    }
+                    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+                        return;
+                    }
+                    const elapsed = now - (this._lastVisibleTs || now);
+                    if (elapsed > 5000) {
+                        const isMajorWake = elapsed > 20000;
                         console.log(`[MT5API] ⚡ System resume event detected (${Math.round(elapsed / 1000)}s sleep)! Executing self-healing sync...`);
                         this.executeSelfHealingWakeRoutine(isMajorWake);
                     }
-                    this._lastVisibleTs = Date.now();
+                    this._lastVisibleTs = now;
                 };
 
                 window.addEventListener('online', () => {
@@ -1289,33 +1299,35 @@
             // First ensure all config secrets (API keys, Gist tokens) are decrypted before kicking off the boot sync!
             this.ensureSecretsDecrypted().then(() => {
                 this.syncAccounts();
-            });
-
-            if (this.syncTimer) clearInterval(this.syncTimer);
-            // Smart adaptive sync: only fallback to HTTP poll if any enabled bridge WebSocket is offline
-            this.syncTimer = setInterval(() => {
-                const anyWsClosed = (this.endpoints || []).some(e => e.enabled && (!this.wsSockets.get(e.id) || this.wsSockets.get(e.id).readyState !== WebSocket.OPEN));
-                if (anyWsClosed) {
-                    this.syncAccounts();
-                }
-            }, 15000);
-
-            // Proactive startup Gist auto-discovery:
-            // If any bridge has Gist configured, immediately detect rotated Cloudflare URLs
-            // so we don't have to wait for connection timeouts or manual user intervention!
-            this.decryptConfigSecrets().then(() => {
                 const hasGistConfigured = (this.endpoints || []).some(e => e.enabled && e.gistId && this.getEndpointGistToken(e.id));
                 if (hasGistConfigured) {
                     this.syncAllEndpointsFromGist(false).then(res => {
                         if (res && res.updated > 0) {
                             console.log(`[MT5API] 🚀 Startup Gist auto-discovery updated ${res.updated} bridge URL(s). Syncing accounts...`);
                             this.syncAccounts(true);
+                            this.ensureWebSocket();
                         }
                     }).catch(err => {
                         console.warn('[MT5API] Startup Gist auto-discovery check:', err);
                     });
                 }
             });
+
+            if (this.syncTimer) clearInterval(this.syncTimer);
+            // Adaptive poll: retry every 3.5s while bridge is still offline at boot/DNS recovery, 15s when WebSocket is down afterward
+            this._lastFastSyncAt = 0;
+            this.syncTimer = setInterval(() => {
+                const hasOfflineEp = (this.endpoints || []).some(e => e && e.enabled && e.status !== 'unauthorized' && e.status !== 'online');
+                const anyWsClosed = (this.endpoints || []).some(e => e && e.enabled && e.status !== 'unauthorized' && (!this.wsSockets.get(e.id) || this.wsSockets.get(e.id).readyState !== WebSocket.OPEN));
+                const now = Date.now();
+                if (hasOfflineEp) {
+                    this._lastFastSyncAt = now;
+                    this.syncAccounts();
+                } else if (anyWsClosed && (now - (this._lastFastSyncAt || 0) >= 15000)) {
+                    this._lastFastSyncAt = now;
+                    this.syncAccounts();
+                }
+            }, 3500);
         }
 
         initSelfHealingWatchdog() {
@@ -1328,9 +1340,9 @@
                 const drift = now - lastWatchdogTick;
                 lastWatchdogTick = now;
 
-                // 1. Clock Drift Detection (Detects laptop sleep, suspended tab, or system freeze)
-                if (drift > 4500) {
-                    const isMajorWake = drift > 15000;
+                // 1. Clock Drift Detection (ignores normal heavy page-boot CPU stalls during first 15s or < 20s)
+                if ((now - (this._bootedAt || 0)) > 15000 && drift > 20000) {
+                    const isMajorWake = drift > 35000;
                     console.log(`[MT5API] ⚡ System sleep or suspended tab detected (drift: ${Math.round(drift / 1000)}s). Executing self-healing wake routine...`);
                     this.executeSelfHealingWakeRoutine(isMajorWake);
                     return;
@@ -1396,8 +1408,23 @@
             console.log(`[MT5API] ⚡ Executing self-healing wake sequence (major: ${isMajorWake})...`);
 
             try {
-                // 1. Terminate all stale sockets and cleanly reconnect
-                this.reconnectWebSocket();
+                // 1. Terminate only closed/stalled sockets; preserve healthy active/connecting WebSockets
+                let needReconnect = false;
+                (this.endpoints || []).forEach(ep => {
+                    if (!ep || !ep.enabled || ep.status === 'unauthorized') return;
+                    const sock = this.wsSockets.get(ep.id);
+                    if (!sock || sock.readyState === WebSocket.CLOSING || sock.readyState === WebSocket.CLOSED) {
+                        needReconnect = true;
+                    } else if (sock.readyState === WebSocket.OPEN) {
+                        const idleMs = Date.now() - (sock._lastActivityTime || sock._connectedAt || 0);
+                        if (idleMs > 12000) needReconnect = true;
+                    }
+                });
+                if (needReconnect) {
+                    this.reconnectWebSocket();
+                } else {
+                    this.ensureWebSocket();
+                }
 
                 // 2. Fetch fresh accounts status from bridges
                 try {
@@ -1505,10 +1532,10 @@
                     // AUTO-HEAL: If endpoint has Gist configured and fetch failed (e.g. rotated tunnel URL),
                     // automatically check Gist for the newly generated URL with exponential backoff
                     const now = Date.now();
-                    const backoffMs = ep._gistErrBackoff || 15000;
+                    const backoffMs = ep._gistErrBackoff || 5000;
                     if (ep.gistId && (!ep._lastGistAutoCheck || (now - ep._lastGistAutoCheck > backoffMs))) {
                         ep._lastGistAutoCheck = now;
-                        ep._gistErrBackoff = Math.min(300000, Math.round(backoffMs * 1.5));
+                        ep._gistErrBackoff = Math.min(120000, Math.round(backoffMs * 1.5));
                         try {
                             console.log(`[MT5API] 🔍 Endpoint '${ep.name}' unreachable (${err.message}). Auto-checking Gist for rotated tunnel URL...`);
                             const syncRes = await this.syncEndpointFromGist(ep.id, false);
@@ -1764,16 +1791,34 @@
                     chartHasRenderedBars = true;
                 }
             } catch (_) {}
-            const unifiedKey = `${cleanTicker}_${this.activeResolution || '1'}`;
-            const hasBar = chartHasRenderedBars || !!(window._tvLastBar && window._tvLastBar[unifiedKey]);
+            const curRes = (typeof chart.resolution === 'function' ? chart.resolution() : null) || this.activeResolution || '1';
+            const unifiedKey = `${cleanTicker}_${curRes}`;
+            const altUnifiedKey = `${cleanTicker}_${this.activeResolution || curRes}`;
+            const hasBar = chartHasRenderedBars || !!(window._tvLastBar && (window._tvLastBar[unifiedKey] || window._tvLastBar[altUnifiedKey]));
+            const pendingStitch = Boolean(
+                window._tvPendingTailStitch && (
+                    window._tvPendingTailStitch[unifiedKey] ||
+                    window._tvPendingTailStitch[altUnifiedKey] ||
+                    Object.keys(window._tvPendingTailStitch).some(k => k.endsWith(`_${cleanTicker}_${curRes}`) && window._tvPendingTailStitch[k])
+                )
+            );
+            const lastBarObj = window._tvLastBar && (window._tvLastBar[unifiedKey] || window._tvLastBar[altUnifiedKey]);
+            const isSeverelyStaleBar = Boolean(hasBar && lastBarObj && lastBarObj.time && ((Date.now() - Number(lastBarObj.time)) > 3600 * 1000));
 
-            if (!hasBar) {
+            if (!hasBar || pendingStitch || (forceReset && isSeverelyStaleBar)) {
                 const nowMs = Date.now();
-                if (this._lastChartResetAt && (nowMs - this._lastChartResetAt) < 10000) {
+                if (this._lastChartResetAt && (nowMs - this._lastChartResetAt) < 8000) {
                     return;
                 }
                 this._lastChartResetAt = nowMs;
-                console.log(`[MT5API] 🔄 Recovering empty chart for ${currentSymbol} via resetData()...`);
+                if (window._tvPendingTailStitch) {
+                    delete window._tvPendingTailStitch[unifiedKey];
+                    delete window._tvPendingTailStitch[altUnifiedKey];
+                    for (const k of Object.keys(window._tvPendingTailStitch)) {
+                        if (k.endsWith(`_${cleanTicker}_${curRes}`)) delete window._tvPendingTailStitch[k];
+                    }
+                }
+                console.log(`[MT5API] 🔄 ${pendingStitch ? 'Stitching offline Parquet tail with live MT5' : 'Recovering empty chart'} for ${currentSymbol} via resetData()...`);
                 try {
                     if (typeof chart.resetData === 'function') {
                         chart.resetData();
@@ -3907,9 +3952,12 @@
             const targetAccId = acc ? acc.id : null;
             const ep = this.getEndpointForAccount(targetAccId);
             if (!ep || !ep.enabled || ep.status === 'unauthorized') return [];
+            const wsSock = this.wsSockets && this.wsSockets.get(ep.id);
+            const wsOpen = Boolean(wsSock && wsSock.readyState === WebSocket.OPEN);
+            if (ep.status === 'offline' && !wsOpen) return [];
 
             // 1. Try WebSocket RPC first
-            if (ep) {
+            if (ep && wsOpen) {
                 try {
                     const wsTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 8000 : 3500;
                     const wsRes = await this.wsRequest(ep.id, {
@@ -3946,7 +3994,8 @@
                     rangeParams = `&from=${Math.floor(from)}&to=${Math.ceil(to)}`;
                 }
                 const url = `${ep.url}/api/bars?symbol=${encodeURIComponent(cleanSym)}&resolution=${encodeURIComponent(resolution)}&count=${count}${rangeParams}${accParam}`;
-                const res = await fetch(url, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(7000) });
+                const httpTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 7500 : 4500;
+                const res = await fetch(url, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(httpTimeout) });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 ep.status = 'online';
@@ -4449,7 +4498,13 @@
                         this.fetchPositions().catch(() => {});
 
                         ep._reconnectAttempts = 0;
-                        ep._gistErrBackoff = 10000;
+                        ep._gistErrBackoff = 5000;
+                        const wasEpOffline = ep.status !== 'online';
+                        ep.status = 'online';
+                        ep.error = null;
+                        if (wasEpOffline || !this.isConnected) {
+                            this.syncAccounts(true).catch(() => {});
+                        }
 
                         // Send instant ping and schedule continuous 2.5s live ping heartbeat
                         sendLivePing();

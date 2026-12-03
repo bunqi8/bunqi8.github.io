@@ -1811,6 +1811,8 @@ const Datafeed = {
                     const actualLatestPqSec = Math.floor(parquetBars[parquetBars.length - 1].time / 1000);
                     const nowSec = Math.floor(Date.now() / 1000);
                     const isTailNeeded = firstDataRequest || (rawTo > actualLatestPqSec);
+                    const stitchUnifiedKey = `${cleanSym}_${resolution}`;
+                    if (!window._tvPendingTailStitch) window._tvPendingTailStitch = {};
 
                     if (isTailNeeded && window.MT5API && targetAcc) {
                         try {
@@ -1838,8 +1840,10 @@ const Datafeed = {
                                 ])
                                 : await tailPromise;
                             if (tailBars === null) {
-                                // Bridge busy; render Parquet bars immediately rather than leaving a blank chart
+                                // Bridge busy; render Parquet bars immediately and mark pending stitch for when bridge connects
                                 mt5Bars = parquetBars;
+                                window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
+                                window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
                                 tailPromise.catch(() => {});
                             } else {
                                 if ((!tailBars || tailBars.length === 0) && firstDataRequest) {
@@ -1851,16 +1855,28 @@ const Datafeed = {
                                 }
                                 if (tailBars && tailBars.length > 0) {
                                     mt5Bars = window.MT5ParquetIndex.mergeBars(parquetBars, tailBars);
+                                    delete window._tvPendingTailStitch[cacheKey];
+                                    delete window._tvPendingTailStitch[stitchUnifiedKey];
                                 } else {
                                     mt5Bars = parquetBars;
+                                    window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
+                                    window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
                                 }
                             }
                         } catch (_) {
                             mt5Bars = parquetBars;
+                            window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
+                            window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
                         }
+                    } else if (isTailNeeded) {
+                        mt5Bars = parquetBars;
+                        window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
+                        window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
                     } else {
                         // Historical query covered completely by Parquet (0ms offline capable!)
                         mt5Bars = parquetBars;
+                        delete window._tvPendingTailStitch[cacheKey];
+                        delete window._tvPendingTailStitch[stitchUnifiedKey];
                     }
                 } else {
                     // Parquet miss: fallback to live bridge
@@ -2512,13 +2528,27 @@ const Datafeed = {
                     if (hasGap) {
                         if (isBackfillingGap) return;
                         isBackfillingGap = true;
+                        let abortLiveJumpForReset = false;
                         try {
                             const gapDelta = targetBarTime - lastBar.time;
-                            if (gapDelta > (300 * tfMs)) {
-                                // For very large gaps (>300 bars), advance smoothly without destructive chart reset
-                                console.log(`[datafeed] Large candle gap (>300 bars) detected for ${cleanSym}. Advancing active candle smoothly to target time.`);
+                            const pendingTailStitch = Boolean(window._tvPendingTailStitch && (window._tvPendingTailStitch[unifiedKey] || window._tvPendingTailStitch[cacheKey]));
+                            if (gapDelta > (5000 * tfMs)) {
+                                // Massive gap (>5000 bars): reload chart data cleanly so historical + live candles stitch seamlessly
+                                console.log(`[datafeed] Large candle gap (>5000 bars) detected for ${cleanSym}. Reloading stitched chart series...`);
+                                if (window._tvPendingTailStitch) {
+                                    delete window._tvPendingTailStitch[unifiedKey];
+                                    delete window._tvPendingTailStitch[cacheKey];
+                                }
+                                try {
+                                    const nowMs = Date.now();
+                                    if (!window._lastGapResetAt || (nowMs - window._lastGapResetAt) > 8000) {
+                                        window._lastGapResetAt = nowMs;
+                                        window.tvWidget?.activeChart?.()?.resetData?.();
+                                    }
+                                } catch (_) {}
+                                abortLiveJumpForReset = true;
                             } else if (window.MT5API && typeof window.MT5API.fetchBars === 'function') {
-                                const missedCount = Math.min(300, Math.ceil(gapDelta / tfMs) + 5);
+                                const missedCount = Math.min(5000, Math.ceil(gapDelta / tfMs) + 10);
                                 const gapFromSec = Math.floor(lastBar.time / 1000) + 1;
                                 const gapToSec = Math.ceil(targetBarTime / 1000) + 60;
                                 console.log(`[datafeed] ⚡ Self-healing candle gap detected for ${cleanSym} (${Math.round(gapDelta / tfMs)} missed bars). Backfilling sequentially...`);
@@ -2534,9 +2564,23 @@ const Datafeed = {
                                         window._tvLastBar[unifiedKey] = lastBar;
                                         window._tvLastBar[cacheKey] = lastBar;
                                     }
+                                    if (window._tvPendingTailStitch) {
+                                        delete window._tvPendingTailStitch[unifiedKey];
+                                        delete window._tvPendingTailStitch[cacheKey];
+                                    }
                                     if (validGapBars.length > 0) {
                                         console.log(`[datafeed] ✓ Sequentially replayed ${validGapBars.length} gap candles for ${cleanSym}.`);
                                     }
+                                } else if (pendingTailStitch || gapDelta > (30 * tfMs)) {
+                                    // Avoid stretching a live bar across un-fetched offline Parquet gap; schedule full reset
+                                    try {
+                                        const nowMs = Date.now();
+                                        if (!window._lastGapResetAt || (nowMs - window._lastGapResetAt) > 8000) {
+                                            window._lastGapResetAt = nowMs;
+                                            window.tvWidget?.activeChart?.()?.resetData?.();
+                                        }
+                                    } catch (_) {}
+                                    abortLiveJumpForReset = true;
                                 }
                             }
                         } catch (gapErr) {
@@ -2544,6 +2588,7 @@ const Datafeed = {
                         } finally {
                             isBackfillingGap = false;
                         }
+                        if (abortLiveJumpForReset) return;
                     }
 
                     lastBar = {
