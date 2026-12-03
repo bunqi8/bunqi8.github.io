@@ -374,7 +374,11 @@
                 if (token && token.trim()) {
                     headers['Authorization'] = `token ${token.trim()}`;
                 }
-                const res = await fetch(url, { headers });
+                const fetchOpts = { headers };
+                if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+                    fetchOpts.signal = AbortSignal.timeout(4500);
+                }
+                const res = await fetch(url, fetchOpts);
                 if (!res.ok) throw new Error(`GitHub Gist HTTP ${res.status}`);
                 const data = await res.json();
                 const files = data.files || {};
@@ -429,13 +433,16 @@
                 if (changed || (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken)) {
                     ep.status = 'unknown';
                     ep.ping = 0;
+                    ep._reconnectAttempts = 0;
+                    ep._gistErrBackoff = 3000;
+                    ep._lastGistAutoCheck = 0;
                     this.saveConfig();
                     this.reconnectWebSocket(ep.id);
                     if (testEndpoint) {
                         await this.testSingleEndpoint(ep.id);
                     }
                 }
-                ep._gistErrBackoff = 10000;
+                ep._gistErrBackoff = 3000;
                 return { success: true, url: clean, changed };
             } catch (err) {
                 console.warn(`[MT5API] Gist sync failed for ${ep.name}:`, err);
@@ -1296,27 +1303,40 @@
         }
 
         initAutoSync() {
-            // First ensure all config secrets (API keys, Gist tokens) are decrypted before kicking off the boot sync!
-            this.ensureSecretsDecrypted().then(() => {
-                this.syncAccounts();
+            // Decrypt secrets first, then resolve rotated quick-tunnel Gist URLs (up to 1.5s soft gate)
+            // before opening the initial WS / REST connections so reload connects cleanly on attempt #1.
+            this._bootGistGateSettled = false;
+            const bootPipeline = this.ensureSecretsDecrypted().then(async () => {
                 const hasGistConfigured = (this.endpoints || []).some(e => e.enabled && e.gistId && this.getEndpointGistToken(e.id));
                 if (hasGistConfigured) {
-                    this.syncAllEndpointsFromGist(false).then(res => {
+                    const gistTask = this.syncAllEndpointsFromGist(false).then(res => {
                         if (res && res.updated > 0) {
-                            console.log(`[MT5API] 🚀 Startup Gist auto-discovery updated ${res.updated} bridge URL(s). Syncing accounts...`);
-                            this.syncAccounts(true);
-                            this.ensureWebSocket();
+                            console.log(`[MT5API] 🚀 Startup Gist auto-discovery updated ${res.updated} bridge URL(s).`);
+                            if (this._bootGistGateSettled) {
+                                this.syncAccounts(true);
+                                this.ensureWebSocket();
+                            }
                         }
+                        return res;
                     }).catch(err => {
                         console.warn('[MT5API] Startup Gist auto-discovery check:', err);
+                        return null;
                     });
+                    await Promise.race([gistTask, new Promise(r => setTimeout(r, 1500))]);
                 }
+                this._bootGistGateSettled = true;
+                this.syncAccounts();
+                this.ensureWebSocket();
+            });
+            this._bootGistGatePromise = bootPipeline.finally(() => {
+                this._bootGistGateSettled = true;
             });
 
             if (this.syncTimer) clearInterval(this.syncTimer);
-            // Adaptive poll: retry every 3.5s while bridge is still offline at boot/DNS recovery, 15s when WebSocket is down afterward
+            // Adaptive poll: retry every 3s while bridge is still offline, 15s when WebSocket is down afterward
             this._lastFastSyncAt = 0;
             this.syncTimer = setInterval(() => {
+                if (!this._bootGistGateSettled) return;
                 const hasOfflineEp = (this.endpoints || []).some(e => e && e.enabled && e.status !== 'unauthorized' && e.status !== 'online');
                 const anyWsClosed = (this.endpoints || []).some(e => e && e.enabled && e.status !== 'unauthorized' && (!this.wsSockets.get(e.id) || this.wsSockets.get(e.id).readyState !== WebSocket.OPEN));
                 const now = Date.now();
@@ -1327,7 +1347,7 @@
                     this._lastFastSyncAt = now;
                     this.syncAccounts();
                 }
-            }, 3500);
+            }, 3000);
         }
 
         initSelfHealingWatchdog() {
@@ -1358,7 +1378,25 @@
                         continue;
                     }
 
-                    if (sock.readyState === WebSocket.OPEN) {
+                    if (sock.readyState === WebSocket.CONNECTING) {
+                        const connectingAge = now - (sock._createdAt || now);
+                        if (connectingAge > 7000) {
+                            console.warn(`[MT5API] ⚠️ Stuck WebSocket handshake for '${ep.name}' (${Math.round(connectingAge / 1000)}s). Re-checking tunnel & reconnecting...`);
+                            try {
+                                sock.onclose = null;
+                                sock.onerror = null;
+                                sock.close();
+                            } catch (_) {}
+                            this.wsSockets.delete(ep.id);
+                            if (this.ws === sock) this.ws = null;
+                            if (ep.gistId) {
+                                ep._lastGistAutoCheck = now;
+                                this.syncEndpointFromGist(ep.id, false).catch(() => {}).finally(() => this.ensureWebSocket());
+                            } else {
+                                this.ensureWebSocket();
+                            }
+                        }
+                    } else if (sock.readyState === WebSocket.OPEN) {
                         const lastActivity = sock._lastActivityTime || sock._connectedAt || now;
                         const silenceSec = (now - lastActivity) / 1000;
 
@@ -1493,6 +1531,16 @@
 
         // --- Parallel Multi-Bridge Account Sync ---
         async syncAccounts(force = false) {
+            if (this._activeSyncPromise) {
+                return this._activeSyncPromise;
+            }
+            this._activeSyncPromise = this._runSyncAccounts(force).finally(() => {
+                this._activeSyncPromise = null;
+            });
+            return this._activeSyncPromise;
+        }
+
+        async _runSyncAccounts(force = false) {
             await this.ensureSecretsDecrypted();
             const enabledEndpoints = (this.endpoints || []).filter(e => e.enabled);
             if (enabledEndpoints.length === 0) {
@@ -1508,11 +1556,15 @@
                     return { ep, data: null, error: ep.error };
                 }
 
+                const wsSock = this.wsSockets ? this.wsSockets.get(ep.id) : null;
+                const wsHealthy = Boolean(wsSock && wsSock.readyState === WebSocket.OPEN && (Date.now() - (wsSock._lastActivityTime || wsSock._connectedAt || 0)) < 10000);
+                const reqTimeoutMs = wsHealthy ? 9000 : (ep.status === 'online' ? 7500 : 4500);
+
                 const start = performance.now();
                 try {
                     const res = await fetch(`${ep.url}/api/accounts`, {
                         headers: this.getReqHeaders(ep),
-                        signal: AbortSignal.timeout(6000)
+                        signal: AbortSignal.timeout(reqTimeoutMs)
                     });
                     if (res.status === 401) {
                         ep.status = 'unauthorized';
@@ -1525,17 +1577,26 @@
                     ep.ping = Math.round(performance.now() - start);
                     ep.status = 'online';
                     ep.error = null;
-                    ep._gistErrBackoff = 10000;
+                    ep._gistErrBackoff = 3000;
                     ep.hasAccounts = Array.isArray(data.accounts) && data.accounts.length > 0;
                     return { ep, data };
                 } catch (err) {
+                    // If the live WebSocket for this endpoint is open and streaming within 10s, don't flip offline on a slow HTTP poll
+                    if (wsHealthy) {
+                        ep.status = 'online';
+                        const cachedForEp = (this.accounts || []).filter(a => a.endpointId === ep.id);
+                        if (cachedForEp.length > 0) {
+                            return { ep, data: { accounts: cachedForEp, active_account_id: this.activeAccountId }, preservedWs: true };
+                        }
+                    }
+
                     // AUTO-HEAL: If endpoint has Gist configured and fetch failed (e.g. rotated tunnel URL),
-                    // automatically check Gist for the newly generated URL with exponential backoff
+                    // automatically check Gist for the newly generated URL with tight bounded backoff (3s..15s)
                     const now = Date.now();
-                    const backoffMs = ep._gistErrBackoff || 5000;
+                    const backoffMs = ep._gistErrBackoff || 3000;
                     if (ep.gistId && (!ep._lastGistAutoCheck || (now - ep._lastGistAutoCheck > backoffMs))) {
                         ep._lastGistAutoCheck = now;
-                        ep._gistErrBackoff = Math.min(120000, Math.round(backoffMs * 1.5));
+                        ep._gistErrBackoff = Math.min(15000, Math.round(backoffMs * 1.5));
                         try {
                             console.log(`[MT5API] 🔍 Endpoint '${ep.name}' unreachable (${err.message}). Auto-checking Gist for rotated tunnel URL...`);
                             const syncRes = await this.syncEndpointFromGist(ep.id, false);
@@ -1547,7 +1608,7 @@
                                 try {
                                     const retryRes = await fetch(`${ep.url}/api/accounts`, {
                                         headers: this.getReqHeaders(ep),
-                                        signal: AbortSignal.timeout(6000)
+                                        signal: AbortSignal.timeout(5500)
                                     });
                                     if (retryRes.status === 401) {
                                         ep.status = 'unauthorized';
@@ -1559,6 +1620,7 @@
                                         ep.ping = Math.round(performance.now() - retryStart);
                                         ep.status = 'online';
                                         ep.error = null;
+                                        ep._gistErrBackoff = 3000;
                                         ep.hasAccounts = Array.isArray(retryData.accounts) && retryData.accounts.length > 0;
                                         return { ep, data: retryData };
                                     }
@@ -1791,7 +1853,13 @@
                     chartHasRenderedBars = true;
                 }
             } catch (_) {}
-            const curRes = (typeof chart.resolution === 'function' ? chart.resolution() : null) || this.activeResolution || '1';
+            let curRes = this.activeResolution || '1';
+            try {
+                if (typeof chart.resolution === 'function') {
+                    const r = chart.resolution();
+                    if (r) curRes = r;
+                }
+            } catch (_) {}
             const unifiedKey = `${cleanTicker}_${curRes}`;
             const altUnifiedKey = `${cleanTicker}_${this.activeResolution || curRes}`;
             const hasBar = chartHasRenderedBars || !!(window._tvLastBar && (window._tvLastBar[unifiedKey] || window._tvLastBar[altUnifiedKey]));
@@ -4290,9 +4358,13 @@
                     symbol: clean
                 });
             }
-            // Defer initial WebSocket/RPC subscription until vault secrets are decrypted so we never send enc:v1: ciphertext tokens
+            // Defer initial WebSocket/RPC subscription until vault secrets decrypt and initial Gist check settles (<1.5s)
             if (!this._secretsDecrypted && this._decryptPromise) {
                 this._decryptPromise.then(() => this.subscribeQuotes(symbol, resolution, null, accountId)).catch(() => {});
+                return;
+            }
+            if (this._bootGistGatePromise && !this._bootGistGateSettled) {
+                this._bootGistGatePromise.then(() => this.subscribeQuotes(symbol, resolution, null, accountId)).catch(() => {});
                 return;
             }
             this.ensureWebSocket();
@@ -4393,12 +4465,22 @@
         }
 
         ensureWebSocket() {
-            // Wait for vault decryption on boot before opening WebSocket so Fail2Ban is never triggered with enc:v1: ciphertext
+            // Wait for vault decryption and brief boot Gist URL sync (<1.5s) before opening WebSockets
             if (!this._secretsDecrypted && this._decryptPromise) {
                 if (!this._wsWaitingDecrypt) {
                     this._wsWaitingDecrypt = true;
                     this._decryptPromise.finally(() => {
                         this._wsWaitingDecrypt = false;
+                        this.ensureWebSocket();
+                    });
+                }
+                return;
+            }
+            if (this._bootGistGatePromise && !this._bootGistGateSettled) {
+                if (!this._wsWaitingBootGist) {
+                    this._wsWaitingBootGist = true;
+                    this._bootGistGatePromise.finally(() => {
+                        this._wsWaitingBootGist = false;
                         this.ensureWebSocket();
                     });
                 }
@@ -4429,6 +4511,7 @@
                     const rawKey = this._getCleanSecret(ep.apiKey);
 
                     socket = new WebSocket(wsUrl);
+                    socket._createdAt = Date.now();
                     this.wsSockets.set(ep.id, socket);
                     if (ep.id === this.activeEndpointId || !this.ws) {
                         this.ws = socket;
@@ -4498,7 +4581,7 @@
                         this.fetchPositions().catch(() => {});
 
                         ep._reconnectAttempts = 0;
-                        ep._gistErrBackoff = 5000;
+                        ep._gistErrBackoff = 3000;
                         const wasEpOffline = ep.status !== 'online';
                         ep.status = 'online';
                         ep.error = null;
@@ -4630,21 +4713,23 @@
                         }
 
                         ep._reconnectAttempts = (ep._reconnectAttempts || 0) + 1;
-                        // Progressive backoff: 2.5s, 4s, 6s, 10s, 15s, up to 45s max
-                        const delayMs = Math.min(45000, Math.round(2500 * Math.pow(1.5, Math.min(ep._reconnectAttempts - 1, 7))));
+                        // Tight quick-tunnel backoff: 1s, 1.5s, 2.2s, 3.4s, 5s, 7.6s, 11.4s, max 15s
+                        const delayMs = Math.min(15000, Math.round(1000 * Math.pow(1.5, Math.min(ep._reconnectAttempts - 1, 7))));
 
                         ep._reconnectTimer = setTimeout(() => {
                             ep._reconnectTimer = null;
                             if (!ep.enabled) return;
 
                             const now = Date.now();
-                            const gistInterval = Math.min(300000, 20000 * Math.pow(1.5, Math.min(ep._reconnectAttempts - 1, 6)));
+                            const gistInterval = Math.min(20000, Math.round(3500 * Math.pow(1.5, Math.min(ep._reconnectAttempts - 1, 5))));
 
                             if (ep.gistId && (!ep._lastGistAutoCheck || (now - ep._lastGistAutoCheck > gistInterval))) {
                                 ep._lastGistAutoCheck = now;
-                                this.syncEndpointFromGist(ep.id, false).then(() => {
-                                    this.syncAccounts(true);
-                                    if (ep.enabled) this.ensureWebSocket();
+                                this.syncEndpointFromGist(ep.id, false).then((syncRes) => {
+                                    if (!syncRes || !syncRes.changed) {
+                                        this.syncAccounts(true);
+                                        if (ep.enabled) this.ensureWebSocket();
+                                    }
                                 }).catch(() => {
                                     if (ep.enabled) this.ensureWebSocket();
                                 });
@@ -4665,21 +4750,27 @@
             });
         }
 
-        reconnectWebSocket() {
+        reconnectWebSocket(targetEndpointId = null) {
             if (this._wsPendingRequests) {
                 this._wsPendingRequests.forEach((pending, reqId) => {
-                    clearTimeout(pending.timer);
-                    pending.reject(new Error('WebSocket reconnected'));
+                    if (!targetEndpointId || pending.epId === targetEndpointId) {
+                        clearTimeout(pending.timer);
+                        pending.reject(new Error('WebSocket reconnected'));
+                        this._wsPendingRequests.delete(reqId);
+                    }
                 });
-                this._wsPendingRequests.clear();
             }
             (this.endpoints || []).forEach(ep => {
-                if (ep && ep._reconnectTimer) {
+                if (!ep) return;
+                if (targetEndpointId && ep.id !== targetEndpointId) return;
+                ep._reconnectAttempts = 0;
+                if (ep._reconnectTimer) {
                     clearTimeout(ep._reconnectTimer);
                     ep._reconnectTimer = null;
                 }
             });
-            this.wsSockets.forEach((sock) => {
+            this.wsSockets.forEach((sock, epId) => {
+                if (targetEndpointId && epId !== targetEndpointId) return;
                 if (sock._pingTimer) {
                     clearInterval(sock._pingTimer);
                     sock._pingTimer = null;
@@ -4689,9 +4780,9 @@
                     sock.onerror = null;
                     sock.close();
                 } catch (_) {}
+                this.wsSockets.delete(epId);
+                if (this.ws === sock) this.ws = null;
             });
-            this.wsSockets.clear();
-            this.ws = null;
             this.ensureWebSocket();
         }
 
