@@ -1380,7 +1380,7 @@
 
                     if (sock.readyState === WebSocket.CONNECTING) {
                         const connectingAge = now - (sock._createdAt || now);
-                        if (connectingAge > 7000) {
+                        if (connectingAge > 18000) {
                             console.warn(`[MT5API] ⚠️ Stuck WebSocket handshake for '${ep.name}' (${Math.round(connectingAge / 1000)}s). Re-checking tunnel & reconnecting...`);
                             try {
                                 sock.onclose = null;
@@ -1558,7 +1558,8 @@
 
                 const wsSock = this.wsSockets ? this.wsSockets.get(ep.id) : null;
                 const wsHealthy = Boolean(wsSock && wsSock.readyState === WebSocket.OPEN && (Date.now() - (wsSock._lastActivityTime || wsSock._connectedAt || 0)) < 10000);
-                const reqTimeoutMs = wsHealthy ? 9000 : (ep.status === 'online' ? 7500 : 4500);
+                // Allow enough headroom (9s) for cold Cloudflare Quick Tunnel + bridge worker handshakes without false timeouts
+                const reqTimeoutMs = 9000;
 
                 const start = performance.now();
                 try {
@@ -1608,7 +1609,7 @@
                                 try {
                                     const retryRes = await fetch(`${ep.url}/api/accounts`, {
                                         headers: this.getReqHeaders(ep),
-                                        signal: AbortSignal.timeout(5500)
+                                        signal: AbortSignal.timeout(8000)
                                     });
                                     if (retryRes.status === 401) {
                                         ep.status = 'unauthorized';
