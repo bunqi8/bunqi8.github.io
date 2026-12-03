@@ -2731,30 +2731,50 @@
             }
         }
 
-        _computeRRGuideTargets(pos, data, targetType, curTargetPrice = 0) {
+        _getRRContext(pos, data, targetType) {
             if (!pos || (targetType !== 'tp' && targetType !== 'sl')) return null;
             const entry = Number(pos.open_price || 0);
             if (!(entry > 0)) return null;
             const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
-            const multipliers = [0.5, 1, 2, 3];
             let refDist = 0;
-            let liveRatio = null;
 
             if (targetType === 'tp') {
                 const slRef = (data && data.pendingSlPrice > 0) ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
                 if (!(slRef > 0)) return null;
                 refDist = isBuy ? (entry - slRef) : (slRef - entry);
-                if (!(refDist > 0)) return null;
-                if (Number(curTargetPrice) > 0) {
-                    const rewardDist = isBuy ? (Number(curTargetPrice) - entry) : (entry - Number(curTargetPrice));
-                    if (rewardDist > 0) liveRatio = rewardDist / refDist;
-                }
             } else {
                 const tpRef = (data && data.pendingTpPrice > 0) ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
                 if (!(tpRef > 0)) return null;
                 refDist = isBuy ? (tpRef - entry) : (entry - tpRef);
-                if (!(refDist > 0)) return null;
-                if (Number(curTargetPrice) > 0) {
+            }
+            if (!(refDist > 0)) return null;
+            return { entry, isBuy, refDist };
+        }
+
+        _priceFromRRMultiple(pos, data, targetType, mult) {
+            const m = Number(mult);
+            if (!Number.isFinite(m) || m <= 0) return 0;
+            const ctx = this._getRRContext(pos, data, targetType);
+            if (!ctx) return 0;
+            const raw = targetType === 'tp'
+                ? (ctx.isBuy ? (ctx.entry + m * ctx.refDist) : (ctx.entry - m * ctx.refDist))
+                : (ctx.isBuy ? (ctx.entry - (ctx.refDist / m)) : (ctx.entry + (ctx.refDist / m)));
+            const rounded = this._roundTargetPrice(raw, pos.symbol);
+            return rounded > 0 ? rounded : 0;
+        }
+
+        _computeRRGuideTargets(pos, data, targetType, curTargetPrice = 0) {
+            const ctx = this._getRRContext(pos, data, targetType);
+            if (!ctx) return null;
+            const { entry, isBuy, refDist } = ctx;
+            const multipliers = [0.5, 1, 2, 3];
+            let liveRatio = null;
+
+            if (Number(curTargetPrice) > 0) {
+                if (targetType === 'tp') {
+                    const rewardDist = isBuy ? (Number(curTargetPrice) - entry) : (entry - Number(curTargetPrice));
+                    if (rewardDist > 0) liveRatio = rewardDist / refDist;
+                } else {
                     const riskDist = isBuy ? (entry - Number(curTargetPrice)) : (Number(curTargetPrice) - entry);
                     if (riskDist > 0) liveRatio = refDist / riskDist;
                 }
@@ -2762,10 +2782,7 @@
 
             const levels = [];
             for (const mult of multipliers) {
-                const raw = targetType === 'tp'
-                    ? (isBuy ? (entry + mult * refDist) : (entry - mult * refDist))
-                    : (isBuy ? (entry - (refDist / mult)) : (entry + (refDist / mult)));
-                const price = this._roundTargetPrice(raw, pos.symbol);
+                const price = this._priceFromRRMultiple(pos, data, targetType, mult);
                 if (!(price > 0)) continue;
                 levels.push({
                     mult,
@@ -2979,10 +2996,21 @@
                             }
                         }
                         if (pending.mode === 'edit') {
-                            const curInp = document.getElementById('tv-target-confirm-bar')?.querySelector('#tv-target-price-input');
+                            const confirmBarEl = document.getElementById('tv-target-confirm-bar');
+                            const curInp = confirmBarEl ? confirmBarEl.querySelector('#tv-target-price-input') : null;
+                            const curRrInp = confirmBarEl ? confirmBarEl.querySelector('#tv-target-rr-input') : null;
                             if (curInp) {
                                 curInp.value = rounded.toFixed(decimals);
-                                try { curInp.focus(); curInp.select(); } catch (_) {}
+                            }
+                            if (curRrInp) {
+                                const rrAfter = this._computeRRGuideTargets(curPos, data, targetType, rounded);
+                                curRrInp.value = (rrAfter && Number.isFinite(rrAfter.liveRatio) && rrAfter.liveRatio > 0)
+                                    ? Number(rrAfter.liveRatio.toFixed(2)).toString()
+                                    : '';
+                            }
+                            const focusTarget = (pending._editFocusField === 'rr' && curRrInp) ? curRrInp : (curInp || curRrInp);
+                            if (focusTarget) {
+                                try { focusTarget.focus(); focusTarget.select(); } catch (_) {}
                             }
                             this._syncRRGuidesForPending(pending);
                         } else {
@@ -3540,7 +3568,7 @@
             const pending = this._pendingTargetConfirm;
             if (pending.status === 'sending') return false;
             if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
-                if (e.target.id === 'tv-target-price-input') {
+                if (e.target.id === 'tv-target-price-input' || e.target.id === 'tv-target-rr-input') {
                     if (e.key === 'Enter') {
                         e.preventDefault();
                         e.stopPropagation();
@@ -3705,17 +3733,36 @@
             if (!pending) return;
             const bar = document.getElementById('tv-target-confirm-bar');
             const input = bar ? bar.querySelector('#tv-target-price-input') : null;
-            if (!input) {
+            const rrInput = bar ? bar.querySelector('#tv-target-rr-input') : null;
+            if (!input && !rrInput) {
                 this._confirmPendingTarget();
                 return;
             }
-            const parsed = Number(String(input.value || '').trim());
             const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
-            const rounded = (parsed === 0) ? 0 : this._roundTargetPrice(parsed, curPos && curPos.symbol);
-            if (!Number.isFinite(parsed) || parsed < 0 || (parsed > 0 && rounded <= 0)) {
-                pending.statusText = 'Enter a valid price (or 0 to remove)';
-                this._renderTargetConfirmBar();
-                return;
+            let rounded = 0;
+            if (pending._editFocusField === 'rr' && rrInput) {
+                const rrVal = Number(String(rrInput.value || '').trim());
+                if (!Number.isFinite(rrVal) || rrVal <= 0) {
+                    pending.statusText = 'Enter R:R > 0 (e.g. 1.5, 2)';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+                const rrPrice = this._priceFromRRMultiple(curPos, pending.data, pending.field, rrVal);
+                if (!(rrPrice > 0)) {
+                    pending.statusText = 'Invalid R:R target';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+                rounded = rrPrice;
+                if (input) input.value = rounded.toFixed(pending.decimals);
+            } else if (input) {
+                const parsed = Number(String(input.value || '').trim());
+                rounded = (parsed === 0) ? 0 : this._roundTargetPrice(parsed, curPos && curPos.symbol);
+                if (!Number.isFinite(parsed) || parsed < 0 || (parsed > 0 && rounded <= 0)) {
+                    pending.statusText = 'Enter a valid price (or 0 to remove)';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
             }
             pending.nextPrice = rounded;
             pending.mode = 'confirm';
@@ -4070,8 +4117,9 @@
                     return `<span style="padding:0 7px;display:inline-flex;align-items:center;">${ticketTag}</span>`;
                 }
                 const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, pending.nextPrice);
+                const targetKind = pending.isTpEdit ? 'TP' : 'SL';
                 const rrBadge = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
-                    ? `<span style="color:${mutedColor};">&middot;</span><span style="color:${badgeColor};font-weight:700;">${rrInfo.liveRatio.toFixed(1)}x</span>`
+                    ? `<span style="color:${mutedColor};">&middot;</span><span id="tv-target-confirm-rr" title="Click to set custom ${targetKind} risk-reward multiple" style="color:${badgeColor};font-weight:700;cursor:pointer;padding:0 2px;border-bottom:1px dashed ${badgeColor};line-height:1.15;">${rrInfo.liveRatio.toFixed(1)}x</span>`
                     : '';
                 if (pending.prevPrice > 0) {
                     return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>${rrBadge}</span>`;
@@ -4207,41 +4255,62 @@
             }
 
             if (pending.mode === 'edit') {
-                const initVal = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : (pending.prevPrice > 0 ? pending.prevPrice.toFixed(pending.decimals) : '');
+                const activeEditPrice = pending.nextPrice > 0 ? pending.nextPrice : (pending.prevPrice > 0 ? pending.prevPrice : 0);
+                const initVal = activeEditPrice > 0 ? activeEditPrice.toFixed(pending.decimals) : '';
+                const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, activeEditPrice);
+                const initRrVal = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
+                    ? Number(rrInfo.liveRatio.toFixed(2)).toString()
+                    : '';
+                const rrInputHtml = rrInfo
+                    ? `<span style="display:inline-flex;align-items:center;gap:2px;margin-right:4px;font-size:10.5px;font-weight:700;color:${badgeColor};"><span style="color:${mutedColor};">x</span><input id="tv-target-rr-input" type="number" step="0.1" min="0.01" inputmode="decimal" value="${initRrVal}" placeholder="R:R" title="Set target by risk-reward multiple (e.g. 1.5, 2, 3)" style="width:44px;height:15px;border:1px solid ${badgeColor};border-radius:2px;padding:0 3px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" /></span>`
+                    : '';
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
                     <span style="padding-left:6px;">${ticketTag}</span>
-                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:78px;height:15px;margin:0 5px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:74px;height:15px;margin:0 4px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    ${rrInputHtml}
                     ${errHint}
                 `;
                 renderActionPair({
                     confirmBg: badgeColor,
                     confirmSvg: iconCheckSvg,
-                    confirmTitle: 'Apply price',
+                    confirmTitle: 'Apply target',
                     undoTitle: 'Discard edit (Esc)'
                 });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 const input = bar.querySelector('#tv-target-price-input');
+                const rrInput = bar.querySelector('#tv-target-rr-input');
                 const btnApply = queryBoth('#tv-target-confirm-apply');
                 const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._applyNumericEditorConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
-                if (input) {
-                    input.oninput = () => {
-                        const parsed = Number(String(input.value || '').trim());
-                        const rounded = (Number.isFinite(parsed) && parsed > 0) ? this._roundTargetPrice(parsed, curPos && curPos.symbol) : 0;
-                        if (rounded > 0 && pending.data && !pending.data.destroyed) {
-                            pending.nextPrice = rounded;
-                            const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
-                            if (activeLine) {
-                                const txt = this._formatTargetDragText(curPos, pending.data, pending.field, rounded);
-                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
-                            }
+                const applyPreviewPrice = (rounded) => {
+                    if (!(rounded > 0) || !pending.data || pending.data.destroyed) return;
+                    pending.nextPrice = rounded;
+                    if (pending.isTpEdit) {
+                        pending.data.pendingTpCancel = false;
+                        pending.data.pendingTpPrice = rounded;
+                    } else {
+                        pending.data.pendingSlCancel = false;
+                        pending.data.pendingSlPrice = rounded;
+                    }
+                    const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
+                    if (activeLine) {
+                        const txt = this._formatTargetDragText(curPos, pending.data, pending.field, rounded);
+                        if (pending.isTpEdit) {
+                            pending.data.lastTp = rounded;
+                            pending.data.lastTpText = txt;
+                        } else {
+                            pending.data.lastSl = rounded;
+                            pending.data.lastSlText = txt;
                         }
-                        this._syncRRGuidesForPending(pending);
-                    };
-                    input.onkeydown = (ev) => {
+                        try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                    }
+                };
+                const bindEditKeys = (el) => {
+                    if (!el) return;
+                    el.onkeydown = (ev) => {
                         if (ev.key === 'Enter') {
                             ev.preventDefault();
                             ev.stopPropagation();
@@ -4252,10 +4321,54 @@
                             this._dismissTargetConfirmBar({ revert: true });
                         }
                     };
+                };
+                if (input) {
+                    input.onfocus = () => { pending._editFocusField = 'price'; };
+                    input.oninput = () => {
+                        pending._editFocusField = 'price';
+                        const rawStr = String(input.value || '').trim();
+                        const parsed = Number(rawStr);
+                        const rounded = (rawStr !== '' && Number.isFinite(parsed) && parsed > 0)
+                            ? this._roundTargetPrice(parsed, curPos && curPos.symbol)
+                            : 0;
+                        if (rounded > 0) {
+                            applyPreviewPrice(rounded);
+                            if (rrInput) {
+                                const nextRr = this._computeRRGuideTargets(curPos, pending.data, pending.field, rounded);
+                                rrInput.value = (nextRr && Number.isFinite(nextRr.liveRatio) && nextRr.liveRatio > 0)
+                                    ? Number(nextRr.liveRatio.toFixed(2)).toString()
+                                    : '';
+                            }
+                        } else if (rrInput && (rawStr === '' || parsed === 0)) {
+                            rrInput.value = '';
+                        }
+                        this._syncRRGuidesForPending(pending);
+                    };
+                    bindEditKeys(input);
+                }
+                if (rrInput) {
+                    rrInput.onfocus = () => { pending._editFocusField = 'rr'; };
+                    rrInput.oninput = () => {
+                        pending._editFocusField = 'rr';
+                        const rawStr = String(rrInput.value || '').trim();
+                        const mult = Number(rawStr);
+                        if (rawStr !== '' && Number.isFinite(mult) && mult > 0) {
+                            const rounded = this._priceFromRRMultiple(curPos, pending.data, pending.field, mult);
+                            if (rounded > 0) {
+                                applyPreviewPrice(rounded);
+                                if (input) input.value = rounded.toFixed(pending.decimals);
+                            }
+                        }
+                        this._syncRRGuidesForPending(pending);
+                    };
+                    bindEditKeys(rrInput);
+                }
+                const initialFocusEl = (pending._editFocusField === 'rr' && rrInput) ? rrInput : (input || rrInput);
+                if (initialFocusEl) {
                     setTimeout(() => {
                         try {
-                            input.focus();
-                            input.select();
+                            initialFocusEl.focus();
+                            initialFocusEl.select();
                         } catch (_) {}
                     }, 0);
                 }
@@ -4307,6 +4420,7 @@
                 if (btnEdit) {
                     btnEdit.onclick = () => {
                         pending.mode = returnEditMode;
+                        pending._editFocusField = 'price';
                         pending.statusText = '';
                         this._renderTargetConfirmBar();
                     };
@@ -4351,12 +4465,26 @@
             this._refreshOrderGroupHighlight();
             this._syncRRGuidesForPending(pending);
 
+            const btnRr = bar.querySelector('#tv-target-confirm-rr');
             const btnEdit = queryBoth('#tv-target-confirm-edit');
             const btnApply = queryBoth('#tv-target-confirm-apply');
             const btnCancel = queryBoth('#tv-target-confirm-cancel');
+            if (btnRr) {
+                btnRr.onclick = (ev) => {
+                    if (ev) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                    }
+                    pending.mode = 'edit';
+                    pending._editFocusField = 'rr';
+                    pending.statusText = '';
+                    this._renderTargetConfirmBar();
+                };
+            }
             if (btnEdit) {
                 btnEdit.onclick = () => {
                     pending.mode = 'edit';
+                    pending._editFocusField = 'price';
                     pending.statusText = '';
                     this._renderTargetConfirmBar();
                 };
