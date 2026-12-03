@@ -3930,54 +3930,28 @@
                     const actRect = (typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
                     const actW = (actRect && actRect.width > 0) ? actRect.width : 48;
                     const dockedTop = Math.max(coords.minTop || 6, Math.round(coords.boxTop));
-                    const canPlaceRight = (coords.badgeRight + actW - 1) <= ((coords.viewRight || 1200) - 4);
+                    // Always dock actions immediately left of native badge ([Info] [Apply | Edit | Undo] [Native])
+                    const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW + 1));
+                    const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
+                    actionsEl.style.top = `${dockedTop}px`;
+                    actionsEl.style.left = `${actLeft}px`;
+                    actionsEl.style.height = hPx;
+                    actionsEl.style.bottom = 'auto';
+                    actionsEl.style.transform = 'none';
+                    actionsEl.style.borderRadius = '0';
+                    actionsEl.style.borderRight = 'none';
+                    actionsEl.style.borderLeft = `1px solid ${actBorderC}`;
+                    actionsEl.style.flexDirection = 'row-reverse';
 
-                    if (canPlaceRight) {
-                        // Left info pill sits flush to left edge of badge; Actions [Undo | Update/Trash] sit flush to right edge right beside main X
-                        const leftX = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - barW + 1));
-                        bar.style.top = `${dockedTop}px`;
-                        bar.style.left = `${leftX}px`;
-                        bar.style.height = hPx;
-                        bar.style.bottom = 'auto';
-                        bar.style.transform = 'none';
-                        bar.style.borderRadius = '3px 0 0 3px';
-                        bar.style.borderRight = 'none';
-                        bar.style.borderLeft = `1px solid ${borderC}`;
-                        bar.style.flexDirection = 'row';
-
-                        actionsEl.style.top = `${dockedTop}px`;
-                        actionsEl.style.left = `${Math.round(coords.badgeRight - 1)}px`;
-                        actionsEl.style.height = hPx;
-                        actionsEl.style.bottom = 'auto';
-                        actionsEl.style.transform = 'none';
-                        actionsEl.style.borderRadius = '0 3px 3px 0';
-                        actionsEl.style.borderLeft = 'none';
-                        actionsEl.style.borderRight = `1px solid ${actBorderC}`;
-                        actionsEl.style.flexDirection = 'row';
-                    } else {
-                        // Narrow right margin fallback: dock actions flush left of badge, info immediately to its left
-                        const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW + 1));
-                        const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
-                        actionsEl.style.top = `${dockedTop}px`;
-                        actionsEl.style.left = `${actLeft}px`;
-                        actionsEl.style.height = hPx;
-                        actionsEl.style.bottom = 'auto';
-                        actionsEl.style.transform = 'none';
-                        actionsEl.style.borderRadius = '0';
-                        actionsEl.style.borderRight = 'none';
-                        actionsEl.style.borderLeft = `1px solid ${actBorderC}`;
-                        actionsEl.style.flexDirection = 'row-reverse';
-
-                        bar.style.top = `${dockedTop}px`;
-                        bar.style.left = `${infoLeft}px`;
-                        bar.style.height = hPx;
-                        bar.style.bottom = 'auto';
-                        bar.style.transform = 'none';
-                        bar.style.borderRadius = '3px 0 0 3px';
-                        bar.style.borderRight = 'none';
-                        bar.style.borderLeft = `1px solid ${borderC}`;
-                        bar.style.flexDirection = 'row';
-                    }
+                    bar.style.top = `${dockedTop}px`;
+                    bar.style.left = `${infoLeft}px`;
+                    bar.style.height = hPx;
+                    bar.style.bottom = 'auto';
+                    bar.style.transform = 'none';
+                    bar.style.borderRadius = '3px 0 0 3px';
+                    bar.style.borderRight = 'none';
+                    bar.style.borderLeft = `1px solid ${borderC}`;
+                    bar.style.flexDirection = 'row';
                     return;
                 }
 
