@@ -2020,10 +2020,15 @@
                     this.applyPositionLineProperties(data.posLine, pos, data);
                 }
 
-                // Take Profit Line (live TP or unconfirmed draft/dragged TP; auto-shows when focused, hovered, or within proximity range)
-                const candidateTp = data.pendingTpCancel
-                    ? Number(pos.tp || 0)
-                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0));
+                const dynRule = this._getDynamicSlRuleForPos(pos);
+                const hideDupTpForDynExit = this._isBrokerTpManagedByDynSl(pos, dynRule, data);
+
+                // Take Profit Line (live TP or unconfirmed draft/dragged TP; suppressed when MT5 TP mirrors an awaiting Dyn Exit line)
+                const candidateTp = hideDupTpForDynExit
+                    ? 0
+                    : (data.pendingTpCancel
+                        ? Number(pos.tp || 0)
+                        : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0)));
                 const effectiveTp = (candidateTp > 0 && this._shouldShowOrderTargets(pos, data, 'tp', candidateTp)) ? candidateTp : 0;
                 if (effectiveTp > 0) {
                     if (!data.tpLine && !data.creatingTp) {
@@ -2032,9 +2037,13 @@
                             data.creatingTp = false;
                             if (!line) return;
                             const latestPos = data.pos || pos;
-                            const latestCandTp = data.pendingTpCancel
-                                ? Number(latestPos.tp || 0)
-                                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(latestPos.tp || 0));
+                            const latestDynRule = this._getDynamicSlRuleForPos(latestPos);
+                            const latestHideDup = this._isBrokerTpManagedByDynSl(latestPos, latestDynRule, data);
+                            const latestCandTp = latestHideDup
+                                ? 0
+                                : (data.pendingTpCancel
+                                    ? Number(latestPos.tp || 0)
+                                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(latestPos.tp || 0)));
                             const latestEffectiveTp = (latestCandTp > 0 && this._shouldShowOrderTargets(latestPos, data, 'tp', latestCandTp)) ? latestCandTp : 0;
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffectiveTp > 0)) {
                                 try { line.remove(); } catch (_) {}
@@ -2113,7 +2122,6 @@
                 }
 
                 // Dynamic (Candle-Close) Stop Loss Line (24/7 bridge rule)
-                const dynRule = this._getDynamicSlRuleForPos(pos);
                 const liveDynPrice = dynRule
                     ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
                         ? Number(dynRule.resolved_exit_price)
@@ -2352,12 +2360,25 @@
             return rem <= (effSpan * 0.30);
         }
 
+        _isBrokerTpManagedByDynSl(pos, rule = null, data = null) {
+            if (!pos) return false;
+            const r = rule || this._getDynamicSlRuleForPos(pos);
+            if (!r || r.state !== 'awaiting_exit_price') return false;
+            const exitPx = Number(r.resolved_exit_price || r.exit_price || 0);
+            const curTp = Number(pos.tp || 0);
+            if (!(exitPx > 0 && curTp > 0)) return false;
+            if (data && (data.pendingTpPrice != null || data.pendingTpCancel)) return false;
+            const tol = Math.pow(10, -(this._getSymbolDecimals(pos.symbol) + 1));
+            return Math.abs(curTp - exitPx) <= tol;
+        }
+
         _getOrderCandidateTargets(pos, data = null) {
             if (!pos) return [];
             const d = data || (this.nativeLines ? this.nativeLines.get(pos.ticket) : null);
-            const tpPrice = d && d.pendingTpCancel ? Number(pos.tp || 0) : (d && d.pendingTpPrice != null ? Number(d.pendingTpPrice) : Number(pos.tp || 0));
-            const slPrice = d && d.pendingSlCancel ? Number(pos.sl || 0) : (d && d.pendingSlPrice != null ? Number(d.pendingSlPrice) : Number(pos.sl || 0));
             const dynRule = this._getDynamicSlRuleForPos(pos);
+            const hideDupTp = this._isBrokerTpManagedByDynSl(pos, dynRule, d);
+            const tpPrice = hideDupTp ? 0 : (d && d.pendingTpCancel ? Number(pos.tp || 0) : (d && d.pendingTpPrice != null ? Number(d.pendingTpPrice) : Number(pos.tp || 0)));
+            const slPrice = d && d.pendingSlCancel ? Number(pos.sl || 0) : (d && d.pendingSlPrice != null ? Number(d.pendingSlPrice) : Number(pos.sl || 0));
             const liveDynPrice = dynRule
                 ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
                     ? Number(dynRule.resolved_exit_price)
@@ -2815,17 +2836,23 @@
         }
 
         _formatDynSlText(pos, rule, overridePrice = null) {
-            const isAwaiting = Boolean(rule && rule.state === 'awaiting_exit_price' && overridePrice == null);
+            const awaitingPx = Number((rule && rule.resolved_exit_price) || 0);
+            const isAwaiting = Boolean(
+                rule &&
+                rule.state === 'awaiting_exit_price' &&
+                (overridePrice == null || (awaitingPx > 0 && Math.abs(Number(overridePrice) - awaitingPx) <= 1e-6))
+            );
             const price = overridePrice != null
                 ? Number(overridePrice)
-                : (isAwaiting && Number(rule && rule.resolved_exit_price) > 0
-                    ? Number(rule.resolved_exit_price)
+                : (isAwaiting && awaitingPx > 0
+                    ? awaitingPx
                     : Number((rule && rule.trigger_price) || 0));
             const tfLabel = this._formatDynTfLabel((rule && rule.timeframe) || this._getDefaultDynamicSlTimeframe(pos).timeframe);
             const pnl = price > 0 ? this._estimatePositionPnlAtPrice(pos, price) : 0;
             const sign = pnl > 0.004 ? '+' : '-';
             if (isAwaiting) {
-                return `${this._getOrderTicketTag(pos)}⚡ Dyn Wait (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                const isTpSynced = this._isBrokerTpManagedByDynSl(pos, rule) || Boolean(rule && Number(rule.broker_tp_synced) > 0);
+                return `${this._getOrderTicketTag(pos)}⚡ ${isTpSynced ? 'Dyn TP' : 'Dyn Wait'} (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const exitTag = (rule && rule.exit_mode === 'specific_price')
                 ? (rule.exit_preset === 'cost_to_cost' ? 'C2C' : (rule.exit_preset === 'last_candle_close' ? 'Close' : (rule.exit_preset === 'initial_entry' ? 'Entry' : (rule.exit_preset === 'initial_trigger' ? 'Trig' : 'Px'))))
