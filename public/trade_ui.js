@@ -1337,6 +1337,7 @@
         _revertBranchDuringPosDrag(session, targetType) {
             const { data, pos } = session;
             if (!data || data.destroyed) return;
+            this._hideRRGuides();
             if (targetType === 'tp') {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;
@@ -1434,6 +1435,7 @@
             session.latestPrice = rounded;
 
             const data = session.data;
+            const curLineObj = nextType === 'tp' ? data.tpLine : data.slLine;
             if (nextType === 'tp') {
                 if (session.startTargetTp > 0 && rounded !== session.startTargetTp) {
                     this._ensureTargetDecoyLine(data, curPos, 'tp');
@@ -1442,7 +1444,7 @@
                 data.pendingTpPrice = rounded;
                 if (data.tpLine) {
                     data.lastTp = rounded;
-                    const txt = this._formatTpText(curPos, rounded);
+                    const txt = this._formatTargetDragText(curPos, data, 'tp', rounded);
                     data.lastTpText = txt;
                     try {
                         data.tpLine.setPrice(rounded);
@@ -1461,7 +1463,7 @@
                 data.pendingSlPrice = rounded;
                 if (data.slLine) {
                     data.lastSl = rounded;
-                    const txt = this._formatSlText(curPos, rounded);
+                    const txt = this._formatTargetDragText(curPos, data, 'sl', rounded);
                     data.lastSlText = txt;
                     try {
                         data.slLine.setPrice(rounded);
@@ -1473,6 +1475,7 @@
                     this._isDraggingTargetLine = true;
                 }
             }
+            this._renderRRGuides(data, curPos, nextType, rounded, { lineObj: curLineObj || data.posLine, clickable: false });
         }
 
         _onPosLineDragEnd(e, iframeDoc) {
@@ -1484,6 +1487,7 @@
             this._isDraggingTargetLine = false;
 
             if (!session.activated || !session.activeTargetType || !(session.latestPrice > 0)) {
+                this._hideRRGuides();
                 return;
             }
 
@@ -2147,6 +2151,15 @@
             return `${this._getOrderTicketTag(pos)}SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
+        _formatTargetDragText(pos, data, targetType, targetPrice) {
+            const base = targetType === 'tp' ? this._formatTpText(pos, targetPrice) : this._formatSlText(pos, targetPrice);
+            const rr = this._computeRRGuideTargets(pos, data, targetType, targetPrice);
+            if (rr && Number.isFinite(rr.liveRatio) && rr.liveRatio > 0) {
+                return `${base} (${rr.liveRatio.toFixed(1)}x)`;
+            }
+            return base;
+        }
+
         _styleOrderTargetLine(lineObj, accentColor) {
             if (!lineObj) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
@@ -2154,17 +2167,23 @@
             const call = (fn, arg) => {
                 if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
             };
+            const setAllModes = (prefix, color) => {
+                call(`${prefix}Color`, color);
+                for (const state of ['ActiveBuy', 'InactiveBuy', 'ActiveSell', 'InactiveSell']) {
+                    call(`${prefix}${state}Color`, color);
+                }
+            };
             try {
-                call('setLineColor', accentColor);
-                call('setBodyBorderColor', accentColor);
-                call('setBodyTextColor', accentColor);
+                setAllModes('setLine', accentColor);
+                setAllModes('setBodyBorder', accentColor);
+                setAllModes('setBodyText', accentColor);
                 call('setBodyBackgroundColor', pillBg);
-                call('setQuantityBackgroundColor', accentColor);
-                call('setQuantityBorderColor', accentColor);
+                setAllModes('setQuantityBackground', accentColor);
+                setAllModes('setQuantityBorder', accentColor);
                 call('setQuantityTextColor', '#ffffff');
-                call('setCancelButtonBorderColor', accentColor);
+                setAllModes('setCancelButtonBorder', accentColor);
                 call('setCancelButtonBackgroundColor', pillBg);
-                call('setCancelButtonIconColor', accentColor);
+                setAllModes('setCancelButtonIcon', accentColor);
             } catch (_) {}
         }
 
@@ -2529,6 +2548,9 @@
                 const bar = document.getElementById('tv-target-confirm-bar');
                 if (!bar || bar.style.display === 'none') return;
                 this._positionTargetConfirmBar(bar, pending);
+                if (pending.status === 'idle') {
+                    this._syncRRGuidesForPending(pending);
+                }
                 this._confirmTrackerRaf = requestAnimationFrame(tick);
             };
             this._confirmTrackerRaf = requestAnimationFrame(tick);
@@ -2652,7 +2674,7 @@
             } catch (_) {}
         }
 
-        _getConfirmBarAnchor(lineObj, barEl = null, opts = {}) {
+        _getLinePaneContext(lineObj) {
             try {
                 if (!lineObj) return null;
                 const metrics = this._getLineCanvasHitMetrics(lineObj);
@@ -2683,9 +2705,348 @@
 
                 const iframeRect = iframe.getBoundingClientRect();
                 const canvasRect = canvas.getBoundingClientRect();
+                const src = lineObj._line;
+                const ps = (src && typeof src.priceScale === 'function') ? src.priceScale() : null;
+                const pv = (src && typeof src.paneViews === 'function') ? (src.paneViews() || [])[0] : null;
+                const firstVal = (ps && typeof ps.mainSource === 'function' && ps.mainSource() && typeof ps.mainSource().firstValue === 'function'
+                    ? ps.mainSource().firstValue()
+                    : null)
+                    ?? (pv && pv._model && pv._model.mainSeries && typeof pv._model.mainSeries().firstValue === 'function'
+                        ? pv._model.mainSeries().firstValue()
+                        : null);
+
+                return {
+                    metrics,
+                    iframeRect,
+                    canvasRect,
+                    paneTop: iframeRect.top + canvasRect.top,
+                    paneLeft: iframeRect.left + canvasRect.left,
+                    paneWidth: canvasRect.width,
+                    paneHeight: canvasRect.height,
+                    ps,
+                    firstVal
+                };
+            } catch (_) {
+                return null;
+            }
+        }
+
+        _computeRRGuideTargets(pos, data, targetType, curTargetPrice = 0) {
+            if (!pos || (targetType !== 'tp' && targetType !== 'sl')) return null;
+            const entry = Number(pos.open_price || 0);
+            if (!(entry > 0)) return null;
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const multipliers = [0.5, 1, 2, 3];
+            let refDist = 0;
+            let liveRatio = null;
+
+            if (targetType === 'tp') {
+                const slRef = (data && data.pendingSlPrice > 0) ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
+                if (!(slRef > 0)) return null;
+                refDist = isBuy ? (entry - slRef) : (slRef - entry);
+                if (!(refDist > 0)) return null;
+                if (Number(curTargetPrice) > 0) {
+                    const rewardDist = isBuy ? (Number(curTargetPrice) - entry) : (entry - Number(curTargetPrice));
+                    if (rewardDist > 0) liveRatio = rewardDist / refDist;
+                }
+            } else {
+                const tpRef = (data && data.pendingTpPrice > 0) ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
+                if (!(tpRef > 0)) return null;
+                refDist = isBuy ? (tpRef - entry) : (entry - tpRef);
+                if (!(refDist > 0)) return null;
+                if (Number(curTargetPrice) > 0) {
+                    const riskDist = isBuy ? (entry - Number(curTargetPrice)) : (Number(curTargetPrice) - entry);
+                    if (riskDist > 0) liveRatio = refDist / riskDist;
+                }
+            }
+
+            const levels = [];
+            for (const mult of multipliers) {
+                const raw = targetType === 'tp'
+                    ? (isBuy ? (entry + mult * refDist) : (entry - mult * refDist))
+                    : (isBuy ? (entry - (refDist / mult)) : (entry + (refDist / mult)));
+                const price = this._roundTargetPrice(raw, pos.symbol);
+                if (!(price > 0)) continue;
+                levels.push({
+                    mult,
+                    label: `${mult}x`,
+                    price,
+                    estPnl: this._estimatePositionPnlAtPrice(pos, price)
+                });
+            }
+            if (levels.length === 0) return null;
+
+            return {
+                targetType,
+                accentColor: targetType === 'tp' ? '#089981' : '#f23645',
+                refDist,
+                liveRatio,
+                levels
+            };
+        }
+
+        _hideRRGuides() {
+            const ov = document.getElementById('tv-rr-guides-overlay');
+            if (ov) ov.style.display = 'none';
+        }
+
+        _renderRRGuides(data, curPos, targetType, curTargetPrice = 0, opts = {}) {
+            const rr = this._computeRRGuideTargets(curPos, data, targetType, curTargetPrice);
+            if (!rr || !rr.levels || rr.levels.length === 0) {
+                this._hideRRGuides();
+                return;
+            }
+            const anchorLine = opts.lineObj || (data && (data.posLine || data.tpLine || data.slLine));
+            const ctx = this._getLinePaneContext(anchorLine);
+            if (!ctx || !ctx.ps || typeof ctx.ps.priceToCoordinate !== 'function' || ctx.firstVal == null) {
+                this._hideRRGuides();
+                return;
+            }
+
+            const ovId = 'tv-rr-guides-overlay';
+            let ov = document.getElementById(ovId);
+            if (!ov) {
+                ov = document.createElement('div');
+                ov.id = ovId;
+                document.body.appendChild(ov);
+            }
+
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const isDark = Boolean(theme && theme.isDark);
+            const decimals = this._getSymbolDecimals(curPos.symbol);
+            const clickable = Boolean(opts.clickable && typeof opts.onSelectPrice === 'function');
+            const isTp = targetType === 'tp';
+            const baseRgb = isTp ? '8, 153, 129' : '242, 54, 69';
+            const pillBg = isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.95)';
+
+            ov.style.cssText = `
+                position: fixed;
+                top: ${Math.round(ctx.paneTop)}px;
+                left: ${Math.round(ctx.paneLeft)}px;
+                width: ${Math.round(ctx.paneWidth)}px;
+                height: ${Math.round(ctx.paneHeight)}px;
+                pointer-events: none;
+                overflow: hidden;
+                z-index: 10032;
+                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+            `;
+            ov.style.display = 'block';
+
+            const mapped = [];
+            for (const lvl of rr.levels) {
+                const rawY = Number(ctx.ps.priceToCoordinate(lvl.price, ctx.firstVal));
+                if (!Number.isFinite(rawY) || rawY < 4 || rawY > ctx.paneHeight - 4) continue;
+                const isNear = Number.isFinite(rr.liveRatio) && Math.abs(rr.liveRatio - lvl.mult) <= 0.06;
+                mapped.push({ ...lvl, y: rawY, isNear });
+            }
+            if (mapped.length === 0) {
+                ov.style.display = 'none';
+                return;
+            }
+
+            // Priority order [1, 2, 3, 0.5] so labels never collide vertically on tight zoom
+            const priority = [1, 2, 3, 0.5];
+            const orderedForLabels = [...mapped].sort((a, b) => priority.indexOf(a.mult) - priority.indexOf(b.mult));
+            const labelYs = [];
+            const showLabelMults = new Set();
+            for (const m of orderedForLabels) {
+                if (labelYs.every(y => Math.abs(y - m.y) >= 20)) {
+                    labelYs.push(m.y);
+                    showLabelMults.add(m.mult);
+                }
+            }
+
+            const htmlParts = [];
+            for (const item of mapped) {
+                const yPx = Math.round(item.y);
+                const lineAlpha = item.isNear ? 0.92 : 0.42;
+                const lineStyle = item.isNear ? '1.5px dashed' : '1px dashed';
+                htmlParts.push(
+                    `<div style="position:absolute;left:0;right:0;top:${yPx}px;height:0;border-top:${lineStyle} rgba(${baseRgb},${lineAlpha});pointer-events:none;"></div>`
+                );
+                if (showLabelMults.has(item.mult)) {
+                    const pnlSign = item.estPnl >= 0 ? '+' : '-';
+                    const pnlStr = `${pnlSign}$${Math.abs(item.estPnl).toFixed(2)}`;
+                    const priceStr = item.price.toFixed(decimals);
+                    const chipTop = Math.max(2, Math.min(Math.round(ctx.paneHeight - 21), yPx - 10));
+                    const activeBorder = item.isNear ? `rgba(${baseRgb}, 1)` : `rgba(${baseRgb}, 0.65)`;
+                    const activeBg = item.isNear ? rr.accentColor : pillBg;
+                    const activeText = item.isNear ? '#ffffff' : rr.accentColor;
+                    const subTextColor = item.isNear ? 'rgba(255,255,255,0.9)' : (isDark ? '#a3a6b1' : '#5d606b');
+                    const ptrCss = clickable ? 'pointer-events:auto;cursor:pointer;' : 'pointer-events:none;';
+                    htmlParts.push(`
+                        <div class="tv-rr-guide-pill" data-rr-price="${item.price}" title="${clickable ? `Click to set ${item.label} (${priceStr})` : `${item.label} target`}" style="
+                            position:absolute;
+                            left:10px;
+                            top:${chipTop}px;
+                            height:19px;
+                            padding:0 6px;
+                            display:inline-flex;
+                            align-items:center;
+                            gap:5px;
+                            border-radius:3px;
+                            border:1px solid ${activeBorder};
+                            background:${activeBg};
+                            color:${activeText};
+                            font-size:10.5px;
+                            font-weight:700;
+                            font-variant-numeric:tabular-nums;
+                            white-space:nowrap;
+                            box-sizing:border-box;
+                            ${ptrCss}
+                        ">
+                            <span>${item.label}</span>
+                            <span style="font-weight:600;color:${subTextColor};">${priceStr}</span>
+                            <span style="font-weight:600;color:${subTextColor};opacity:0.9;">(${pnlStr})</span>
+                        </div>
+                    `);
+                }
+            }
+            ov.innerHTML = htmlParts.join('');
+
+            if (clickable) {
+                const pills = ov.querySelectorAll('.tv-rr-guide-pill');
+                pills.forEach(p => {
+                    p.onclick = (ev) => {
+                        if (ev) {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                        }
+                        const val = Number(p.getAttribute('data-rr-price'));
+                        if (val > 0) opts.onSelectPrice(val);
+                    };
+                });
+            }
+        }
+
+        _syncRRGuidesForPending(pending) {
+            if (!pending || pending.status !== 'idle' || this._isDraggingTargetLine) {
+                this._hideRRGuides();
+                return;
+            }
+            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            const data = pending.data;
+            if (!curPos || !data) {
+                this._hideRRGuides();
+                return;
+            }
+            const decimals = pending.decimals || this._getSymbolDecimals(curPos.symbol);
+
+            if (pending.actionType === 'modify_target') {
+                const targetType = pending.field;
+                if (targetType !== 'tp' && targetType !== 'sl') {
+                    this._hideRRGuides();
+                    return;
+                }
+                const bar = document.getElementById('tv-target-confirm-bar');
+                const edInp = (pending.mode === 'edit' && bar) ? bar.querySelector('#tv-target-price-input') : null;
+                let livePrice = Number(pending.nextPrice || 0);
+                if (edInp) {
+                    const parsed = Number(String(edInp.value || '').trim());
+                    if (Number.isFinite(parsed) && parsed > 0) livePrice = parsed;
+                }
+                if (!(livePrice > 0) && pending.mode !== 'edit') {
+                    this._hideRRGuides();
+                    return;
+                }
+                const lineObj = pending.lineObj || (targetType === 'tp' ? data.tpLine : data.slLine) || data.posLine;
+                this._renderRRGuides(data, curPos, targetType, livePrice, {
+                    lineObj,
+                    clickable: true,
+                    onSelectPrice: (snapPrice) => {
+                        const rounded = this._roundTargetPrice(snapPrice, curPos.symbol);
+                        if (!(rounded > 0)) return;
+                        pending.nextPrice = rounded;
+                        if (targetType === 'tp') {
+                            data.pendingTpCancel = false;
+                            data.pendingTpPrice = rounded;
+                            const activeLine = pending.lineObj || data.tpLine;
+                            if (activeLine && !data.destroyed) {
+                                const txt = this._formatTpText(curPos, rounded);
+                                data.lastTp = rounded;
+                                data.lastTpText = txt;
+                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                            }
+                        } else {
+                            data.pendingSlCancel = false;
+                            data.pendingSlPrice = rounded;
+                            const activeLine = pending.lineObj || data.slLine;
+                            if (activeLine && !data.destroyed) {
+                                const txt = this._formatSlText(curPos, rounded);
+                                data.lastSl = rounded;
+                                data.lastSlText = txt;
+                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                            }
+                        }
+                        if (pending.mode === 'edit') {
+                            const curInp = document.getElementById('tv-target-confirm-bar')?.querySelector('#tv-target-price-input');
+                            if (curInp) {
+                                curInp.value = rounded.toFixed(decimals);
+                                try { curInp.focus(); curInp.select(); } catch (_) {}
+                            }
+                            this._syncRRGuidesForPending(pending);
+                        } else {
+                            pending.mode = 'confirm';
+                            pending.statusText = '';
+                            this._renderTargetConfirmBar();
+                        }
+                    }
+                });
+                return;
+            }
+
+            if (pending.actionType === 'edit_both' && pending.mode === 'edit_both') {
+                const bar = document.getElementById('tv-target-confirm-bar');
+                const tpIn = bar ? bar.querySelector('#tv-prot-inline-tp') : null;
+                const slIn = bar ? bar.querySelector('#tv-prot-inline-sl') : null;
+                const parseVal = (inp, fallback) => {
+                    if (!inp) return Number(fallback || 0);
+                    const n = Number(String(inp.value || '').trim());
+                    return (Number.isFinite(n) && n > 0) ? n : 0;
+                };
+                const tpVal = parseVal(tpIn, curPos.tp);
+                const slVal = parseVal(slIn, curPos.sl);
+                let activeField = pending._activeBothField;
+                if (!activeField) {
+                    activeField = (slVal > 0 && !(tpVal > 0)) ? 'tp' : ((tpVal > 0 && !(slVal > 0)) ? 'sl' : (slVal > 0 ? 'tp' : 'sl'));
+                }
+                const effData = {
+                    ...data,
+                    pos: curPos,
+                    pendingTpPrice: activeField === 'sl' ? tpVal : 0,
+                    pendingSlPrice: activeField === 'tp' ? slVal : 0
+                };
+                const targetCurPrice = activeField === 'tp' ? tpVal : slVal;
+                this._renderRRGuides(effData, curPos, activeField, targetCurPrice, {
+                    lineObj: pending.lineObj || data.posLine,
+                    clickable: true,
+                    onSelectPrice: (snapPrice) => {
+                        const rounded = this._roundTargetPrice(snapPrice, curPos.symbol);
+                        if (!(rounded > 0)) return;
+                        const destInp = activeField === 'tp' ? tpIn : slIn;
+                        if (destInp) {
+                            destInp.value = rounded.toFixed(decimals);
+                            try { destInp.focus(); destInp.select(); } catch (_) {}
+                        }
+                        if (activeField === 'tp') pending.nextTp = rounded;
+                        else pending.nextSl = rounded;
+                        this._syncRRGuidesForPending(pending);
+                    }
+                });
+                return;
+            }
+
+            this._hideRRGuides();
+        }
+
+        _getConfirmBarAnchor(lineObj, barEl = null, opts = {}) {
+            try {
+                const ctx = this._getLinePaneContext(lineObj);
+                if (!ctx) return null;
+                const { metrics, iframeRect, canvasRect, paneLeft, paneWidth, paneHeight } = ctx;
 
                 // Hide bar cleanly if the anchored line has been panned off-screen vertically
-                if (metrics.y < -4 || metrics.y > canvasRect.height + 4) {
+                if (metrics.y < -4 || metrics.y > paneHeight + 4) {
                     return { hidden: true };
                 }
 
@@ -2704,8 +3065,7 @@
                 const lineH = Math.max(20, Math.min(26, Math.round(boxBottom - boxTop) || 21));
                 const barH = (barRect && barRect.height > 0) ? barRect.height : (opts.dock ? lineH : 34);
 
-                const paneLeft = iframeRect.left + canvasRect.left;
-                const paneRight = paneLeft + canvasRect.width;
+                const paneRight = paneLeft + paneWidth;
                 const viewRight = Math.min(paneRight, (window.innerWidth || paneRight));
                 const minLeft = Math.max(6, paneLeft + 6);
                 const minTop = Math.max(6, iframeRect.top + 6);
@@ -2877,7 +3237,7 @@
                         data.pendingTpCancel = false;
                         data.pendingTpPrice = nextPrice;
                         data.lastTp = rawPrice;
-                        const txt = this._formatTpText(curPos, nextPrice);
+                        const txt = this._formatTargetDragText(curPos, data, 'tp', nextPrice);
                         if (data.lastTpText !== txt) {
                             data.lastTpText = txt;
                             try { lineObj.setText(txt); } catch (_) {}
@@ -2886,12 +3246,13 @@
                         data.pendingSlCancel = false;
                         data.pendingSlPrice = nextPrice;
                         data.lastSl = rawPrice;
-                        const txt = this._formatSlText(curPos, nextPrice);
+                        const txt = this._formatTargetDragText(curPos, data, 'sl', nextPrice);
                         if (data.lastSlText !== txt) {
                             data.lastSlText = txt;
                             try { lineObj.setText(txt); } catch (_) {}
                         }
                     }
+                    this._renderRRGuides(data, curPos, targetType, nextPrice, { lineObj, clickable: false });
                 }
             }
 
@@ -3708,10 +4069,14 @@
                     // Native pill already shows "SL Remove?" / "TP Remove?"; only show Order ID here
                     return `<span style="padding:0 7px;display:inline-flex;align-items:center;">${ticketTag}</span>`;
                 }
+                const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, pending.nextPrice);
+                const rrBadge = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
+                    ? `<span style="color:${mutedColor};">&middot;</span><span style="color:${badgeColor};font-weight:700;">${rrInfo.liveRatio.toFixed(1)}x</span>`
+                    : '';
                 if (pending.prevPrice > 0) {
-                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span></span>`;
+                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>${rrBadge}</span>`;
                 }
-                return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>`;
+                return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span>${rrBadge}</span>`;
             };
 
             const targetKindLabel = isEditBoth ? 'SL / TP' : (pending.isTpEdit ? 'TP' : 'SL');
@@ -3730,6 +4095,7 @@
 
             if (isSending) {
                 actionsEl.style.display = 'none';
+                this._hideRRGuides();
                 const shortVia = String(pending.statusText || '').includes('WS') || String(pending.statusText || '').includes('WebSocket')
                     ? 'WS…'
                     : 'Sending…';
@@ -3747,6 +4113,7 @@
 
             if (isDone) {
                 actionsEl.style.display = 'none';
+                this._hideRRGuides();
                 const m = String(pending.statusText || '').match(/(\d+ms)/);
                 const shortDone = m ? `✓ ${m[1]}` : '✓ Done';
                 bar.innerHTML = `
@@ -3763,6 +4130,7 @@
 
             if (isErr) {
                 actionsEl.style.display = 'none';
+                this._hideRRGuides();
                 bar.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="Dismiss" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
                     <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
@@ -3800,8 +4168,16 @@
                 const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._applyInlineBothConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
-                const bindKey = (inp) => {
+                const bindKey = (inp, fieldName) => {
                     if (!inp) return;
+                    inp.onfocus = () => {
+                        pending._activeBothField = fieldName;
+                        this._syncRRGuidesForPending(pending);
+                    };
+                    inp.oninput = () => {
+                        pending._activeBothField = fieldName;
+                        this._syncRRGuidesForPending(pending);
+                    };
                     inp.onkeydown = (ev) => {
                         if (ev.key === 'Enter') {
                             ev.preventDefault();
@@ -3814,9 +4190,11 @@
                         }
                     };
                 };
-                bindKey(tpInput);
-                bindKey(slInput);
-                const focusTarget = (slInit || !tpInit) ? (slInput || tpInput) : tpInput;
+                bindKey(tpInput, 'tp');
+                bindKey(slInput, 'sl');
+                const focusTarget = (slInit && !tpInit) ? tpInput : ((tpInit && !slInit) ? (slInput || tpInput) : (slInput || tpInput));
+                pending._activeBothField = (focusTarget === slInput) ? 'sl' : 'tp';
+                this._syncRRGuidesForPending(pending);
                 if (focusTarget) {
                     setTimeout(() => {
                         try {
@@ -3850,6 +4228,19 @@
                 if (btnApply) btnApply.onclick = () => this._applyNumericEditorConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
                 if (input) {
+                    input.oninput = () => {
+                        const parsed = Number(String(input.value || '').trim());
+                        const rounded = (Number.isFinite(parsed) && parsed > 0) ? this._roundTargetPrice(parsed, curPos && curPos.symbol) : 0;
+                        if (rounded > 0 && pending.data && !pending.data.destroyed) {
+                            pending.nextPrice = rounded;
+                            const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
+                            if (activeLine) {
+                                const txt = this._formatTargetDragText(curPos, pending.data, pending.field, rounded);
+                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                            }
+                        }
+                        this._syncRRGuidesForPending(pending);
+                    };
                     input.onkeydown = (ev) => {
                         if (ev.key === 'Enter') {
                             ev.preventDefault();
@@ -3868,6 +4259,7 @@
                         } catch (_) {}
                     }, 0);
                 }
+                this._syncRRGuidesForPending(pending);
                 return;
             }
 
@@ -3907,6 +4299,7 @@
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 this._refreshOrderGroupHighlight();
+                this._syncRRGuidesForPending(pending);
 
                 const btnEdit = queryBoth('#tv-target-confirm-edit');
                 const btnApply = queryBoth('#tv-target-confirm-apply');
@@ -3956,6 +4349,7 @@
             this._positionTargetConfirmBar(bar, pending);
             this._startConfirmAnchorTracker();
             this._refreshOrderGroupHighlight();
+            this._syncRRGuidesForPending(pending);
 
             const btnEdit = queryBoth('#tv-target-confirm-edit');
             const btnApply = queryBoth('#tv-target-confirm-apply');
@@ -4039,6 +4433,7 @@
         _dismissTargetConfirmBar({ revert = true } = {}) {
             this._isDraggingTargetLine = false;
             this._stopConfirmAnchorTracker();
+            this._hideRRGuides();
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
                 this._confirmAutoHideTimer = null;
@@ -4548,6 +4943,7 @@
             this._hoveredOrderTicket = null;
             this._hoveredLineTarget = null;
             this._hideLineHoverProjection();
+            this._hideRRGuides();
             this._refreshOrderGroupHighlight();
             this._lineEpoch++;
             for (const [ticket, data] of this.nativeLines.entries()) {
