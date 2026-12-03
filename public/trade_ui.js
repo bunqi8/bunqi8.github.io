@@ -2224,14 +2224,21 @@
                     data._groupVisKey = null;
                 }
 
-                // Projected Next-TP preview line for known Dyn SL specific exit prices (Entry / C2C / Trigger / Custom)
+                // Projected Next-TP preview line: ONLY shown while editing Dynamic SL or once set as TP after a trigger
                 const activePendForPos = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(pos.ticket))
                     ? this._pendingTargetConfirm
                     : null;
                 const projInfo = this._resolveProjectedDynTp(pos, dynRule, activePendForPos);
                 const candidateProjTp = (projInfo && projInfo.mode === 'known_price' && projInfo.price > 0) ? projInfo.price : 0;
-                const isConfirmingDynForPos = Boolean(activePendForPos && (activePendForPos.actionType === 'modify_dyn_sl' || activePendForPos.slMode === 'dyn'));
-                const effectiveProjTp = (candidateProjTp > 0 && (isConfirmingDynForPos || this._shouldShowOrderTargets(pos, data, 'tp', candidateProjTp) || effectiveDynSl > 0))
+                const isConfirmingDynForPos = Boolean(
+                    activePendForPos &&
+                    activePendForPos.status !== 'done' &&
+                    !activePendForPos.isDelete &&
+                    Number(activePendForPos.nextPrice || 0) > 0 &&
+                    (activePendForPos.actionType === 'modify_dyn_sl' || activePendForPos.slMode === 'dyn')
+                );
+                const isTriggeredDynTp = Boolean(projInfo && projInfo.fromTriggeredTp);
+                const effectiveProjTp = (candidateProjTp > 0 && (isConfirmingDynForPos || (isTriggeredDynTp && this._shouldShowOrderTargets(pos, data, 'tp', candidateProjTp))))
                     ? candidateProjTp
                     : 0;
                 if (effectiveProjTp > 0) {
@@ -2247,8 +2254,15 @@
                                 : null;
                             const latestProj = this._resolveProjectedDynTp(latestPos, latestRule, latestPend);
                             const latestProjPx = (latestProj && latestProj.mode === 'known_price' && latestProj.price > 0) ? latestProj.price : 0;
-                            const latestConfirmDyn = Boolean(latestPend && (latestPend.actionType === 'modify_dyn_sl' || latestPend.slMode === 'dyn'));
-                            const latestEffProj = (latestProjPx > 0 && (latestConfirmDyn || this._shouldShowOrderTargets(latestPos, data, 'tp', latestProjPx) || Boolean(data.dynSlLine)))
+                            const latestConfirmDyn = Boolean(
+                                latestPend &&
+                                latestPend.status !== 'done' &&
+                                !latestPend.isDelete &&
+                                Number(latestPend.nextPrice || 0) > 0 &&
+                                (latestPend.actionType === 'modify_dyn_sl' || latestPend.slMode === 'dyn')
+                            );
+                            const latestTriggeredTp = Boolean(latestProj && latestProj.fromTriggeredTp);
+                            const latestEffProj = (latestProjPx > 0 && (latestConfirmDyn || (latestTriggeredTp && this._shouldShowOrderTargets(latestPos, data, 'tp', latestProjPx))))
                                 ? latestProjPx
                                 : 0;
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffProj > 0)) {
@@ -2970,26 +2984,52 @@
             if (!pos) return null;
             const isPendDyn = Boolean(
                 pending &&
+                pending.status !== 'done' &&
+                !pending.isDelete &&
+                Number(pending.nextPrice || 0) > 0 &&
                 String(pending.ticket) === String(pos.ticket) &&
                 (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn')
             );
-            if (!isPendDyn && (!dynRule || dynRule.state !== 'armed')) return null;
+            const resolvedExitPx = Number((dynRule && (dynRule.resolved_exit_price || dynRule.exit_price)) || 0);
+            const isTriggeredTp = Boolean(
+                dynRule &&
+                dynRule.state === 'awaiting_exit_price' &&
+                dynRule.exit_mode === 'specific_price' &&
+                resolvedExitPx > 0 &&
+                (this._isBrokerTpManagedByDynSl(pos, dynRule) || Number(dynRule.broker_tp_synced || 0) > 0)
+            );
+            if (!isPendDyn && !isTriggeredTp) return null;
 
-            const exitMode = isPendDyn ? pending.dynExitMode : dynRule.exit_mode;
+            if (!isPendDyn && isTriggeredTp) {
+                const roundExit = this._roundTargetPrice(resolvedExitPx, pos.symbol);
+                if (!(roundExit > 0)) return null;
+                const preset = dynRule.exit_preset || 'custom';
+                const tagMap = {
+                    last_candle_close: 'Close',
+                    initial_entry: 'Entry',
+                    cost_to_cost: 'C2C',
+                    initial_trigger: 'Trig'
+                };
+                return {
+                    mode: 'known_price',
+                    price: roundExit,
+                    preset,
+                    tag: tagMap[preset] || 'Custom',
+                    sameAsTrig: false,
+                    fromTriggeredTp: true
+                };
+            }
+
+            const exitMode = pending.dynExitMode;
             if (exitMode !== 'specific_price') return null;
 
-            const exitPreset = isPendDyn
-                ? (pending.dynExitPreset || 'last_candle_close')
-                : (dynRule.exit_preset || 'custom');
-
+            const exitPreset = pending.dynExitPreset || 'last_candle_close';
             if (exitPreset === 'last_candle_close') {
                 return { mode: 'dynamic_close', price: 0, preset: exitPreset, tag: 'Close', sameAsTrig: false };
             }
 
-            const trigPx = isPendDyn
-                ? Number(pending.nextPrice || 0)
-                : Number(dynRule.trigger_price || 0);
-            if (!(trigPx > 0) && isPendDyn) return null;
+            const trigPx = Number(pending.nextPrice || 0);
+            if (!(trigPx > 0)) return null;
 
             let projPx = 0;
             let tag = 'Custom';
@@ -3003,9 +3043,7 @@
                 projPx = this._roundTargetPrice(trigPx, pos.symbol);
                 tag = 'Trig';
             } else {
-                const customPx = isPendDyn
-                    ? Number(pending.dynExitPrice || 0)
-                    : Number(dynRule.resolved_exit_price || dynRule.exit_price || 0);
+                const customPx = Number(pending.dynExitPrice || 0);
                 projPx = customPx > 0 ? this._roundTargetPrice(customPx, pos.symbol) : 0;
                 tag = 'Custom';
             }
@@ -3015,7 +3053,8 @@
                 price: projPx,
                 preset: exitPreset,
                 tag,
-                sameAsTrig: Boolean(trigPx > 0 && Math.abs(projPx - trigPx) <= 1e-6)
+                sameAsTrig: Boolean(trigPx > 0 && Math.abs(projPx - trigPx) <= 1e-6),
+                fromTriggeredTp: false
             };
         }
 
@@ -6562,9 +6601,9 @@
                 }
                 const via = isDelete ? 'Removed' : `Armed ${this._formatDynTfLabel(pending.dynTf)}`;
                 this.logActivity('Dynamic SL', `Ticket #${curPos.ticket} ${via}${!isDelete ? ` @ ${nextPrice}` : ''}`);
-                this.syncNativeChartLines();
                 pending.status = 'done';
                 pending.statusText = isDelete ? '✓ Removed' : '✓ Armed';
+                this.syncNativeChartLines();
                 this._renderTargetConfirmBar();
                 this._confirmAutoHideTimer = setTimeout(() => {
                     if (this._pendingTargetConfirm === pending) {
@@ -7151,13 +7190,16 @@
 
             if (!data.projTpConfigured) {
                 data.projTpConfigured = true;
+                const projTip = projInfo.fromTriggeredTp
+                    ? "Dynamic SL triggered — exit price synced as active Take Profit on MT5"
+                    : "Projected Next TP when Dynamic SL triggers on candle close (NOT an active MT5 TP yet)";
                 projLine
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(2) // Dotted read-only forecast line
                     .setLineWidth(1)
                     .setExtendLeft(true)
-                    .setModifyTooltip("Projected Next TP when Dynamic SL triggers on candle close (NOT an active MT5 TP yet)")
-                    .setTooltip("Projected Next TP when Dynamic SL triggers on candle close (NOT an active MT5 TP yet)")
+                    .setModifyTooltip(projTip)
+                    .setTooltip(projTip)
                     .setCancellable(false)
                     .setEditable(false);
             }
