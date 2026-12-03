@@ -4118,8 +4118,9 @@
                 }
                 const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, pending.nextPrice);
                 const targetKind = pending.isTpEdit ? 'TP' : 'SL';
+                const rrTintBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.05)';
                 const rrBadge = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
-                    ? `<span style="color:${mutedColor};">&middot;</span><span id="tv-target-confirm-rr" title="Click to set custom ${targetKind} risk-reward multiple" style="color:${badgeColor};font-weight:700;cursor:pointer;padding:0 2px;border-bottom:1px dashed ${badgeColor};line-height:1.15;">${rrInfo.liveRatio.toFixed(1)}x</span>`
+                    ? `<span style="color:${mutedColor};">&middot;</span><button id="tv-target-confirm-rr" type="button" title="Click to type custom ${targetKind} risk-reward multiple" style="color:${badgeColor};font-weight:700;font-size:10.5px;font-variant-numeric:tabular-nums;cursor:pointer;padding:0 4px;height:15px;display:inline-flex;align-items:center;border:1px solid ${dividerColor};border-radius:2px;background:${rrTintBg};user-select:none;-webkit-user-select:none;line-height:1;outline:none;">${rrInfo.liveRatio.toFixed(1)}x</button>`
                     : '';
                 if (pending.prevPrice > 0) {
                     return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>${rrBadge}</span>`;
@@ -4470,7 +4471,7 @@
             const btnApply = queryBoth('#tv-target-confirm-apply');
             const btnCancel = queryBoth('#tv-target-confirm-cancel');
             if (btnRr) {
-                btnRr.onclick = (ev) => {
+                const openRrEdit = (ev) => {
                     if (ev) {
                         ev.preventDefault();
                         ev.stopPropagation();
@@ -4480,6 +4481,9 @@
                     pending.statusText = '';
                     this._renderTargetConfirmBar();
                 };
+                btnRr.onmousedown = (ev) => { if (ev) ev.preventDefault(); };
+                btnRr.onclick = openRrEdit;
+                btnRr.ondblclick = openRrEdit;
             }
             if (btnEdit) {
                 btnEdit.onclick = () => {
