@@ -2059,8 +2059,10 @@
             if (!pos) return '';
             const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
             if (multiCount <= 1) return '';
+            const group = this._getOrderGroupTheme(pos.ticket);
             const raw = String(pos.ticket || '');
             const shortId = raw.length > 4 ? raw.slice(-4) : raw;
+            if (group && group.dot && shortId) return `${group.dot} #${shortId} `;
             return shortId ? `#${shortId} ` : '';
         }
 
@@ -2316,11 +2318,19 @@
             return `rgba(${r}, ${g}, ${b}, ${Math.max(0.05, Math.min(1, a)).toFixed(2)})`;
         }
 
-        _getOrderGroupColor(ticket) {
-            const palette = ['#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1', '#14b8a6'];
+        _getOrderGroupTheme(ticket) {
+            const themes = [
+                { color: '#f97316', dot: '🟠' },
+                { color: '#a855f7', dot: '🟣' },
+                { color: '#eab308', dot: '🟡' },
+                { color: '#3b82f6', dot: '🔵' },
+                { color: '#92400e', dot: '🟤' },
+                { color: '#06b6d4', dot: '🔷' },
+                { color: '#f59e0b', dot: '🔶' }
+            ];
             if (!this._orderGroupColorMap) this._orderGroupColorMap = new Map();
             const key = String(ticket ?? '');
-            if (!key) return palette[0];
+            if (!key) return themes[0];
 
             // Evict closed tickets only when active positions are tracked
             if (this.nativeLines && this.nativeLines.size > 0) {
@@ -2332,22 +2342,44 @@
             }
             if (this._orderGroupColorMap.has(key)) return this._orderGroupColorMap.get(key);
 
-            const used = new Set(this._orderGroupColorMap.values());
-            let chosen = palette.find(c => !used.has(c));
+            const usedColors = new Set(Array.from(this._orderGroupColorMap.values()).map(v => v.color));
+            let chosen = themes.find(t => !usedColors.has(t.color));
             if (!chosen) {
-                chosen = palette[this._orderGroupColorMap.size % palette.length];
+                chosen = themes[this._orderGroupColorMap.size % themes.length];
             }
             this._orderGroupColorMap.set(key, chosen);
             return chosen;
         }
 
+        _getOrderGroupColor(ticket) {
+            return this._getOrderGroupTheme(ticket).color;
+        }
+
+        _forceLineRedraw(adapter) {
+            if (!adapter) return;
+            try {
+                // Calling setText(getText()) executes TradingView's native updateAllViewsAndRedraw(sourceChangeEvent(id))
+                if (typeof adapter.getText === 'function' && typeof adapter.setText === 'function') {
+                    adapter.setText(adapter.getText());
+                    return;
+                }
+                const src = adapter._line;
+                if (src && typeof src.updateAllViewsAndRedraw === 'function') {
+                    src.updateAllViewsAndRedraw({ sourceId: typeof src.id === 'function' ? src.id() : '', type: 'source-changed' });
+                }
+            } catch (_) {}
+        }
+
         _styleOrderTargetLine(lineObj, accentColor, opacity = 1) {
             if (!lineObj) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
-            const pillBg = theme && theme.isDark ? '#1e222d' : '#ffffff';
+            const isDark = Boolean(theme && theme.isDark);
+            const pillBg = opacity < 1
+                ? (isDark ? 'rgba(30, 34, 45, 0.55)' : 'rgba(255, 255, 255, 0.55)')
+                : (isDark ? '#1e222d' : '#ffffff');
             const fgColor = this._hexWithAlpha(accentColor, opacity);
-            const txtColor = opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.32, opacity)) : accentColor;
-            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.78)' : '#ffffff';
+            const txtColor = opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.30, opacity)) : accentColor;
+            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.72)' : '#ffffff';
             const call = (fn, arg) => {
                 if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
             };
@@ -2374,13 +2406,16 @@
         _stylePositionLine(posLine, isBuy, opacity = 1) {
             if (!posLine) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
-            const pillBg = theme && theme.isDark ? '#1e222d' : '#ffffff';
+            const isDark = Boolean(theme && theme.isDark);
+            const pillBg = opacity < 1
+                ? (isDark ? 'rgba(30, 34, 45, 0.55)' : 'rgba(255, 255, 255, 0.55)')
+                : (isDark ? '#1e222d' : '#ffffff');
             const baseHex = isBuy ? '#2962ff' : '#f23645';
             const fgColor = this._hexWithAlpha(baseHex, opacity);
-            const posText = this._hexWithAlpha('#089981', opacity < 1 ? Math.max(0.32, opacity) : 1);
-            const negText = this._hexWithAlpha('#f23645', opacity < 1 ? Math.max(0.32, opacity) : 1);
-            const neuText = this._hexWithAlpha('#787b86', opacity < 1 ? Math.max(0.32, opacity) : 1);
-            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.78)' : '#ffffff';
+            const posText = this._hexWithAlpha('#089981', opacity < 1 ? Math.max(0.30, opacity) : 1);
+            const negText = this._hexWithAlpha('#f23645', opacity < 1 ? Math.max(0.30, opacity) : 1);
+            const neuText = this._hexWithAlpha('#787b86', opacity < 1 ? Math.max(0.30, opacity) : 1);
+            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.72)' : '#ffffff';
             const side = isBuy ? 'Buy' : 'Sell';
             const call = (fn, arg) => {
                 if (typeof posLine[fn] === 'function') posLine[fn](arg);
@@ -2570,23 +2605,34 @@
             }
         }
 
+        _isMainChartCanvasTarget(target) {
+            if (!target || String(target.tagName).toUpperCase() !== 'CANVAS') return false;
+            try {
+                const chart = window.tvWidget
+                    ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                    : null;
+                const paneWidgets = chart && chart._chartWidget && chart._chartWidget._paneWidgets;
+                if (Array.isArray(paneWidgets) && paneWidgets.length > 0) {
+                    const mainPw = paneWidgets[0];
+                    // TradingView dispatches mouse events on _topCanvasBinding.canvasElement while pw.canvas() returns bottom canvas;
+                    // pw.hasCanvas(target) checks both.
+                    if (typeof mainPw.hasCanvas === 'function') return mainPw.hasCanvas(target);
+                    return mainPw._canvas === target
+                        || (typeof mainPw.canvas === 'function' && mainPw.canvas() === target)
+                        || (mainPw._topCanvasBinding && mainPw._topCanvasBinding.canvasElement === target)
+                        || (mainPw._canvasBinding && mainPw._canvasBinding.canvasElement === target);
+                }
+            } catch (_) {}
+            return true;
+        }
+
         _onChartHoverForGroup(e, iframeDoc) {
             try {
                 if (!e || (this._posDragSession && this._posDragSession.activated) || this._isDraggingTargetLine) {
                     this._hideLineHoverProjection();
                     return;
                 }
-                if (!this.nativeLines || this.nativeLines.size === 0 || !e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') {
-                    this._hoveredLineTarget = null;
-                    this._hideLineHoverProjection();
-                    if (this._hoveredOrderTicket != null) {
-                        this._hoveredOrderTicket = null;
-                        this._refreshOrderGroupHighlight(iframeDoc);
-                    }
-                    return;
-                }
-                const mainCanvas = this._getMainChartPaneCanvas(iframeDoc);
-                if (mainCanvas && e.target !== mainCanvas) {
+                if (!this.nativeLines || this.nativeLines.size === 0 || !this._isMainChartCanvasTarget(e.target)) {
                     this._hoveredLineTarget = null;
                     this._hideLineHoverProjection();
                     if (this._hoveredOrderTicket != null) {
@@ -2641,7 +2687,7 @@
 
                 // Pass 2: if not hovering over a pill, match hovering anywhere along a horizontal line
                 if (foundTicket === null && localX >= 0 && localX <= rect.width) {
-                    let bestDist = 6.5;
+                    let bestDist = 7;
                     for (const [ticket, data] of this.nativeLines.entries()) {
                         if (!data || data.destroyed) continue;
                         for (const adapter of [data.posLine, data.tpLine, data.slLine]) {
@@ -2674,11 +2720,8 @@
                     if (this._hoveredOrderTicket !== foundTicket) {
                         this._hoveredOrderTicket = foundTicket;
                         this._refreshOrderGroupHighlight(iframeDoc);
-                    } else {
-                        this._renderOrderGroupTags(iframeDoc, foundTicket);
-                        if (foundTicket != null) {
-                            this._renderOrderGroupBracket(iframeDoc, foundTicket);
-                        }
+                    } else if (foundTicket != null) {
+                        this._renderOrderGroupBracket(iframeDoc, foundTicket);
                     }
                 }
             } catch (_) {}
@@ -2699,7 +2742,7 @@
                 const isFocused = Boolean(multi && activeTicket != null && String(ticket) === String(activeTicket));
                 const isDimmed = Boolean(multi && activeTicket != null && !isFocused);
                 const width = isFocused ? 2 : 1;
-                const opacity = isDimmed ? 0.25 : 1;
+                const opacity = isDimmed ? 0.20 : 1;
                 const visKey = `${width}:${opacity}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
@@ -2709,20 +2752,25 @@
                         if (data.posLine) {
                             if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
                             this._stylePositionLine(data.posLine, isBuy, opacity);
+                            this._forceLineRedraw(data.posLine);
                         }
                         if (data.tpLine) {
                             if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(width);
                             this._styleOrderTargetLine(data.tpLine, '#089981', opacity);
+                            this._forceLineRedraw(data.tpLine);
                         }
                         if (data.slLine) {
                             if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(width);
                             this._styleOrderTargetLine(data.slLine, '#f23645', opacity);
+                            this._forceLineRedraw(data.slLine);
                         }
                     } catch (_) {}
                 }
             }
-            this._renderOrderGroupTags(iframeDocOverride, activeTicket);
-            this._renderOrderGroupBracket(iframeDocOverride, activeTicket);
+            const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
+            const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
+            if (oldTags) oldTags.style.display = 'none';
+            this._renderOrderGroupBracket(iframeDoc, activeTicket);
         }
 
         _resolveIframeDoc(iframeDocOverride = null) {
@@ -2753,74 +2801,6 @@
                 }
             } catch (_) {}
             return iframeDoc ? iframeDoc.querySelector('canvas') : null;
-        }
-
-        _renderOrderGroupTags(iframeDocOverride = null, activeTicket = null) {
-            try {
-                const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
-                if (!iframeDoc) return;
-
-                let container = iframeDoc.getElementById('tv-order-group-tags');
-                if (!this.nativeLines || this.nativeLines.size <= 1) {
-                    if (container) {
-                        container.style.display = 'none';
-                        container._lastSig = '';
-                    }
-                    return;
-                }
-
-                let firstMetrics = null;
-                for (const data of this.nativeLines.values()) {
-                    if (!data || data.destroyed) continue;
-                    firstMetrics = this._getLineCanvasHitMetrics(data.posLine || data.tpLine || data.slLine);
-                    if (firstMetrics) break;
-                }
-                const canvas = this._getMainChartPaneCanvas(iframeDoc, firstMetrics);
-                const cRect = canvas && typeof canvas.getBoundingClientRect === 'function'
-                    ? canvas.getBoundingClientRect()
-                    : { top: 0, left: 0, width: 800, height: 500 };
-
-                const tags = [];
-                for (const [ticket, data] of this.nativeLines.entries()) {
-                    if (!data || data.destroyed) continue;
-                    const color = this._getOrderGroupColor(ticket);
-                    const isDimmed = Boolean(activeTicket != null && String(ticket) !== String(activeTicket));
-                    const opacity = isDimmed ? 0.28 : 1;
-
-                    for (const adapter of [data.posLine, data.tpLine, data.slLine]) {
-                        if (!adapter) continue;
-                        const m = this._getLineCanvasHitMetrics(adapter);
-                        const c = m && m.cache;
-                        if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.top) || !Number.isFinite(c.bottom)) continue;
-                        if (c.bottom < 2 || c.top > cRect.height - 2) continue;
-                        const topPx = Math.round(cRect.top + c.top);
-                        const leftPx = Math.round(cRect.left + c.left);
-                        const hPx = Math.max(4, Math.round(c.bottom - c.top));
-                        tags.push({ topPx, leftPx, hPx, color, opacity });
-                    }
-                }
-
-                if (tags.length === 0) {
-                    if (container) {
-                        container.style.display = 'none';
-                        container._lastSig = '';
-                    }
-                    return;
-                }
-
-                if (!container) {
-                    container = iframeDoc.createElement('div');
-                    container.id = 'tv-order-group-tags';
-                    iframeDoc.body.appendChild(container);
-                }
-                container.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:9991;';
-
-                const sig = tags.map(t => `${t.leftPx},${t.topPx},${t.hPx},${t.color},${t.opacity}`).join('|');
-                if (container._lastSig === sig && container.style.display === 'block') return;
-                container._lastSig = sig;
-                container.style.display = 'block';
-                container.innerHTML = tags.map(t => `<div style="position:fixed;left:${t.leftPx}px;top:${t.topPx}px;width:4px;height:${t.hPx}px;border-radius:2px 0 0 2px;background:${t.color};opacity:${t.opacity};"></div>`).join('');
-            } catch (_) {}
         }
 
         _renderOrderGroupBracket(iframeDocOverride = null, activeTicket = null) {
