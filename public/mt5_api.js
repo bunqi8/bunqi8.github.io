@@ -435,6 +435,7 @@
                 if (changed) {
                     console.log(`[MT5API] 🔄 Auto-Discovery: Updated ${ep.name} endpoint URL from Gist.`);
                     ep.url = clean;
+                    ep._lastUrlChangedAt = Date.now();
                 }
                 if (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken) {
                     ep.shieldToken = vaultData.shield_token;
@@ -453,7 +454,7 @@
                     this.saveConfig();
                     this.reconnectWebSocket(ep.id);
                     if (testEndpoint) {
-                        await this.testSingleEndpoint(ep.id);
+                        await this.testSingleEndpoint(ep.id, false, { waitForTunnel: true });
                     }
                 }
                 ep._gistErrBackoff = 3000;
@@ -934,18 +935,67 @@
             this.reconnectWebSocket();
         }
 
-        async testSingleEndpoint(endpointId, retry = false) {
+        async testSingleEndpoint(endpointId, retry = false, opts = {}) {
             const ep = this.endpoints.find(e => e.id === endpointId);
             if (!ep) return { success: false, error: 'Endpoint not found' };
-            const start = performance.now();
+
+            const isFreshQuickTunnel = Boolean(
+                opts.waitForTunnel ||
+                (ep._lastUrlChangedAt && (Date.now() - ep._lastUrlChangedAt) < 45000 && String(ep.url || '').includes('trycloudflare.com'))
+            );
+            const maxWarmupAttempts = isFreshQuickTunnel ? 5 : 1; // Up to ~12-15s across fresh DNS/tunnel warmup
+            let lastErr = null;
+            let data = null;
+            let ping = 0;
+
+            for (let attempt = 1; attempt <= maxWarmupAttempts; attempt++) {
+                const start = performance.now();
+                try {
+                    const res = await fetch(`${ep.url}/health`, {
+                        headers: this.getReqHeaders(ep),
+                        signal: AbortSignal.timeout(5000)
+                    });
+                    if (!res.ok) {
+                        const transientHttp = isFreshQuickTunnel && (res.status === 502 || res.status === 503 || res.status === 530);
+                        if (transientHttp && attempt < maxWarmupAttempts) {
+                            await new Promise(r => setTimeout(r, 2500));
+                            continue;
+                        }
+                        throw new Error(`HTTP ${res.status}`);
+                    }
+                    data = await res.json();
+                    ping = Math.round(performance.now() - start);
+                    lastErr = null;
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    const errMsg = String((err && err.message) || err || '');
+                    const isNetworkOrTimeout = /fetch|network|timeout|abort/i.test(errMsg) || (err && (err.name === 'TypeError' || err.name === 'TimeoutError'));
+                    if (isFreshQuickTunnel && isNetworkOrTimeout && attempt < maxWarmupAttempts) {
+                        await new Promise(r => setTimeout(r, 2500));
+                        continue;
+                    }
+                    break;
+                }
+            }
+
+            if (lastErr) {
+                // If offline and bridge has Gist configured, attempt Auto-Discovery recovery
+                if (ep.gistId && !retry) {
+                    try {
+                        const sync = await this.syncEndpointFromGist(endpointId);
+                        if (sync.success && sync.changed) {
+                            return this.testSingleEndpoint(endpointId, true, { waitForTunnel: true });
+                        }
+                    } catch (_) {}
+                }
+                ep.status = 'offline';
+                ep.error = lastErr.message;
+                this.saveConfig();
+                return { success: false, error: lastErr.message };
+            }
+
             try {
-                const res = await fetch(`${ep.url}/health`, {
-                    headers: this.getReqHeaders(ep),
-                    signal: AbortSignal.timeout(8000)
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const data = await res.json();
-                const ping = Math.round(performance.now() - start);
                 ep.ping = ping;
                 ep.status = 'online';
                 ep.error = null;
@@ -974,15 +1024,6 @@
                 this.saveConfig();
                 return { success: true, ping, data };
             } catch (err) {
-                // If offline and bridge has Gist configured, attempt Auto-Discovery recovery
-                if (ep.gistId && !retry) {
-                    try {
-                        const sync = await this.syncEndpointFromGist(endpointId);
-                        if (sync.success && sync.changed) {
-                            return this.testSingleEndpoint(endpointId, true);
-                        }
-                    } catch (_) {}
-                }
                 ep.status = 'offline';
                 ep.error = err.message;
                 this.saveConfig();

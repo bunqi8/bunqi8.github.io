@@ -7382,9 +7382,10 @@
                     if (!id || !window.MT5API) return;
                     btn.innerText = 'Syncing...';
                     btn.disabled = true;
-                    const res = await window.MT5API.syncEndpointFromGist(id, true);
+                    const res = await window.MT5API.syncEndpointFromGist(id, false);
                     if (res.success) {
-                        const testRes = await window.MT5API.testSingleEndpoint(id);
+                        btn.innerText = 'Checking...';
+                        const testRes = await window.MT5API.testSingleEndpoint(id, false, { waitForTunnel: true });
                         alert(`✓ Gist Sync Succeeded!\nEndpoint URL: ${window.MT5API.endpoints.find(x => x.id === id)?.url || ''}\nStatus: ${testRes.success ? `Online (${testRes.ping}ms ping)` : `Offline (${testRes.error})`}`);
                     } else {
                         alert(`✕ Gist Sync Failed: ${res.reason || res.error}`);

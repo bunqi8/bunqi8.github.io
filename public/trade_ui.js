@@ -5768,12 +5768,15 @@
                 const exitVal = pending.dynExitMode === 'specific_price'
                     ? `specific_price:${pending.dynExitPreset || 'last_candle_close'}`
                     : 'market';
+                const c2cPreview = curPos ? this._estimateCostToCostPrice(curPos) : 0;
+                const entryPreview = curPos ? this._roundTargetPrice(Number(curPos.open_price || 0), curPos.symbol) : 0;
+                const fmtOptPx = (v) => (v > 0 ? ` (${Number(v).toFixed(pending.decimals)})` : '');
                 const exitOpts = [
                     ['market', 'Exit: Mkt'],
                     ['specific_price:last_candle_close', 'Px: Last Close'],
-                    ['specific_price:initial_trigger', 'Px: Trigger'],
-                    ['specific_price:cost_to_cost', 'Px: Cost2Cost'],
-                    ['specific_price:initial_entry', 'Px: Entry'],
+                    ['specific_price:initial_trigger', `Px: Trig${fmtOptPx(pending.nextPrice)}`],
+                    ['specific_price:cost_to_cost', `Px: C2C${fmtOptPx(c2cPreview)}`],
+                    ['specific_price:initial_entry', `Px: Entry${fmtOptPx(entryPreview)}`],
                     ['specific_price:custom', 'Px: Custom']
                 ].map(([v, lbl]) => `<option value="${v}"${v === exitVal ? ' selected' : ''}>${lbl}</option>`).join('');
                 const selStyle = `height:16px;border:1px solid ${dividerColor};border-radius:2px;background:${isDark ? '#131722' : '#f8fafc'};color:${textColor};font-size:10px;font-weight:600;padding:0 2px;margin-right:4px;outline:none;`;
@@ -5782,7 +5785,7 @@
                     ? `<input id="tv-dyn-exit-input" type="number" step="any" inputmode="decimal" value="${pending.dynExitPrice > 0 ? pending.dynExitPrice.toFixed(pending.decimals) : ''}" placeholder="Exit Px" title="Target exit price after candle closes" style="${inStyle}" />`
                     : '';
                 const hardSlReqHtml = pending.dynExitMode === 'specific_price'
-                    ? `<input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Hard SL*" title="Required Safety Hard MT5 SL" style="${inStyle}border-color:#f23645;" />`
+                    ? `<span title="Backup Safety Hard MT5 SL active until exit completes" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Hard SL*" title="Required Safety Hard MT5 SL" style="${inStyle}border-color:#f23645;" />`
                     : '';
                 const dynErrHtml = pending.statusText ? `<span style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;">${pending.statusText}</span>` : '';
                 return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select><select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${hardSlReqHtml}${dynErrHtml}`;
