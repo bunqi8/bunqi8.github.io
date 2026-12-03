@@ -61,6 +61,8 @@
             this._focusedOrderTicket = null;
             this._knownPositionTickets = new Set();
             this._knownPositionSymbol = '';
+            this._nearestTargetKeys = new Set();
+            this._lastMultiTargetLiveSig = '';
 
             // Settings & Persistence
             this.settings = this.loadSettings();
@@ -1928,6 +1930,7 @@
             const activeTickets = new Set(symPositions.map(p => p.ticket));
             this._symPositionCount = symPositions.length;
             this._syncFocusedOrderSelection(symPositions, currentSym);
+            this._lastMultiTargetLiveSig = this._computeMultiTargetLiveSig(symPositions);
             const epoch = this._lineEpoch;
 
             // Remove closed lines
@@ -2349,6 +2352,77 @@
             return rem <= (effSpan * 0.30);
         }
 
+        _getOrderCandidateTargets(pos, data = null) {
+            if (!pos) return [];
+            const d = data || (this.nativeLines ? this.nativeLines.get(pos.ticket) : null);
+            const tpPrice = d && d.pendingTpCancel ? Number(pos.tp || 0) : (d && d.pendingTpPrice != null ? Number(d.pendingTpPrice) : Number(pos.tp || 0));
+            const slPrice = d && d.pendingSlCancel ? Number(pos.sl || 0) : (d && d.pendingSlPrice != null ? Number(d.pendingSlPrice) : Number(pos.sl || 0));
+            const dynRule = this._getDynamicSlRuleForPos(pos);
+            const liveDynPrice = dynRule
+                ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
+                    ? Number(dynRule.resolved_exit_price)
+                    : Number(dynRule.trigger_price || 0))
+                : 0;
+            const dynPrice = d && d.pendingDynSlCancel ? liveDynPrice : (d && d.pendingDynSlPrice != null ? Number(d.pendingDynSlPrice) : liveDynPrice);
+            const out = [];
+            if (tpPrice > 0) out.push({ role: 'tp', price: tpPrice });
+            if (slPrice > 0) out.push({ role: 'sl', price: slPrice });
+            if (dynPrice > 0) out.push({ role: 'dyn_sl', price: dynPrice });
+            return out;
+        }
+
+        _computeNearestDirectionalTargets(symPositions = null) {
+            const list = Array.isArray(symPositions)
+                ? symPositions
+                : (this.nativeLines ? Array.from(this.nativeLines.values()).filter(d => d && !d.destroyed && d.pos).map(d => d.pos) : []);
+            const up = [];
+            const down = [];
+            for (const pos of list) {
+                const mkt = this._getPositionMarketPrice(pos);
+                if (!(mkt > 0)) continue;
+                const d = this.nativeLines ? this.nativeLines.get(pos.ticket) : null;
+                for (const cand of this._getOrderCandidateTargets(pos, d)) {
+                    const delta = cand.price - mkt;
+                    const key = `${pos.ticket}:${cand.role}`;
+                    if (delta > 0) up.push({ key, dist: delta });
+                    else if (delta < 0) down.push({ key, dist: -delta });
+                }
+            }
+            const nextKeys = new Set();
+            if (up.length > 0) {
+                const minUp = Math.min(...up.map(c => c.dist));
+                for (const c of up) {
+                    if (c.dist <= minUp + 1e-9) nextKeys.add(c.key);
+                }
+            }
+            if (down.length > 0) {
+                const minDown = Math.min(...down.map(c => c.dist));
+                for (const c of down) {
+                    if (c.dist <= minDown + 1e-9) nextKeys.add(c.key);
+                }
+            }
+            this._nearestTargetKeys = nextKeys;
+            return nextKeys;
+        }
+
+        _computeMultiTargetLiveSig(symPositions = null) {
+            const list = Array.isArray(symPositions)
+                ? symPositions
+                : (this.nativeLines ? Array.from(this.nativeLines.values()).filter(d => d && !d.destroyed && d.pos).map(d => d.pos) : []);
+            const nearest = this._computeNearestDirectionalTargets(list);
+            const shown = [];
+            for (const pos of list) {
+                const d = this.nativeLines ? this.nativeLines.get(pos.ticket) : null;
+                for (const cand of this._getOrderCandidateTargets(pos, d)) {
+                    const k = `${pos.ticket}:${cand.role}`;
+                    if (nearest.has(k) || this._isTargetNearMarketPrice(pos, cand.price, cand.role)) {
+                        shown.push(k);
+                    }
+                }
+            }
+            return `${Array.from(nearest).sort().join(',')}|${shown.sort().join(',')}`;
+        }
+
         _shouldShowOrderTargets(pos, data = null, role = null, targetPrice = 0) {
             if (!pos) return true;
             const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
@@ -2361,6 +2435,7 @@
             if (data && (data.pendingTpPrice != null || data.pendingSlPrice != null || data.pendingDynSlPrice != null || data.pendingTpCancel || data.pendingSlCancel || data.pendingDynSlCancel)) {
                 return true;
             }
+            if (role && this._nearestTargetKeys && this._nearestTargetKeys.has(`${pos.ticket}:${role}`)) return true;
             if (targetPrice > 0 && this._isTargetNearMarketPrice(pos, targetPrice, role)) return true;
             return false;
         }
@@ -3349,11 +3424,15 @@
                 const tpNear = multi && data.tpLine && data.pos && this._isTargetNearMarketPrice(data.pos, data.pendingTpPrice != null ? data.pendingTpPrice : data.pos.tp, 'tp');
                 const slNear = multi && data.slLine && data.pos && this._isTargetNearMarketPrice(data.pos, data.pendingSlPrice != null ? data.pendingSlPrice : data.pos.sl, 'sl');
                 const dynNear = multi && data.dynSlLine && data.pos && this._isTargetNearMarketPrice(data.pos, data.pendingDynSlPrice != null ? data.pendingDynSlPrice : (this._getDynamicSlRuleForPos(data.pos)?.trigger_price || 0), 'dyn_sl');
-                const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${isDark ? 1 : 0}`;
+                const tpNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:tp`));
+                const slNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
+                const dynNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
+                const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
                     data._groupVisKey = visKey;
                     const isBuy = String((data.pos && data.pos.type) || 'BUY').toUpperCase() === 'BUY';
+                    const hoveringOtherBg = Boolean(multi && hoverTicket != null && String(ticket) !== String(hoverTicket));
                     try {
                         if (data.posLine) {
                             if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
@@ -3362,21 +3441,21 @@
                         }
                         if (data.tpLine) {
                             const tpW = tpNear ? 2 : width;
-                            const tpOp = tpNear ? 1 : opacity;
+                            const tpOp = tpNear ? 1 : (tpNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(tpW);
                             this._styleOrderTargetLine(data.tpLine, '#089981', tpOp);
                             this._forceLineRedraw(data.tpLine);
                         }
                         if (data.slLine) {
                             const slW = slNear ? 2 : width;
-                            const slOp = slNear ? 1 : opacity;
+                            const slOp = slNear ? 1 : (slNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(slW);
                             this._styleOrderTargetLine(data.slLine, '#f23645', slOp);
                             this._forceLineRedraw(data.slLine);
                         }
                         if (data.dynSlLine) {
                             const dynW = dynNear ? 2 : width;
-                            const dynOp = dynNear ? 1 : opacity;
+                            const dynOp = dynNear ? 1 : (dynNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
                             if (typeof data.dynSlLine.setLineWidth === 'function') data.dynSlLine.setLineWidth(dynW);
                             this._styleOrderTargetLine(data.dynSlLine, '#8b5cf6', dynOp);
                             this._forceLineRedraw(data.dynSlLine);
@@ -10836,6 +10915,14 @@
             }
 
             this.updateFinancialSummary();
+
+            if (this.nativeLines && this.nativeLines.size > 1 && !this._mouseIsDownInChart && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
+                const liveSig = this._computeMultiTargetLiveSig();
+                if (liveSig !== this._lastMultiTargetLiveSig) {
+                    this._lastMultiTargetLiveSig = liveSig;
+                    this.syncNativeChartLines();
+                }
+            }
         }
 
         getSpreadFormatted() {
