@@ -63,6 +63,8 @@
             this._knownPositionSymbol = '';
             this._nearestTargetKeys = new Set();
             this._lastMultiTargetLiveSig = '';
+            this._customHardSlTickets = this._loadCustomHardSlTickets();
+            this._lastServerSlByTicket = new Map();
 
             // Settings & Persistence
             this.settings = this.loadSettings();
@@ -1969,6 +1971,8 @@
                     try { if (data.projTpLine) data.projTpLine.remove(); } catch (_) {}
                     this._removeTargetDecoyLine(data);
                     this.nativeLines.delete(ticket);
+                    this._lastServerSlByTicket.delete(String(ticket));
+                    this._setCustomHardSlLocked(ticket, false);
                 }
             }
 
@@ -2026,6 +2030,16 @@
                     this.nativeLines.set(pos.ticket, data);
                 } else {
                     data.pos = pos;
+                }
+                const prevSlSeen = this._lastServerSlByTicket.get(String(pos.ticket));
+                const curSlVal = Number(pos.sl || 0);
+                if (prevSlSeen > 0 && !(curSlVal > 0)) {
+                    this._setCustomHardSlLocked(pos.ticket, false);
+                }
+                if (curSlVal > 0) {
+                    this._lastServerSlByTicket.set(String(pos.ticket), curSlVal);
+                } else {
+                    this._lastServerSlByTicket.delete(String(pos.ticket));
                 }
 
                 // Position Line
@@ -2822,6 +2836,51 @@
             const n = Number(val || 0);
             const neg = n < 0 ? '-' : '';
             return `${neg}${currencySym}${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+
+        _loadCustomHardSlTickets() {
+            try {
+                const raw = localStorage.getItem('tv_custom_hard_sl_tickets');
+                const arr = raw ? JSON.parse(raw) : [];
+                return new Set(Array.isArray(arr) ? arr.map(x => String(x)) : []);
+            } catch (_) {
+                return new Set();
+            }
+        }
+
+        _saveCustomHardSlTickets() {
+            try {
+                if (this._customHardSlTickets) {
+                    localStorage.setItem('tv_custom_hard_sl_tickets', JSON.stringify(Array.from(this._customHardSlTickets)));
+                }
+            } catch (_) {}
+        }
+
+        _isCustomHardSlLocked(pos) {
+            if (!pos || !this._customHardSlTickets) return false;
+            return this._customHardSlTickets.has(String(pos.ticket));
+        }
+
+        _setCustomHardSlLocked(ticket, locked = true) {
+            if (ticket == null || !this._customHardSlTickets) return;
+            const k = String(ticket);
+            const changed = locked ? !this._customHardSlTickets.has(k) : this._customHardSlTickets.has(k);
+            if (locked) this._customHardSlTickets.add(k);
+            else this._customHardSlTickets.delete(k);
+            if (changed) this._saveCustomHardSlTickets();
+        }
+
+        _resolveSafetyHardSlForDyn(pos, dynTriggerPrice, pend = null) {
+            if (!pos) return 0;
+            const existingHardSl = Number(pos.sl || 0);
+            const isLocked = Boolean((pend && pend._hardSlUserEdited) || this._isCustomHardSlLocked(pos));
+            if (isLocked) {
+                if (pend && Number(pend.dynHardSl) > 0) return this._roundTargetPrice(Number(pend.dynHardSl), pos.symbol);
+                if (existingHardSl > 0) return this._roundTargetPrice(existingHardSl, pos.symbol);
+            }
+            const auto1x = this._computeDefaultSafetyHardSl(pos, dynTriggerPrice);
+            if (auto1x > 0) return auto1x;
+            return existingHardSl > 0 ? this._roundTargetPrice(existingHardSl, pos.symbol) : 0;
         }
 
         _formatTpText(pos, tpPrice) {
@@ -4445,7 +4504,7 @@
                     && pend.status === 'idle'
                     && (
                         pend.field === targetType ||
-                        (targetType === 'sl' && (pend.slMode === 'dyn' || pend.actionType === 'modify_dyn_sl') && pend.dynExitMode === 'specific_price')
+                        (targetType === 'sl' && (pend.slMode === 'dyn' || pend.actionType === 'modify_dyn_sl'))
                     );
                 const dragActive = this._isDraggingTargetLine
                     || (this._posDragSession && this._posDragSession.activated && this._posDragSession.activeTargetType === targetType);
@@ -4548,8 +4607,8 @@
                         );
                         const effExitMode = isPendDyn ? activePend.dynExitMode : (curRule && curRule.exit_mode);
                         const effPreset = isPendDyn ? activePend.dynExitPreset : (curRule && curRule.exit_preset);
-                        const isHardEdited = Boolean(isPendDyn && activePend._hardSlUserEdited);
-                        if (effExitMode === 'specific_price' && !isHardEdited) {
+                        const isHardLocked = Boolean((isPendDyn && activePend._hardSlUserEdited) || this._isCustomHardSlLocked(curPos));
+                        if (!isHardLocked) {
                             const autoHard = this._computeDefaultSafetyHardSl(curPos, nextPrice);
                             if (autoHard > 0) {
                                 data.pendingSlCancel = false;
@@ -4581,8 +4640,7 @@
                         const isEditingDynSafetyHard = Boolean(
                             activePend &&
                             String(activePend.ticket) === String(curPos.ticket) &&
-                            (activePend.slMode === 'dyn' || activePend.actionType === 'modify_dyn_sl') &&
-                            activePend.dynExitMode === 'specific_price'
+                            (activePend.slMode === 'dyn' || activePend.actionType === 'modify_dyn_sl')
                         );
                         data.pendingSlCancel = false;
                         data.pendingSlPrice = nextPrice;
@@ -5115,8 +5173,8 @@
                     if (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') {
                         pending.data.pendingDynSlCancel = isCancel;
                         pending.data.pendingDynSlPrice = isCancel ? 0 : rounded;
-                        if (!isCancel && pending.dynExitMode === 'specific_price' && !pending._hardSlUserEdited) {
-                            const nextHard = this._computeDefaultSafetyHardSl(curPos, rounded);
+                        if (!isCancel) {
+                            const nextHard = this._resolveSafetyHardSlForDyn(curPos, rounded, pending);
                             if (nextHard > 0) {
                                 pending.dynHardSl = nextHard;
                                 pending.data.pendingSlCancel = false;
@@ -5165,13 +5223,12 @@
             const rawNext = isTpEdit ? tp : sl;
             const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curPos.symbol);
 
-            // If user is currently configuring Dynamic SL with Specific Exit Price and drags the Safety Hard SL line,
-            // update dynHardSl in-place instead of discarding the Dynamic SL edit.
+            // If user is currently configuring Dynamic SL and drags the Safety Hard SL line,
+            // update dynHardSl in-place & lock custom Hard SL instead of discarding Dynamic SL edit.
             const curPend = this._pendingTargetConfirm;
             if (!isTpEdit && nextPrice > 0 && curPend && curPend.status === 'idle' &&
                 String(curPend.ticket) === String(curPos.ticket) &&
-                (curPend.slMode === 'dyn' || curPend.actionType === 'modify_dyn_sl') &&
-                curPend.dynExitMode === 'specific_price') {
+                (curPend.slMode === 'dyn' || curPend.actionType === 'modify_dyn_sl')) {
                 curPend.dynHardSl = nextPrice;
                 curPend._hardSlUserEdited = true;
                 curPend.statusText = '';
@@ -5263,6 +5320,7 @@
             const defTf = this._getDefaultDynamicSlTimeframe(curPos);
             const existingRule = this._getDynamicSlRuleForPos(curPos);
             const existingHardSl = Number(curPos.sl || 0);
+            const hardSlLocked = this._isCustomHardSlLocked(curPos);
             this._pendingTargetConfirm = {
                 actionType: 'modify_target',
                 key,
@@ -5286,9 +5344,9 @@
                 dynExitPreset: (existingRule && existingRule.exit_preset) ? existingRule.exit_preset : 'last_candle_close',
                 dynExitPrice: (existingRule && existingRule.exit_price) ? Number(existingRule.exit_price) : 0,
                 dynHardSl: (!isTpEdit && nextPrice > 0)
-                    ? (this._computeDefaultSafetyHardSl(curPos, nextPrice) || (existingHardSl > 0 ? existingHardSl : 0))
+                    ? this._resolveSafetyHardSlForDyn(curPos, nextPrice, null)
                     : (existingHardSl > 0 ? existingHardSl : 0),
-                _hardSlUserEdited: false
+                _hardSlUserEdited: !isTpEdit && hardSlLocked
             };
 
             this._renderTargetConfirmBar();
@@ -5309,13 +5367,21 @@
             const decimals = this._getSymbolDecimals(curPos.symbol);
             const key = `${curPos.ticket}:dyn_sl`;
 
+            const prevPend = (this._pendingTargetConfirm &&
+                String(this._pendingTargetConfirm.ticket) === String(curPos.ticket) &&
+                this._pendingTargetConfirm.status === 'idle' &&
+                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl'))
+                ? this._pendingTargetConfirm
+                : null;
+
             if (nextPrice !== 0 && nextPrice === prevPrice) {
-                if (this._pendingTargetConfirm && this._pendingTargetConfirm.key === key) {
+                if (this._pendingTargetConfirm && (this._pendingTargetConfirm.key === key || prevPend)) {
                     this._dismissTargetConfirmBar({ revert: true });
                 }
                 return;
             }
-            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+            // Only dismiss an unrelated edit; NEVER dismiss when transitioning an active Dyn SL draft on the same ticket!
+            if (!prevPend && this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
                 this._dismissTargetConfirmBar({ revert: true });
             }
 
@@ -5332,19 +5398,11 @@
 
             const defTf = this._getDefaultDynamicSlTimeframe(curPos);
             const existingRule = this._getDynamicSlRuleForPos(curPos);
-            const existingHardSl = Number(curPos.sl || 0);
-            const prevPend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(curPos.ticket) &&
-                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl'))
-                ? this._pendingTargetConfirm
-                : null;
             const resolvedExitMode = prevPend ? prevPend.dynExitMode : ((existingRule && existingRule.exit_mode) ? existingRule.exit_mode : 'market');
-            const hardEdited = Boolean(prevPend && prevPend._hardSlUserEdited);
-            const autoHardSl = (nextPrice > 0 && resolvedExitMode === 'specific_price')
-                ? (this._computeDefaultSafetyHardSl(curPos, nextPrice) || existingHardSl)
-                : existingHardSl;
-            const resolvedHardSl = (hardEdited && prevPend.dynHardSl > 0)
-                ? prevPend.dynHardSl
-                : (resolvedExitMode === 'specific_price' ? autoHardSl : (existingHardSl > 0 ? existingHardSl : 0));
+            const hardEdited = Boolean((prevPend && prevPend._hardSlUserEdited) || this._isCustomHardSlLocked(curPos));
+            const resolvedHardSl = isCancel
+                ? Number(curPos.sl || 0)
+                : this._resolveSafetyHardSlForDyn(curPos, nextPrice, prevPend ? { ...prevPend, _hardSlUserEdited: hardEdited } : { _hardSlUserEdited: hardEdited });
 
             this._pendingTargetConfirm = {
                 actionType: 'modify_dyn_sl',
@@ -5352,7 +5410,7 @@
                 ticket: curPos.ticket,
                 data,
                 fallbackPos: curPos,
-                lineObj: activeLine || null,
+                lineObj: (data.dynSlLine && (!data.dynSlLine._line || !data.dynSlLine._line._removed)) ? data.dynSlLine : (activeLine || null),
                 field: 'dyn_sl',
                 isTpEdit: false,
                 prevPrice,
@@ -5393,22 +5451,18 @@
                 } else {
                     this._removeTargetDecoyLine(data, 'dyn_sl');
                 }
-                if (pending.dynExitMode === 'specific_price') {
-                    if (!pending._hardSlUserEdited || !(pending.dynHardSl > 0)) {
-                        pending.dynHardSl = this._computeDefaultSafetyHardSl(curPos, pending.nextPrice) || existingHardSl || 0;
-                    }
-                    data.pendingSlCancel = false;
-                    data.pendingSlPrice = pending.dynHardSl > 0 ? pending.dynHardSl : null;
-                    if (existingHardSl > 0 && pending.dynHardSl > 0 &&
-                        this._roundTargetPrice(pending.dynHardSl, curPos.symbol) !== this._roundTargetPrice(existingHardSl, curPos.symbol)) {
-                        this._ensureTargetDecoyLine(data, curPos, 'sl');
-                    } else {
-                        this._removeTargetDecoyLine(data, 'sl');
-                    }
+                // Safety Hard MT5 SL stays active & visible across ALL Dyn SL exit modes (including Market!)
+                const isCustom = Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos));
+                if (!isCustom || !(pending.dynHardSl > 0)) {
+                    pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
+                }
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = pending.dynHardSl > 0 ? pending.dynHardSl : null;
+                if (existingHardSl > 0 && pending.dynHardSl > 0 &&
+                    this._roundTargetPrice(pending.dynHardSl, curPos.symbol) !== this._roundTargetPrice(existingHardSl, curPos.symbol)) {
+                    this._ensureTargetDecoyLine(data, curPos, 'sl');
                 } else {
                     this._removeTargetDecoyLine(data, 'sl');
-                    data.pendingSlCancel = false;
-                    data.pendingSlPrice = null;
                 }
             } else if (isDyn && pending.nextPrice === 0) {
                 this._removeTargetDecoyLine(data, 'sl');
@@ -6013,9 +6067,7 @@
                 const lastCloseHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
                     ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
                     : '';
-                const hardSlReqHtml = pending.dynExitMode === 'specific_price'
-                    ? `<span title="Backup Safety Hard MT5 SL (defaults to 1x entry-to-DynSL distance past trigger)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Hard SL*" title="Required Safety Hard MT5 SL (1x default; drag red line or type to override)" style="${inStyle}border-color:#f23645;" />`
-                    : '';
+                const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
                 const dynErrHtml = pending.statusText ? `<span style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;">${pending.statusText}</span>` : '';
                 return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select><select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${lastCloseHintHtml}${hardSlReqHtml}${dynErrHtml}`;
             })();
@@ -6060,8 +6112,11 @@
                 btnSlMode.onclick = () => {
                     pending.slMode = (pending.slMode === 'dyn') ? 'hard' : 'dyn';
                     pending.statusText = '';
-                    if (pending.slMode === 'dyn' && pending.dynExitMode === 'specific_price' && !pending._hardSlUserEdited) {
-                        pending.dynHardSl = this._computeDefaultSafetyHardSl(curPos, pending.nextPrice) || Number(curPos.sl || 0) || 0;
+                    if (pending.slMode === 'dyn') {
+                        const isCustom = Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos));
+                        if (!isCustom || !(pending.dynHardSl > 0)) {
+                            pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
+                        }
                     }
                     this._syncDynSlConfirmChartLines(pending);
                     this._renderTargetConfirmBar();
@@ -6085,9 +6140,9 @@
                         const [, preset] = val.split(':');
                         pending.dynExitMode = 'specific_price';
                         pending.dynExitPreset = preset || 'last_candle_close';
-                        if (!pending._hardSlUserEdited) {
-                            pending.dynHardSl = this._computeDefaultSafetyHardSl(curPos, pending.nextPrice) || Number(curPos.sl || 0) || 0;
-                        }
+                    }
+                    if (!pending._hardSlUserEdited && !this._isCustomHardSlLocked(curPos)) {
+                        pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
                     }
                     pending.statusText = '';
                     this._syncDynSlConfirmChartLines(pending);
@@ -6308,8 +6363,9 @@
                 if (isDelete) {
                     res = await window.TradingEngine.deleteDynamicSlRule(curPos.ticket, curPos.account_id, curPos.symbol);
                 } else {
-                    const roundedHardSl = (pending.dynExitMode === 'specific_price')
-                        ? this._roundTargetPrice(Number(pending.dynHardSl || curPos.sl || 0), curPos.symbol)
+                    const rawSafeSl = Number(pending.dynHardSl || curPos.sl || 0);
+                    const roundedHardSl = rawSafeSl > 0
+                        ? this._roundTargetPrice(rawSafeSl, curPos.symbol)
                         : 0;
                     res = await window.TradingEngine.setDynamicSlRule({
                         accountId: curPos.account_id,
@@ -6340,6 +6396,10 @@
 
                 if (res && res.hard_sl_applied && Number(res.hard_sl_applied) > 0) {
                     curPos.sl = Number(res.hard_sl_applied);
+                    this._lastServerSlByTicket.set(String(curPos.ticket), curPos.sl);
+                }
+                if (!isDelete && pending._hardSlUserEdited && Number(pending.dynHardSl) > 0) {
+                    this._setCustomHardSlLocked(curPos.ticket, true);
                 }
                 if (data && !data.destroyed) {
                     data.pendingDynSlPrice = null;
@@ -6528,6 +6588,15 @@
                 const confirmedTp = res.tp !== undefined ? this._roundTargetPrice(Number(res.tp), curPos.symbol) : nextTp;
                 curPos.sl = confirmedSl;
                 curPos.tp = confirmedTp;
+                if (!isTpEdit) {
+                    if (confirmedSl > 0) {
+                        this._lastServerSlByTicket.set(String(curPos.ticket), confirmedSl);
+                        this._setCustomHardSlLocked(curPos.ticket, true);
+                    } else {
+                        this._lastServerSlByTicket.delete(String(curPos.ticket));
+                        this._setCustomHardSlLocked(curPos.ticket, false);
+                    }
+                }
 
                 this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
                 if (isTpEdit) {
@@ -6793,8 +6862,7 @@
             const isEditingDynSafety = Boolean(
                 this._pendingTargetConfirm &&
                 String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
-                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl') &&
-                this._pendingTargetConfirm.dynExitMode === 'specific_price'
+                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl')
             );
             const dynSafetyPnl = isEditingDynSafety ? this._estimatePositionPnlAtPrice(pos, slPrice) : 0;
             const slText = data.pendingSlCancel
@@ -7304,20 +7372,25 @@
 
             const slIn = modal.querySelector('#tv-prot-sl-in');
             const dynTrigIn = modal.querySelector('#tv-prot-dyn-trigger');
-            let slUserEdited = false;
+            let slUserEdited = this._isCustomHardSlLocked(pos);
             const maybeAutofillSafetyHardSl = () => {
-                if (slUserEdited || !(dynCheck && dynCheck.checked) || exitMode !== 'specific_price') return;
+                if (slUserEdited || !(dynCheck && dynCheck.checked)) return;
                 const curTrig = parseFloat((dynTrigIn || {}).value) || 0;
                 const defHard = this._computeDefaultSafetyHardSl(pos, curTrig);
                 if (defHard > 0 && slIn) {
                     slIn.value = defHard.toFixed(decimals);
                 }
             };
-            if (slIn) slIn.oninput = () => { slUserEdited = true; };
+            if (slIn) {
+                slIn.oninput = () => {
+                    const v = parseFloat(slIn.value) || 0;
+                    slUserEdited = v > 0;
+                };
+            }
             if (dynTrigIn) dynTrigIn.oninput = () => maybeAutofillSafetyHardSl();
 
             if (dynCheck) dynCheck.onchange = () => { maybeAutofillSafetyHardSl(); refreshDynModalState(); };
-            if (btnMkt) btnMkt.onclick = () => { exitMode = 'market'; refreshDynModalState(); };
+            if (btnMkt) btnMkt.onclick = () => { exitMode = 'market'; maybeAutofillSafetyHardSl(); refreshDynModalState(); };
             if (btnPx) btnPx.onclick = () => { exitMode = 'specific_price'; maybeAutofillSafetyHardSl(); refreshDynModalState(); };
             modal.querySelectorAll('.tv-prot-preset-btn').forEach(btn => {
                 btn.onclick = () => {
@@ -7374,6 +7447,10 @@
                             }
                             const via = res.transport === 'websocket' ? `WS · ${res.latencyMs || 0}ms` : 'HTTP';
                             this.logActivity('Position Modified', `Ticket #${pos.ticket} TP: ${newTp || 'None'}, SL: ${newSl || 'None'} (${via})`);
+                            if (!dynOn && slChanged) {
+                                if (newSl > 0) this._setCustomHardSlLocked(pos.ticket, true);
+                                else this._setCustomHardSlLocked(pos.ticket, false);
+                            }
                         }
 
                         if (dynOn) {
@@ -7389,12 +7466,14 @@
                                 exitPrice: (exitMode === 'specific_price' && exitPreset === 'custom')
                                     ? this._roundTargetPrice(dynCustomExit, pos.symbol)
                                     : 0,
-                                hardSl: exitMode === 'specific_price' ? this._roundTargetPrice(newSl, pos.symbol) : 0,
+                                hardSl: newSl > 0 ? this._roundTargetPrice(newSl, pos.symbol) : 0,
                                 digits: decimals
                             });
                             if (!dynRes || !dynRes.success) {
                                 throw new Error((dynRes && (dynRes.error || dynRes.detail)) ? (dynRes.error || dynRes.detail) : 'Dynamic SL save failed');
                             }
+                            if (slUserEdited && newSl > 0) this._setCustomHardSlLocked(pos.ticket, true);
+                            else if (!(newSl > 0)) this._setCustomHardSlLocked(pos.ticket, false);
                             this.logActivity('Dynamic SL', `Ticket #${pos.ticket} Armed ${this._formatDynTfLabel(dynTf)} @ ${dynTrig}`);
                         } else if (curRule) {
                             const delRes = await window.TradingEngine.deleteDynamicSlRule(pos.ticket, pos.account_id, pos.symbol);
