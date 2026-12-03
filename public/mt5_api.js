@@ -1380,7 +1380,19 @@
 
                     if (sock.readyState === WebSocket.CONNECTING) {
                         const connectingAge = now - (sock._createdAt || now);
-                        if (connectingAge > 18000) {
+                        if (connectingAge >= 4000 && !sock._hedgedRetrySpawned) {
+                            sock._hedgedRetrySpawned = true;
+                            if (ep.gistId && (!ep._lastGistAutoCheck || (now - ep._lastGistAutoCheck > 3000))) {
+                                ep._lastGistAutoCheck = now;
+                                this.syncEndpointFromGist(ep.id, false).then((r) => {
+                                    if (!r || !r.changed) this._openEndpointWebSocket(ep, { replaceConnecting: true });
+                                }).catch(() => {
+                                    this._openEndpointWebSocket(ep, { replaceConnecting: true });
+                                });
+                            } else {
+                                this._openEndpointWebSocket(ep, { replaceConnecting: true });
+                            }
+                        } else if (connectingAge > 20000) {
                             console.warn(`[MT5API] ⚠️ Stuck WebSocket handshake for '${ep.name}' (${Math.round(connectingAge / 1000)}s). Re-checking tunnel & reconnecting...`);
                             try {
                                 sock.onclose = null;
@@ -1529,6 +1541,85 @@
             }
         }
 
+        _fetchAccountsWithHedge(ep, totalTimeoutMs = 9500, hedgeAfterMs = 2800) {
+            const url = `${ep.url}/api/accounts`;
+            if (typeof AbortController === 'undefined') {
+                const tStart = performance.now();
+                return fetch(url, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(totalTimeoutMs) })
+                    .then(res => ({ res, start: tStart }));
+            }
+
+            return new Promise((resolve, reject) => {
+                let settled = false;
+                let inflight = 0;
+                let lastErr = null;
+                const ctrls = [];
+                let hedgeTimer = null;
+                let maxTimer = null;
+
+                const cleanup = () => {
+                    if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+                    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+                };
+
+                const finishWin = (res, startTs, winCtrl) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    for (const c of ctrls) {
+                        if (c !== winCtrl) {
+                            try { c.abort(); } catch (_) {}
+                        }
+                    }
+                    resolve({ res, start: startTs });
+                };
+
+                const finishFail = (err) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    for (const c of ctrls) {
+                        try { c.abort(); } catch (_) {}
+                    }
+                    reject(err || new Error('signal timed out'));
+                };
+
+                const launchAttempt = () => {
+                    if (settled) return;
+                    const ctrl = new AbortController();
+                    ctrls.push(ctrl);
+                    inflight++;
+                    const attemptStart = performance.now();
+                    fetch(url, {
+                        headers: this.getReqHeaders(ep),
+                        cache: 'no-store',
+                        signal: ctrl.signal
+                    }).then(res => {
+                        inflight--;
+                        finishWin(res, attemptStart, ctrl);
+                    }).catch(err => {
+                        inflight--;
+                        if (settled) return;
+                        lastErr = err;
+                        if (inflight === 0) {
+                            finishFail(lastErr);
+                        }
+                    });
+                };
+
+                launchAttempt();
+                if (hedgeAfterMs > 0 && hedgeAfterMs < totalTimeoutMs - 500) {
+                    hedgeTimer = setTimeout(() => {
+                        hedgeTimer = null;
+                        if (!settled) launchAttempt();
+                    }, hedgeAfterMs);
+                }
+                maxTimer = setTimeout(() => {
+                    finishFail(lastErr || new Error('signal timed out'));
+                }, totalTimeoutMs);
+            });
+        }
+
         // --- Parallel Multi-Bridge Account Sync ---
         async syncAccounts(force = false) {
             if (this._activeSyncPromise) {
@@ -1558,15 +1649,11 @@
 
                 const wsSock = this.wsSockets ? this.wsSockets.get(ep.id) : null;
                 const wsHealthy = Boolean(wsSock && wsSock.readyState === WebSocket.OPEN && (Date.now() - (wsSock._lastActivityTime || wsSock._connectedAt || 0)) < 10000);
-                // Allow enough headroom (9s) for cold Cloudflare Quick Tunnel + bridge worker handshakes without false timeouts
-                const reqTimeoutMs = 9000;
+                // Hedge at 2.8s (fires fresh parallel stream if cold Cloudflare edge stalls); hard cap at 9.5s
+                const reqTimeoutMs = 9500;
 
-                const start = performance.now();
                 try {
-                    const res = await fetch(`${ep.url}/api/accounts`, {
-                        headers: this.getReqHeaders(ep),
-                        signal: AbortSignal.timeout(reqTimeoutMs)
-                    });
+                    const { res, start } = await this._fetchAccountsWithHedge(ep, reqTimeoutMs, 2800);
                     if (res.status === 401) {
                         ep.status = 'unauthorized';
                         ep.error = '401 Unauthorized: Invalid or missing API key';
@@ -4493,44 +4580,65 @@
             if (enabledEndpoints.length === 0) return;
 
             enabledEndpoints.forEach(ep => {
-                let socket = this.wsSockets.get(ep.id);
-                if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+                const existing = this.wsSockets.get(ep.id);
+                if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
                     return;
                 }
+                this._openEndpointWebSocket(ep);
+            });
+        }
 
-                try {
-                    const wsProto = ep.url.startsWith('https') ? 'wss:' : 'ws:';
-                    const host = ep.url.replace(/^https?:\/\//, '');
-                    let wsUrl = `${wsProto}//${host}/ws/quotes`;
+        _openEndpointWebSocket(ep, opts = {}) {
+            if (!ep || !ep.enabled || ep.status === 'unauthorized' || this._isPlaceholderEndpointUrl(ep.url)) return;
+            const existing = this.wsSockets.get(ep.id);
+            if (existing && existing.readyState === WebSocket.OPEN) return;
+            if (existing && existing.readyState === WebSocket.CONNECTING && !opts.replaceConnecting) return;
 
-                    // Origin Zero-Trust query parameter for WebSocket
-                    const shield = this._getDecryptedShieldToken(ep);
-                    if (shield) {
-                        wsUrl += (wsUrl.includes('?') ? '&' : '?') + `shield_token=${encodeURIComponent(shield)}`;
-                    }
+            try {
+                const wsProto = ep.url.startsWith('https') ? 'wss:' : 'ws:';
+                const host = ep.url.replace(/^https?:\/\//, '');
+                let wsUrl = `${wsProto}//${host}/ws/quotes`;
 
-                    const rawKey = this._getCleanSecret(ep.apiKey);
+                // Origin Zero-Trust query parameter for WebSocket
+                const shield = this._getDecryptedShieldToken(ep);
+                if (shield) {
+                    wsUrl += (wsUrl.includes('?') ? '&' : '?') + `shield_token=${encodeURIComponent(shield)}`;
+                }
 
-                    socket = new WebSocket(wsUrl);
-                    socket._createdAt = Date.now();
+                const rawKey = this._getCleanSecret(ep.apiKey);
+
+                const socket = new WebSocket(wsUrl);
+                socket._createdAt = Date.now();
+                // Preserve existing CONNECTING socket until either wins in onopen (prevents premature close console error)
+                if (!existing || existing.readyState !== WebSocket.CONNECTING) {
                     this.wsSockets.set(ep.id, socket);
                     if (ep.id === this.activeEndpointId || !this.ws) {
                         this.ws = socket;
                     }
+                }
 
-                    let pingTimer = null;
-                    const sendLivePing = () => {
-                        if (socket.readyState === WebSocket.OPEN) {
-                            try {
-                                socket.send(JSON.stringify({ action: 'ping', token: rawKey, t: performance.now() }));
-                            } catch (_) {}
-                        }
-                    };
+                let pingTimer = null;
+                const sendLivePing = () => {
+                    if (socket.readyState === WebSocket.OPEN) {
+                        try {
+                            socket.send(JSON.stringify({ action: 'ping', token: rawKey, t: performance.now() }));
+                        } catch (_) {}
+                    }
+                };
 
-                    socket.onopen = () => {
-                        if (socket.readyState !== WebSocket.OPEN) return;
-                        socket._connectedAt = Date.now();
-                        socket._lastActivityTime = Date.now();
+                socket.onopen = () => {
+                    if (socket.readyState !== WebSocket.OPEN) return;
+                    const curBest = this.wsSockets.get(ep.id);
+                    if (curBest && curBest !== socket && curBest.readyState === WebSocket.OPEN) {
+                        try { socket.close(); } catch (_) {}
+                        return;
+                    }
+                    this.wsSockets.set(ep.id, socket);
+                    if (ep.id === this.activeEndpointId || !this.ws || this.ws === curBest) {
+                        this.ws = socket;
+                    }
+                    socket._connectedAt = Date.now();
+                    socket._lastActivityTime = Date.now();
                         const activeToken = this._getCleanSecret(ep.apiKey) || rawKey;
 
                         // 1. Re-subscribe all active chart / quote listeners currently registered
@@ -4693,6 +4801,10 @@
                             clearInterval(pingTimer);
                             pingTimer = null;
                         }
+                        // Ignore close events from a superseded hedged challenger or loser socket
+                        if (this.wsSockets.get(ep.id) !== socket) {
+                            return;
+                        }
                         this.wsSockets.delete(ep.id);
                         if (this.ws === socket) this.ws = null;
 
@@ -4748,7 +4860,6 @@
                 } catch (err) {
                     console.warn(`[MT5API] WebSocket init error for ${ep.name}:`, err);
                 }
-            });
         }
 
         reconnectWebSocket(targetEndpointId = null) {
