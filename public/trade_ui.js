@@ -267,15 +267,37 @@
             }
             if (window.MT5API && typeof window.MT5API.onDynamicSlUpdate === 'function') {
                 window.MT5API.onDynamicSlUpdate(() => {
+                    if (this.nativeLines) {
+                        for (const d of this.nativeLines.values()) {
+                            if (!d || d.destroyed) continue;
+                            d._groupVisKey = null;
+                        }
+                    }
                     this.syncNativeChartLines();
+                    if (this.isBottomPanelOpen && this.bottomActiveTab === 'positions') {
+                        this.renderBottomTradingPanel();
+                    }
                 });
             }
 
             if (typeof document !== 'undefined') {
                 document.addEventListener('visibilitychange', () => {
                     if (!document.hidden) {
+                        if (window.MT5API && typeof window.MT5API.fetchDynamicSlRules === 'function' && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
+                            window.MT5API.fetchPositions(window.MT5API.activeAccountId).catch(() => {});
+                            window.MT5API.fetchDynamicSlRules(window.MT5API.activeAccountId).catch(() => {});
+                        }
                         this.syncNativeChartLines();
                     }
+                });
+            }
+            if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+                window.addEventListener('online', () => {
+                    if (window.MT5API && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
+                        if (typeof window.MT5API.fetchPositions === 'function') window.MT5API.fetchPositions(window.MT5API.activeAccountId).catch(() => {});
+                        if (typeof window.MT5API.fetchDynamicSlRules === 'function') window.MT5API.fetchDynamicSlRules(window.MT5API.activeAccountId).catch(() => {});
+                    }
+                    this.syncNativeChartLines();
                 });
             }
 
@@ -5941,7 +5963,8 @@
                 }
                 this.logActivity('Dynamic SL', `Ticket #${curPos.ticket} Removed (with Hard SL)`);
                 if (Number(curPos.sl || 0) > 0) {
-                    await this._modifyPositionTarget(data, curPos, { sl: 0 }, data ? data.slLine : null, pending);
+                    const ok = await this._modifyPositionTarget(data, curPos, { sl: 0 }, data ? data.slLine : null, pending);
+                    if (!ok) return;
                 } else {
                     this.syncNativeChartLines();
                     pending.status = 'done';
@@ -5998,15 +6021,6 @@
                 }
             }
 
-            this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
-            if (isTpEdit) {
-                data.pendingTpPrice = null;
-                data.pendingTpCancel = false;
-            } else {
-                data.pendingSlPrice = null;
-                data.pendingSlCancel = false;
-            }
-
             const activeBrokerKey = (window.TradingEngine && typeof window.TradingEngine.getActiveBrokerKey === 'function')
                 ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
                 : 'paper';
@@ -6024,7 +6038,7 @@
 
             const lineObj = isTpEdit ? data.tpLine : data.slLine;
             const patch = isTpEdit ? { tp: nextPrice } : { sl: nextPrice };
-            this._modifyPositionTarget(data, fallbackPos, patch, lineObj, pending);
+            return this._modifyPositionTarget(data, fallbackPos, patch, lineObj, pending);
         }
 
         async _executeDynSlConfirm(pending) {
@@ -6258,7 +6272,7 @@
 
         async _modifyPositionTarget(data, fallbackPos, { sl, tp }, lineObj, activePending = null) {
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
-            if (!curPos || !window.TradingEngine) return;
+            if (!curPos || !window.TradingEngine) return false;
 
             const prevSl = Number(curPos.sl || 0);
             const prevTp = Number(curPos.tp || 0);
@@ -6268,48 +6282,7 @@
             const nextSl = (sl !== undefined) ? this._roundTargetPrice(sl, curPos.symbol) : prevSl;
             const nextTp = (tp !== undefined) ? this._roundTargetPrice(tp, curPos.symbol) : prevTp;
 
-            // Optimistically update local position and line immediately
-            curPos.sl = nextSl;
-            curPos.tp = nextTp;
-            if (isTpEdit) {
-                if (nextTp > 0) {
-                    const txt = this._formatTpText(curPos, nextTp);
-                    data.lastTp = nextTp;
-                    data.lastTpText = txt;
-                    if (lineObj && !data.destroyed) {
-                        try {
-                            lineObj.setPrice(nextTp);
-                            lineObj.setText(txt);
-                        } catch (_) {}
-                    }
-                } else if (data.tpLine && !data.destroyed) {
-                    try { data.tpLine.remove(); } catch (_) {}
-                    data.tpLine = null;
-                    data.tpConfigured = false;
-                    data.lastTp = null;
-                    data.lastTpText = null;
-                    data.lastTpLots = null;
-                }
-            } else {
-                if (nextSl > 0) {
-                    const txt = this._formatSlText(curPos, nextSl);
-                    data.lastSl = nextSl;
-                    data.lastSlText = txt;
-                    if (lineObj && !data.destroyed) {
-                        try {
-                            lineObj.setPrice(nextSl);
-                            lineObj.setText(txt);
-                        } catch (_) {}
-                    }
-                } else if (data.slLine && !data.destroyed) {
-                    try { data.slLine.remove(); } catch (_) {}
-                    data.slLine = null;
-                    data.slConfigured = false;
-                    data.lastSl = null;
-                    data.lastSlText = null;
-                    data.lastSlLots = null;
-                }
-            }
+            // Strictly wait for server confirmation before mutating curPos or removing/updating lines on UI
             try {
                 const t0 = Date.now();
                 const res = await window.TradingEngine.modifyPosition({
@@ -6318,9 +6291,59 @@
                     tp: nextTp,
                     accountId: curPos.account_id
                 });
-                if (!res || res.success === false) {
+                if (!res || res.success !== true) {
                     throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP modification');
                 }
+                const confirmedSl = res.sl !== undefined ? this._roundTargetPrice(Number(res.sl), curPos.symbol) : nextSl;
+                const confirmedTp = res.tp !== undefined ? this._roundTargetPrice(Number(res.tp), curPos.symbol) : nextTp;
+                curPos.sl = confirmedSl;
+                curPos.tp = confirmedTp;
+
+                this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
+                if (isTpEdit) {
+                    data.pendingTpPrice = null;
+                    data.pendingTpCancel = false;
+                    if (confirmedTp > 0) {
+                        const txt = this._formatTpText(curPos, confirmedTp);
+                        data.lastTp = confirmedTp;
+                        data.lastTpText = txt;
+                        if (lineObj && !data.destroyed) {
+                            try {
+                                lineObj.setPrice(confirmedTp);
+                                lineObj.setText(txt);
+                            } catch (_) {}
+                        }
+                    } else if (data.tpLine && !data.destroyed) {
+                        try { data.tpLine.remove(); } catch (_) {}
+                        data.tpLine = null;
+                        data.tpConfigured = false;
+                        data.lastTp = null;
+                        data.lastTpText = null;
+                        data.lastTpLots = null;
+                    }
+                } else {
+                    data.pendingSlPrice = null;
+                    data.pendingSlCancel = false;
+                    if (confirmedSl > 0) {
+                        const txt = this._formatSlText(curPos, confirmedSl);
+                        data.lastSl = confirmedSl;
+                        data.lastSlText = txt;
+                        if (lineObj && !data.destroyed) {
+                            try {
+                                lineObj.setPrice(confirmedSl);
+                                lineObj.setText(txt);
+                            } catch (_) {}
+                        }
+                    } else if (data.slLine && !data.destroyed) {
+                        try { data.slLine.remove(); } catch (_) {}
+                        data.slLine = null;
+                        data.slConfigured = false;
+                        data.lastSl = null;
+                        data.lastSlText = null;
+                        data.lastSlLots = null;
+                    }
+                }
+
                 const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
                 const transportDesc = res.transport === 'websocket'
                     ? `Applied via WS · ${elapsed}ms`
@@ -6328,7 +6351,7 @@
                         ? `Applied via HTTP fallback (${res.wsReason || 'WS offline'}) · ${elapsed}ms`
                         : `Applied · ${elapsed}ms`);
 
-                const targetLabel = isTpEdit ? `TP ${nextTp || 'None'}` : `SL ${nextSl || 'None'}`;
+                const targetLabel = isTpEdit ? `TP ${confirmedTp || 'None'}` : `SL ${confirmedSl || 'None'}`;
                 this.logActivity('Position Modified', `Ticket #${curPos.ticket} ${targetLabel} (${transportDesc})`);
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
@@ -6343,11 +6366,15 @@
                         }
                     }, 2400);
                 }
+                return true;
             } catch (err) {
-                // Revert optimistic state & line position on broker rejection
+                // Keep authoritative server values (prevSl / prevTp) and revert any preview lines cleanly
                 curPos.sl = prevSl;
                 curPos.tp = prevTp;
+                this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
                 if (isTpEdit) {
+                    data.pendingTpPrice = null;
+                    data.pendingTpCancel = false;
                     data.lastTp = prevTp > 0 ? prevTp : null;
                     data.lastTpText = prevTp > 0 ? this._formatTpText(curPos, prevTp) : null;
                     if (prevPrice > 0) {
@@ -6363,6 +6390,8 @@
                         data.tpConfigured = false;
                     }
                 } else {
+                    data.pendingSlPrice = null;
+                    data.pendingSlCancel = false;
                     data.lastSl = prevSl > 0 ? prevSl : null;
                     data.lastSlText = prevSl > 0 ? this._formatSlText(curPos, prevSl) : null;
                     if (prevPrice > 0) {
@@ -6396,6 +6425,7 @@
                 } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                     window.FyersAPI.showToast(`SL/TP update failed: ${friendly}`, 'error');
                 }
+                return false;
             }
         }
 

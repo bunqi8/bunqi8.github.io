@@ -1495,9 +1495,12 @@
                     await this.syncAccounts(true);
                 } catch (_) {}
 
-                // 3. Sync positions and floating PnL immediately
+                // 3. Sync positions, Dynamic SL rules, and floating PnL immediately
                 try {
-                    await this.fetchPositions();
+                    await Promise.all([
+                        this.fetchPositions(),
+                        this.fetchDynamicSlRules()
+                    ]);
                 } catch (_) {}
 
                 // 4. Trigger non-destructive chart recovery (seamless tick backfill; no white-screen wipe)
@@ -1914,6 +1917,7 @@
             }
             if (this.activeAccountId) {
                 this.fetchPositions(this.activeAccountId);
+                this.fetchDynamicSlRules(this.activeAccountId).catch(() => {});
             }
 
             this.notifyAccountListeners();
@@ -4700,8 +4704,9 @@
                         }
                         socket._wsAuthed = true;
 
-                        // 3. Immediately sync positions & floating PnL on connection
+                        // 3. Immediately sync positions, Dynamic SL rules, and floating PnL on connection
                         this.fetchPositions().catch(() => {});
+                        this.fetchDynamicSlRules().catch(() => {});
 
                         ep._reconnectAttempts = 0;
                         ep._gistErrBackoff = 3000;
@@ -5389,15 +5394,26 @@
                         tp: safeTp
                     })
                 });
-                const data = await res.json();
-                const finalSl = (data && data.sl !== undefined) ? Number(data.sl) : safeSl;
-                const finalTp = (data && data.tp !== undefined) ? Number(data.tp) : safeTp;
-                if (data && data.success) {
-                    applyLocalPatch(finalSl, finalTp);
+                let data = null;
+                try { data = await res.json(); } catch (_) {}
+                if (!res.ok || !data) {
+                    const errMsg = (data && (data.error || data.detail)) || `HTTP ${res.status || 'Error'}`;
+                    return {
+                        success: false,
+                        error: String(errMsg),
+                        transport: 'http_fallback',
+                        wsReason: wsFallbackReason,
+                        latencyMs: Date.now() - startedAt
+                    };
                 }
-                this.fetchPositions(targetAcc).catch(() => {});
+                const finalSl = data.sl !== undefined ? Number(data.sl) : safeSl;
+                const finalTp = data.tp !== undefined ? Number(data.tp) : safeTp;
+                if (data.success) {
+                    applyLocalPatch(finalSl, finalTp);
+                    this.fetchPositions(targetAcc).catch(() => {});
+                }
                 return {
-                    ...(data || { success: false }),
+                    ...data,
                     sl: finalSl,
                     tp: finalTp,
                     transport: 'http_fallback',
@@ -5880,15 +5896,13 @@
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
-                // Optimistically clear local map first for instant chart redraw
-                if (this.dynamicSlRules) {
-                    this.dynamicSlRules.delete(`${String(targetAcc)}:${String(ticket)}`);
-                    this.notifyDynamicSlListeners();
-                }
-
                 let result = null;
                 const sock = this.wsSockets && this.wsSockets.get(ep.id);
-                if (sock && sock.readyState === WebSocket.OPEN) {
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) {
+                    wsReady = await this.waitForWebSocketReady(ep.id, 1800);
+                }
+                if (wsReady) {
                     try {
                         result = await this.wsRequest(ep.id, {
                             action: 'delete_dynamic_sl',
@@ -5912,10 +5926,23 @@
                     }
                     result = data;
                 }
-                if (result && result.success) {
-                    this._handleDynamicSlSnapshot(result, ep.id);
+                if (!result) {
+                    return { success: false, error: 'Bridge offline or request timed out' };
                 }
-                return result || { success: true };
+                if (!result.success) {
+                    return {
+                        success: false,
+                        error: result.error || result.detail || 'Bridge rejected Dynamic SL removal'
+                    };
+                }
+                if (Array.isArray(result.rules)) {
+                    this._handleDynamicSlSnapshot(result, ep.id);
+                } else if (this.dynamicSlRules) {
+                    this.dynamicSlRules.delete(`${String(targetAcc)}:${String(ticket)}`);
+                    this.notifyDynamicSlListeners();
+                }
+                this.fetchPositions(targetAcc).catch(() => {});
+                return result;
             } catch (e) {
                 return { success: false, error: e.message };
             }
