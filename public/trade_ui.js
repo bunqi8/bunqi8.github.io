@@ -2087,6 +2087,129 @@
             return { balance, equity, currency, currencySym };
         }
 
+        _normalizeCleanSymbol(sym) {
+            return String(sym || '').split(':').pop().toUpperCase().trim();
+        }
+
+        _getAccountOpenPositions(targetPos = null) {
+            const byTicket = new Map();
+            const addPos = (p) => {
+                if (!p || p.ticket == null) return;
+                const key = String(p.ticket);
+                if (!byTicket.has(key)) byTicket.set(key, p);
+            };
+            const activeBrokerKey = (window.TradingEngine && typeof window.TradingEngine.getActiveBrokerKey === 'function')
+                ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol)
+                : 'paper';
+
+            if (activeBrokerKey === 'paper' && window.PaperTrading && typeof window.PaperTrading.getPositions === 'function') {
+                (window.PaperTrading.getPositions() || []).forEach(addPos);
+            } else if (activeBrokerKey === 'mt5' && window.MT5API && Array.isArray(window.MT5API.positions)) {
+                window.MT5API.positions.forEach(addPos);
+            }
+            if (Array.isArray(this.positions)) {
+                this.positions.forEach(addPos);
+            }
+            if (this.nativeLines && typeof this.nativeLines.values === 'function') {
+                for (const d of this.nativeLines.values()) {
+                    if (d && !d.destroyed && d.pos) {
+                        byTicket.set(String(d.pos.ticket), d.pos);
+                    }
+                }
+            }
+            if (targetPos && targetPos.ticket != null && !byTicket.has(String(targetPos.ticket))) {
+                byTicket.set(String(targetPos.ticket), targetPos);
+            }
+
+            const acctFilter = (targetPos && targetPos.account_id != null && targetPos.account_id !== '')
+                ? String(targetPos.account_id)
+                : null;
+            const list = [];
+            for (const p of byTicket.values()) {
+                if (acctFilter && p.account_id != null && p.account_id !== '' && String(p.account_id) !== acctFilter) {
+                    continue;
+                }
+                list.push(p);
+            }
+            return list;
+        }
+
+        _computeAccountProjectionAtPrice(targetPos, targetPrice) {
+            const { balance, equity, currencySym } = this._getAccountBalanceContext();
+            const openPositions = this._getAccountOpenPositions(targetPos);
+            const targetTicket = targetPos && targetPos.ticket != null ? String(targetPos.ticket) : null;
+            const targetSym = this._normalizeCleanSymbol(targetPos && targetPos.symbol);
+            const tPrice = Number(targetPrice || 0);
+
+            const isBuyTarget = String((targetPos && targetPos.type) || 'BUY').toUpperCase() === 'BUY';
+            const nowPrice = Number((targetPos && targetPos.current_price) || 0)
+                || (isBuyTarget ? Number(this.currentBid || 0) : Number(this.currentAsk || 0))
+                || Number(this.currentLivePrice || 0)
+                || 0;
+
+            let totalPnl = 0;
+            let nowTotalPnl = 0;
+            let targetPosPnl = 0;
+
+            for (const p of openPositions) {
+                const carry = Number(p.swap || 0) + Number(p.commission || 0);
+                const curPnl = Number(p.profit || 0) + carry;
+                nowTotalPnl += curPnl;
+
+                const isHovered = targetTicket != null && String(p.ticket) === targetTicket;
+                if (isHovered) {
+                    const pPnl = this._estimatePositionPnlAtPrice(p, tPrice) + carry;
+                    targetPosPnl = pPnl;
+                    totalPnl += pPnl;
+                    continue;
+                }
+
+                if (targetSym && this._normalizeCleanSymbol(p.symbol) === targetSym && tPrice > 0) {
+                    const lineData = this.nativeLines ? this.nativeLines.get(p.ticket) : null;
+                    const effTp = (lineData && lineData.pendingTpCancel)
+                        ? 0
+                        : ((lineData && lineData.pendingTpPrice > 0) ? Number(lineData.pendingTpPrice) : Number(p.tp || 0));
+                    const effSl = (lineData && lineData.pendingSlCancel)
+                        ? 0
+                        : ((lineData && lineData.pendingSlPrice > 0) ? Number(lineData.pendingSlPrice) : Number(p.sl || 0));
+
+                    const isPBuy = String(p.type || 'BUY').toUpperCase() === 'BUY';
+                    const pNow = Number(p.current_price || 0) || nowPrice;
+                    let evalPrice = tPrice;
+
+                    // If another same-symbol position hits its own SL/TP along the path to tPrice, lock that exit price
+                    if (pNow > 0 && tPrice !== pNow) {
+                        const triggers = [];
+                        if (tPrice > pNow) {
+                            if (isPBuy && effTp > pNow && tPrice >= effTp) triggers.push(effTp);
+                            if (!isPBuy && effSl > pNow && tPrice >= effSl) triggers.push(effSl);
+                            if (triggers.length > 0) evalPrice = Math.min(...triggers);
+                        } else {
+                            if (!isPBuy && effTp > 0 && effTp < pNow && tPrice <= effTp) triggers.push(effTp);
+                            if (isPBuy && effSl > 0 && effSl < pNow && tPrice <= effSl) triggers.push(effSl);
+                            if (triggers.length > 0) evalPrice = Math.max(...triggers);
+                        }
+                    }
+
+                    totalPnl += this._estimatePositionPnlAtPrice(p, evalPrice) + carry;
+                } else {
+                    totalPnl += curPnl;
+                }
+            }
+
+            return {
+                balance,
+                equity,
+                currencySym,
+                posCount: openPositions.length,
+                targetPosPnl,
+                totalPnl,
+                nowTotalPnl,
+                projBal: balance + totalPnl,
+                nowBal: balance + nowTotalPnl
+            };
+        }
+
         _estimatePositionPnlAtPrice(pos, targetPrice) {
             if (!pos || !(Number(targetPrice) > 0)) return 0;
             const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
@@ -2094,13 +2217,21 @@
             const lots = Number(pos.lots || 0);
             const diff = isBuy ? (Number(targetPrice) - openPrice) : (openPrice - Number(targetPrice));
 
-            // 1. Live broker profit calibration (handles all FX pairs, metals, indices, and account conversions)
+            const cleanSym = this._normalizeCleanSymbol(pos.symbol);
+            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function')
+                ? window.MT5API.getSymbolInfo(cleanSym)
+                : null;
+
+            // 1. Live broker profit calibration (require meaningful delta when contract_size exists to avoid rounding skew)
             const curPrice = Number(pos.current_price || 0)
                 || (isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0))
                 || 0;
             const decimals = this._getSymbolDecimals(pos.symbol);
             const minDelta = Math.pow(10, -decimals) * 5;
-            if (curPrice > 0 && openPrice > 0 && Math.abs(curPrice - openPrice) >= minDelta && Math.abs(Number(pos.profit || 0)) > 0.01) {
+            const hasCs = Boolean(info && Number(info.contract_size) > 0 && lots > 0);
+            const calMinDelta = hasCs ? minDelta * 10 : minDelta;
+            const calMinProfit = hasCs ? 1.00 : 0.05;
+            if (curPrice > 0 && openPrice > 0 && Math.abs(curPrice - openPrice) >= calMinDelta && Math.abs(Number(pos.profit || 0)) >= calMinProfit) {
                 const usdPerPrice = Math.abs(Number(pos.profit)) / Math.abs(curPrice - openPrice);
                 if (Number.isFinite(usdPerPrice) && usdPerPrice > 0) {
                     return diff * usdPerPrice;
@@ -2108,11 +2239,7 @@
             }
 
             // 2. Bridge symbol contract_size lookup
-            const cleanSym = String(pos.symbol || '').split(':').pop().toUpperCase().trim();
-            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function')
-                ? window.MT5API.getSymbolInfo(cleanSym)
-                : null;
-            if (info && Number(info.contract_size) > 0 && lots > 0) {
+            if (hasCs) {
                 const cs = Number(info.contract_size);
                 if (/^USD[A-Z]{3}$/.test(cleanSym)) {
                     const div = Number(targetPrice) || openPrice || 1;
@@ -2211,7 +2338,6 @@
             }
 
             const { kind, data, pos, lineObj } = hoverTarget;
-            const { balance, currencySym } = this._getAccountBalanceContext();
             const decimals = this._getSymbolDecimals(pos.symbol);
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
             const isDark = Boolean(theme && theme.isDark);
@@ -2231,14 +2357,16 @@
                     this._hideLineHoverProjection();
                     return;
                 }
-                const estPnl = this._estimatePositionPnlAtPrice(pos, targetPrice);
-                const projBal = balance + estPnl;
-                const pct = balance > 0 ? (estPnl / balance) * 100 : 0;
+                const { balance, currencySym, totalPnl, projBal, posCount } = this._computeAccountProjectionAtPrice(pos, targetPrice);
+                const pct = balance > 0 ? (totalPnl / balance) * 100 : 0;
                 const pctStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
                 accentColor = kind === 'tp' ? '#089981' : '#f23645';
-                const balColor = estPnl >= 0 ? '#089981' : '#f23645';
+                const balColor = totalPnl >= 0 ? '#089981' : '#f23645';
                 const pctSpan = balance > 0
                     ? `<span style="color:${balColor};font-weight:700;">${pctStr}</span>`
+                    : '';
+                const countTag = posCount > 1
+                    ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
                     : '';
 
                 bodyHtml = `
@@ -2246,30 +2374,32 @@
                     <span style="color:${mutedColor};">&middot;</span>
                     <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
                     <span style="color:${mutedColor};">&middot;</span>
-                    <span style="font-variant-numeric:tabular-nums;">Bal <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
+                    <span style="font-variant-numeric:tabular-nums;">Bal${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
                 `;
             } else {
                 const entryPrice = Number(pos.open_price || 0);
-                const curProfit = Number(pos.profit || 0);
-                const closeNowBal = balance + curProfit;
-                const curColor = curProfit >= 0 ? '#089981' : '#f23645';
-                const pctNow = balance > 0 ? (curProfit / balance) * 100 : 0;
+                const { balance, currencySym, nowTotalPnl, nowBal, posCount } = this._computeAccountProjectionAtPrice(pos, 0);
+                const curColor = nowTotalPnl >= 0 ? '#089981' : '#f23645';
+                const pctNow = balance > 0 ? (nowTotalPnl / balance) * 100 : 0;
                 const pctNowSpan = balance > 0
                     ? ` <span style="color:${curColor};font-weight:700;">${pctNow >= 0 ? '+' : ''}${pctNow.toFixed(2)}%</span>`
+                    : '';
+                const countTag = posCount > 1
+                    ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
                     : '';
 
                 const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
                 const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
                 const parts = [
-                    `<span style="font-variant-numeric:tabular-nums;">Now <strong style="color:${textColor};">${this._formatMoneyPlain(closeNowBal, currencySym)}</strong>${pctNowSpan}</span>`
+                    `<span style="font-variant-numeric:tabular-nums;">Now${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(nowBal, currencySym)}</strong>${pctNowSpan}</span>`
                 ];
                 if (effTp > 0) {
-                    const tpPnl = this._estimatePositionPnlAtPrice(pos, effTp);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP ${this._formatMoneyPlain(balance + tpPnl, currencySym)}</span>`);
+                    const tpProj = this._computeAccountProjectionAtPrice(pos, effTp);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP ${this._formatMoneyPlain(tpProj.projBal, currencySym)}</span>`);
                 }
                 if (effSl > 0) {
-                    const slPnl = this._estimatePositionPnlAtPrice(pos, effSl);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL ${this._formatMoneyPlain(balance + slPnl, currencySym)}</span>`);
+                    const slProj = this._computeAccountProjectionAtPrice(pos, effSl);
+                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL ${this._formatMoneyPlain(slProj.projBal, currencySym)}</span>`);
                 }
 
                 bodyHtml = `
