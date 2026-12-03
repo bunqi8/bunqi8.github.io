@@ -2758,7 +2758,7 @@
             if (!ctx) return 0;
             const raw = targetType === 'tp'
                 ? (ctx.isBuy ? (ctx.entry + m * ctx.refDist) : (ctx.entry - m * ctx.refDist))
-                : (ctx.isBuy ? (ctx.entry - (ctx.refDist / m)) : (ctx.entry + (ctx.refDist / m)));
+                : (ctx.isBuy ? (ctx.entry - m * ctx.refDist) : (ctx.entry + m * ctx.refDist));
             const rounded = this._roundTargetPrice(raw, pos.symbol);
             return rounded > 0 ? rounded : 0;
         }
@@ -2771,13 +2771,10 @@
             let liveRatio = null;
 
             if (Number(curTargetPrice) > 0) {
-                if (targetType === 'tp') {
-                    const rewardDist = isBuy ? (Number(curTargetPrice) - entry) : (entry - Number(curTargetPrice));
-                    if (rewardDist > 0) liveRatio = rewardDist / refDist;
-                } else {
-                    const riskDist = isBuy ? (entry - Number(curTargetPrice)) : (Number(curTargetPrice) - entry);
-                    if (riskDist > 0) liveRatio = refDist / riskDist;
-                }
+                const targetDist = targetType === 'tp'
+                    ? (isBuy ? (Number(curTargetPrice) - entry) : (entry - Number(curTargetPrice)))
+                    : (isBuy ? (entry - Number(curTargetPrice)) : (Number(curTargetPrice) - entry));
+                if (targetDist > 0) liveRatio = targetDist / refDist;
             }
 
             const levels = [];
