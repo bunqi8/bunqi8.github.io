@@ -988,6 +988,7 @@
                     this._handleChartCanvasDblClick(e, iframeDoc);
                 }, true);
                 const clearDragGuard = () => {
+                    this._mouseIsDownInChart = false;
                     if (this._isDraggingTargetLine) {
                         setTimeout(() => {
                             this._isDraggingTargetLine = false;
@@ -997,32 +998,32 @@
                     }
                 };
                 iframeDoc.addEventListener('wheel', () => {
-                    if (this.nativeLines && this.nativeLines.size > 1 && typeof requestAnimationFrame === 'function') {
-                        requestAnimationFrame(() => {
-                            if (this.nativeLines && this.nativeLines.size > 1) {
-                                this._refreshOrderGroupHighlight(iframeDoc);
-                            }
-                        });
+                    if (this.nativeLines && this.nativeLines.size > 1) {
+                        this._scheduleLayoutOverlappingLines(160);
                     }
                 }, { passive: true, capture: true });
                 iframeDoc.addEventListener('mousedown', (e) => {
+                    this._mouseIsDownInChart = true;
                     this._onPosLineDragStart(e, iframeDoc);
                 }, true);
                 iframeDoc.addEventListener('mousemove', (e) => {
                     this._onPosLineDragMove(e, iframeDoc);
                 }, true);
                 iframeDoc.addEventListener('mouseup', (e) => {
+                    this._mouseIsDownInChart = false;
                     this._onPosLineDragEnd(e, iframeDoc);
                     clearDragGuard();
                 }, true);
                 iframeDoc.addEventListener('pointerup', clearDragGuard, true);
                 iframeDoc.addEventListener('pointercancel', clearDragGuard, true);
                 window.addEventListener('mouseup', () => {
+                    this._mouseIsDownInChart = false;
                     if (this._posDragSession) {
                         this._onPosLineDragEnd(null, iframeDoc);
                     }
                 }, true);
                 const cancelStaleDrag = () => {
+                    this._mouseIsDownInChart = false;
                     if (this._posDragSession) {
                         this._onPosLineDragEnd(null, iframeDoc);
                     }
@@ -2910,23 +2911,9 @@
             } catch (_) {}
         }
 
-        _bringOrderLinesToFront(ticket) {
-            if (ticket == null || !this.nativeLines) return;
-            const data = this.nativeLines.get(ticket);
-            if (!data || data.destroyed) return;
-            for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine]) {
-                try {
-                    const src = adapter && adapter._line;
-                    if (src && src._model && typeof src._model.bringToFront === 'function') {
-                        src._model.bringToFront([src]);
-                    }
-                } catch (_) {}
-            }
-        }
-
         _layoutOverlappingChartLines() {
-            if (!this.nativeLines || this.nativeLines.size === 0) return;
-            if (this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
+            if (!this.nativeLines || this.nativeLines.size <= 1) return;
+            if (this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
             try {
                 const items = [];
                 const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3 };
@@ -2937,13 +2924,22 @@
                         const m = this._getLineCanvasHitMetrics(adapter);
                         if (!m || !Number.isFinite(m.y)) continue;
                         const c = m.cache;
-                        const width = (c && Number.isFinite(c.left) && Number.isFinite(c.right) && (c.right - c.left) > 30)
-                            ? Math.round(c.right - c.left)
-                            : 175;
+                        if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
+                        const width = Math.max(60, Math.round(c.right - c.left));
                         const paneW = (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width()))
                             ? Number(m.pane.width())
-                            : ((c && Number.isFinite(c.right)) ? Math.max(820, Math.round(c.right * 1.9)) : 900);
-                        items.push({ ticket, role, adapter, y: m.y, width, paneW, cache: c });
+                            : Math.max(820, Math.round(c.right * 1.9));
+                        if (!adapter._tvBaseLineLoc && (!adapter.getLineLengthUnit || adapter.getLineLengthUnit() !== 'pixel')) {
+                            adapter._tvBaseLineLoc = {
+                                len: typeof adapter.getLineLength === 'function' ? adapter.getLineLength() : 50,
+                                unit: typeof adapter.getLineLengthUnit === 'function' ? adapter.getLineLengthUnit() : 'percentage',
+                                rightDist: Math.max(20, Math.round(paneW - c.right))
+                            };
+                        }
+                        const natRightDist = adapter._tvBaseLineLoc
+                            ? adapter._tvBaseLineLoc.rightDist
+                            : Math.max(20, Math.round(paneW - c.right));
+                        items.push({ ticket, role, adapter, y: m.y, width, paneW, natRightDist });
                     }
                 }
                 if (items.length <= 1) return;
@@ -2956,46 +2952,55 @@
 
                 const placed = [];
                 for (const it of items) {
-                    const baseRightDist = Math.max(80, Math.round(it.paneW * 0.42));
                     const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
-                    let chosenDist = baseRightDist;
+                    const overlaps = (candDist) => {
+                        const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                        const candLeft = candRight - it.width;
+                        return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
+                    };
 
-                    if (peers.length > 0) {
-                        const overlaps = (candDist) => {
-                            const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
-                            const candLeft = candRight - it.width;
-                            return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
-                        };
-                        if (overlaps(chosenDist)) {
-                            const minRightPx = 68;
-                            const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
-                            let found = null;
-                            // Try stepping left cleanly past existing peers
-                            const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
-                            for (const cDist of stepLeftCands) {
-                                const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                                if (!overlaps(clamped)) { found = clamped; break; }
-                            }
-                            // Fallback: try stepping right toward price scale
-                            if (found === null) {
-                                const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
-                                for (const cDist of stepRightCands) {
-                                    const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                                    if (!overlaps(clamped)) { found = clamped; break; }
-                                }
-                            }
-                            if (found !== null) chosenDist = found;
+                    if (peers.length === 0 || !overlaps(it.natRightDist)) {
+                        // Keep non-colliding lines at TradingView's natural horizontal position
+                        if (it.adapter._tvStaggerApplied && it.adapter._tvBaseLineLoc) {
+                            it.adapter.setLineLength(it.adapter._tvBaseLineLoc.len, it.adapter._tvBaseLineLoc.unit);
+                            it.adapter._tvStaggerApplied = false;
+                            this._forceLineRedraw(it.adapter);
+                        }
+                        const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
+                        placed.push({ y: it.y, left: natRight - it.width, right: natRight });
+                        continue;
+                    }
+
+                    // Only colliding peer pills shift cleanly left side-by-side
+                    const minRightPx = 24;
+                    const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
+                    let chosenDist = null;
+                    const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
+                    for (const cDist of stepLeftCands) {
+                        const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                        if (!overlaps(clamped)) { chosenDist = clamped; break; }
+                    }
+                    if (chosenDist === null) {
+                        const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
+                        for (const cDist of stepRightCands) {
+                            const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                            if (!overlaps(clamped)) { chosenDist = clamped; break; }
                         }
                     }
-
-                    const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
-                    const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
-                    if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
-                        it.adapter.setLineLength(chosenDist, 'pixel');
-                        this._forceLineRedraw(it.adapter);
+                    if (chosenDist !== null) {
+                        const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                        const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                        if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
+                            it.adapter.setLineLength(chosenDist, 'pixel');
+                            it.adapter._tvStaggerApplied = true;
+                            this._forceLineRedraw(it.adapter);
+                        }
+                        const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
+                        placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
+                    } else {
+                        const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
+                        placed.push({ y: it.y, left: natRight - it.width, right: natRight });
                     }
-                    const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
-                    placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
                 }
             } catch (_) {}
         }
@@ -3015,7 +3020,7 @@
                 const isFocused = Boolean(multi && activeTicket != null && String(ticket) === String(activeTicket));
                 const isDimmed = Boolean(multi && activeTicket != null && !isFocused);
                 const width = isFocused ? 2 : 1;
-                const opacity = isDimmed ? 0.14 : 1;
+                const opacity = isDimmed ? 0.16 : 1;
                 const visKey = `${width}:${opacity}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
@@ -3045,10 +3050,6 @@
                     } catch (_) {}
                 }
             }
-            if (multi && activeTicket != null) {
-                this._bringOrderLinesToFront(activeTicket);
-            }
-            this._layoutOverlappingChartLines();
             const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
             const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
             if (oldTags) oldTags.style.display = 'none';
@@ -4731,10 +4732,15 @@
             const actionsEl = document.getElementById('tv-target-confirm-actions');
             const hasActions = Boolean(actionsEl && actionsEl.style.display !== 'none');
             let anchorLine = pending.lineObj;
+            if (anchorLine && anchorLine._line && anchorLine._line._removed) anchorLine = null;
             if (!anchorLine && pending.data) {
                 if (pending.actionType === 'close_position' || pending.actionType === 'edit_both') anchorLine = pending.data.posLine;
                 else if (pending.actionType === 'cancel_order') anchorLine = pending.data.line;
+                else if (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') anchorLine = pending.data.dynSlLine || pending.data.slLine || pending.data.posLine;
                 else anchorLine = pending.isTpEdit ? pending.data.tpLine : pending.data.slLine;
+            }
+            if ((pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') && pending.data && pending.data.dynSlLine) {
+                anchorLine = pending.data.dynSlLine;
             }
             const coords = this._getConfirmBarAnchor(anchorLine, bar, { dock: true });
             if (coords && coords.hidden) {
@@ -4829,12 +4835,14 @@
             if (!bar) {
                 bar = document.createElement('div');
                 bar.id = barId;
+                bar.onmousedown = (ev) => { if (ev) ev.stopPropagation(); };
                 document.body.appendChild(bar);
             }
             let actionsEl = document.getElementById(actionsId);
             if (!actionsEl) {
                 actionsEl = document.createElement('div');
                 actionsEl.id = actionsId;
+                actionsEl.onmousedown = (ev) => { if (ev) ev.stopPropagation(); };
                 document.body.appendChild(actionsEl);
             }
 
@@ -5309,6 +5317,13 @@
                 showEdit: !isDestructive && pending.nextPrice > 0
             });
             this._positionTargetConfirmBar(bar, pending);
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => {
+                    if (this._pendingTargetConfirm === pending) {
+                        this._positionTargetConfirmBar(bar, pending);
+                    }
+                });
+            }
             this._startConfirmAnchorTracker();
             this._refreshOrderGroupHighlight();
             if (!isDynActive) {
@@ -6118,6 +6133,14 @@
             if (data.lastDynSlLots !== pos.lots) {
                 data.lastDynSlLots = pos.lots;
                 dynLine.setQuantity(String(pos.lots));
+            }
+            if (this._pendingTargetConfirm && !this._isDraggingTargetLine &&
+                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
+                (this._pendingTargetConfirm.actionType === 'modify_dyn_sl' || this._pendingTargetConfirm.slMode === 'dyn') &&
+                this._pendingTargetConfirm.lineObj !== dynLine) {
+                this._pendingTargetConfirm.lineObj = dynLine;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) this._positionTargetConfirmBar(bar, this._pendingTargetConfirm);
             }
         }
 
