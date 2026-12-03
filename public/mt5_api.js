@@ -61,8 +61,22 @@
             };
             this.accountListeners = new Set();
             this.positionListeners = new Set();
+            this.dynamicSlListeners = new Set();
             this.notificationListeners = new Set();
             this.pingListeners = new Set();
+            this.dynamicSlRules = new Map();
+            this.tradeTimeframes = new Map();
+            try {
+                const rawTfs = localStorage.getItem('tv_trade_entry_tf_v1');
+                if (rawTfs) {
+                    const parsedTfs = JSON.parse(rawTfs);
+                    if (parsedTfs && typeof parsedTfs === 'object') {
+                        Object.entries(parsedTfs).forEach(([k, v]) => {
+                            if (v) this.tradeTimeframes.set(String(k), String(v));
+                        });
+                    }
+                }
+            } catch (_) {}
             this._previousPositionsMap = new Map();
             this._hasInitialPositionsSnapshot = false;
             this.isConnected = false;
@@ -4772,6 +4786,8 @@
                                 }
                             } else if (msg.type === 'accounts') {
                                 this.handleWebSocketAccountsUpdate(ep.id, msg);
+                            } else if (msg.type === 'dynamic_sl') {
+                                this._handleDynamicSlSnapshot(msg, ep.id);
                             } else if (msg.type === 'hf_status' || (msg.type === 'connected' && msg.hf_status)) {
                                 const st = msg.status || msg.hf_status;
                                 const auth = msg.author || msg.hf_author;
@@ -5204,7 +5220,7 @@
             return this.positions || [];
         }
 
-        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null }) {
+        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
                 if (targetAcc && this.isAccountPaused(targetAcc)) {
@@ -5221,6 +5237,7 @@
                 } else if (orderType === 'stop') {
                     effectiveType = effectiveType === 'BUY' ? 'BUY_STOP' : 'SELL_STOP';
                 }
+                const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
 
                 // 1. Try WebSocket RPC first
                 try {
@@ -5233,9 +5250,13 @@
                         lots: Number(lots),
                         sl: Number(sl) || 0.0,
                         tp: Number(tp) || 0.0,
-                        comment
+                        comment,
+                        entry_timeframe: resolvedEntryTf || null
                     }, 5000);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined || wsRes.order !== undefined)) {
+                        if (wsRes.success && wsRes.ticket && resolvedEntryTf) {
+                            this._recordLocalTradeTimeframe(targetAcc, wsRes.ticket, resolvedEntryTf);
+                        }
                         this.fetchPositions(targetAcc).catch(() => {});
                         return wsRes;
                     }
@@ -5258,10 +5279,14 @@
                         lots: Number(lots),
                         sl: Number(sl) || 0.0,
                         tp: Number(tp) || 0.0,
-                        comment
+                        comment,
+                        entry_timeframe: resolvedEntryTf || null
                     })
                 });
                 const data = await res.json();
+                if (data && data.success && data.ticket && resolvedEntryTf) {
+                    this._recordLocalTradeTimeframe(targetAcc, data.ticket, resolvedEntryTf);
+                }
                 this.fetchPositions(targetAcc).catch(() => {});
                 return data;
             } catch (e) {
@@ -5471,7 +5496,7 @@
         }
 
         // --- Multi-Bridge Parallel Broadcast Execution ---
-        async broadcastOrder({ accountIds, symbol, type, baseLots, sl = 0.0, tp = 0.0 }) {
+        async broadcastOrder({ accountIds, symbol, type, baseLots, sl = 0.0, tp = 0.0, entryTimeframe = null }) {
             try {
                 const activeAccountIds = (accountIds || []).filter(id => !this.isAccountPaused(id));
                 if (activeAccountIds.length === 0) {
@@ -5492,6 +5517,7 @@
                 }
 
                 const cleanSym = (symbol || 'EURUSD').split(':').pop();
+                const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
 
                 // Group deduped accounts by their optimal bridge endpoint
                 const endpointMap = new Map();
@@ -5518,7 +5544,8 @@
                             type: type.toUpperCase(),
                             base_lots: Number(baseLots),
                             sl: Number(sl) || 0.0,
-                            tp: Number(tp) || 0.0
+                            tp: Number(tp) || 0.0,
+                            entry_timeframe: resolvedEntryTf || null
                         }, 6000);
                         if (wsRes && (wsRes.success !== undefined || wsRes.results)) {
                             return { ep, data: wsRes };
@@ -5537,7 +5564,8 @@
                                     type: type.toUpperCase(),
                                     base_lots: Number(baseLots),
                                     sl: Number(sl) || 0.0,
-                                    tp: Number(tp) || 0.0
+                                    tp: Number(tp) || 0.0,
+                                    entry_timeframe: resolvedEntryTf || null
                                 })
                             });
                             const data = await res.json();
@@ -5569,6 +5597,14 @@
                             aggregatedResults.push(d);
                         }
                     }
+                }
+
+                if (resolvedEntryTf) {
+                    aggregatedResults.forEach(item => {
+                        if (item && item.success && item.ticket && item.account_id) {
+                            this._recordLocalTradeTimeframe(item.account_id, item.ticket, resolvedEntryTf);
+                        }
+                    });
                 }
 
                 await this.fetchPositions();
@@ -5604,6 +5640,234 @@
         onPositionUpdate(cb) {
             this.positionListeners.add(cb);
             cb(this.positions);
+        }
+
+        _normalizeTfToken(res) {
+            const s = String(res || '').trim().toUpperCase();
+            if (!s) return '';
+            if (s.endsWith('M') && /^\d+$/.test(s.slice(0, -1))) return s.slice(0, -1);
+            if (s.endsWith('H') && /^\d+$/.test(s.slice(0, -1))) return String(Number(s.slice(0, -1)) * 60);
+            if (s === '1D' || s === 'D') return 'D';
+            if (s === '1W' || s === 'W') return 'W';
+            return s;
+        }
+
+        _persistTradeTimeframesCache() {
+            try {
+                const obj = {};
+                if (this.tradeTimeframes) {
+                    const entries = Array.from(this.tradeTimeframes.entries()).slice(-300);
+                    entries.forEach(([k, v]) => { obj[k] = v; });
+                }
+                localStorage.setItem('tv_trade_entry_tf_v1', JSON.stringify(obj));
+            } catch (_) {}
+        }
+
+        _recordLocalTradeTimeframe(accountId, ticket, tf) {
+            const cleanTf = this._normalizeTfToken(tf);
+            const aid = String(accountId || this.activeAccountId || '').trim();
+            const tkt = String(ticket || '').trim();
+            if (!cleanTf || !aid || !tkt) return;
+            if (!this.tradeTimeframes) this.tradeTimeframes = new Map();
+            this.tradeTimeframes.set(`${aid}:${tkt}`, cleanTf);
+            this._persistTradeTimeframesCache();
+        }
+
+        getTradeEntryTimeframe(ticket, accountId = null) {
+            const tkt = String(ticket || '').trim();
+            if (!tkt || !this.tradeTimeframes) return null;
+            const targetAcc = String(accountId || this.activeAccountId || '').trim();
+            if (targetAcc && this.tradeTimeframes.has(`${targetAcc}:${tkt}`)) {
+                return this.tradeTimeframes.get(`${targetAcc}:${tkt}`);
+            }
+            for (const [k, v] of this.tradeTimeframes.entries()) {
+                if (k.endsWith(`:${tkt}`) && (!targetAcc || k.startsWith(`${targetAcc}:`))) {
+                    return v;
+                }
+            }
+            return null;
+        }
+
+        getDynamicSlRule(ticket, accountId = null) {
+            const tkt = String(ticket || '').trim();
+            if (!tkt || !this.dynamicSlRules) return null;
+            const targetAcc = String(accountId || this.activeAccountId || '').trim();
+            if (targetAcc && this.dynamicSlRules.has(`${targetAcc}:${tkt}`)) {
+                return this.dynamicSlRules.get(`${targetAcc}:${tkt}`);
+            }
+            for (const rule of this.dynamicSlRules.values()) {
+                if (!rule) continue;
+                if (String(rule.ticket) === tkt && (!targetAcc || !rule.account_id || String(rule.account_id) === targetAcc)) {
+                    return rule;
+                }
+            }
+            return null;
+        }
+
+        onDynamicSlUpdate(cb) {
+            if (typeof cb !== 'function') return;
+            if (!this.dynamicSlListeners) this.dynamicSlListeners = new Set();
+            this.dynamicSlListeners.add(cb);
+            try { cb(Array.from((this.dynamicSlRules || new Map()).values())); } catch (_) {}
+        }
+
+        notifyDynamicSlListeners() {
+            if (!this.dynamicSlListeners) return;
+            const snapshot = Array.from((this.dynamicSlRules || new Map()).values());
+            this.dynamicSlListeners.forEach(cb => {
+                try { cb(snapshot); } catch (_) {}
+            });
+        }
+
+        _handleDynamicSlSnapshot(msg, epId = null) {
+            if (!msg) return;
+            if (!this.dynamicSlRules) this.dynamicSlRules = new Map();
+            if (!this.tradeTimeframes) this.tradeTimeframes = new Map();
+
+            const incomingRules = Array.isArray(msg.rules) ? msg.rules : [];
+            const epAccountIds = new Set(
+                (this.accounts || [])
+                    .filter(a => !epId || !a.endpointId || a.endpointId === epId)
+                    .map(a => String(a.id))
+            );
+            // Replace rules belonging to this endpoint (or all if single bridge)
+            Array.from(this.dynamicSlRules.keys()).forEach(k => {
+                const r = this.dynamicSlRules.get(k);
+                if (!epId || !r || epAccountIds.size === 0 || epAccountIds.has(String(r.account_id))) {
+                    this.dynamicSlRules.delete(k);
+                }
+            });
+            incomingRules.forEach(r => {
+                if (r && r.ticket != null && r.account_id) {
+                    this.dynamicSlRules.set(`${String(r.account_id)}:${String(r.ticket)}`, r);
+                }
+            });
+
+            if (msg.trade_timeframes && typeof msg.trade_timeframes === 'object') {
+                Object.entries(msg.trade_timeframes).forEach(([k, v]) => {
+                    if (v) this.tradeTimeframes.set(String(k), this._normalizeTfToken(v));
+                });
+                this._persistTradeTimeframesCache();
+            }
+            this.notifyDynamicSlListeners();
+        }
+
+        async fetchDynamicSlRules(accountId = null) {
+            const targetAcc = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetAcc);
+            if (!ep) return { success: false, rules: [] };
+            try {
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (sock && sock.readyState === WebSocket.OPEN) {
+                    const wsRes = await this.wsRequest(ep.id, { action: 'get_dynamic_sl' }, 4000);
+                    if (wsRes && wsRes.success) {
+                        this._handleDynamicSlSnapshot(wsRes, ep.id);
+                        return wsRes;
+                    }
+                }
+            } catch (_) {}
+            if (!ep.url) return { success: false, rules: [] };
+            try {
+                const url = accountId ? `${ep.url}/api/dynamic_sl?account_id=${encodeURIComponent(accountId)}` : `${ep.url}/api/dynamic_sl`;
+                const res = await fetch(url, { headers: this.getReqHeaders(ep) });
+                const data = await res.json();
+                if (data && data.success) {
+                    this._handleDynamicSlSnapshot(data, ep.id);
+                }
+                return data;
+            } catch (e) {
+                return { success: false, error: e.message, rules: [] };
+            }
+        }
+
+        async setDynamicSlRule(params) {
+            try {
+                const targetAcc = (params && params.accountId) || (params && params.account_id) || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                const payload = {
+                    account_id: String(targetAcc),
+                    ticket: Number(params.ticket),
+                    trigger_price: Number(params.triggerPrice != null ? params.triggerPrice : params.trigger_price),
+                    timeframe: params.timeframe ? this._normalizeTfToken(params.timeframe) : null,
+                    fallback_timeframe: this._normalizeTfToken(params.fallbackTimeframe || params.fallback_timeframe || this.activeResolution || '1'),
+                    exit_mode: String(params.exitMode || params.exit_mode || 'market').toLowerCase(),
+                    exit_preset: String(params.exitPreset || params.exit_preset || ((params.exitMode || params.exit_mode) === 'specific_price' ? 'custom' : 'market')).toLowerCase(),
+                    exit_price: Number(params.exitPrice != null ? params.exitPrice : (params.exit_price || 0)),
+                    hard_sl: Number(params.hardSl != null ? params.hardSl : (params.hard_sl || 0)),
+                    digits: Number(params.digits || 0)
+                };
+
+                let result = null;
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) {
+                    wsReady = await this.waitForWebSocketReady(ep.id, 1800);
+                }
+                if (wsReady) {
+                    try {
+                        result = await this.wsRequest(ep.id, { action: 'set_dynamic_sl', ...payload }, 5000);
+                    } catch (_) {}
+                }
+                if (!result && ep.url) {
+                    const res = await fetch(`${ep.url}/api/dynamic_sl`, {
+                        method: 'POST',
+                        headers: this.getReqHeaders(ep),
+                        body: JSON.stringify(payload)
+                    });
+                    result = await res.json();
+                }
+                if (!result) return { success: false, error: 'Bridge request failed' };
+                if (result.success) {
+                    this._handleDynamicSlSnapshot(result, ep.id);
+                    if (result.hard_sl_applied && Number(result.hard_sl_applied) > 0) {
+                        this.fetchPositions(targetAcc).catch(() => {});
+                    }
+                }
+                return result;
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        async deleteDynamicSlRule(ticket, accountId = null) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                // Optimistically clear local map first for instant chart redraw
+                if (this.dynamicSlRules) {
+                    this.dynamicSlRules.delete(`${String(targetAcc)}:${String(ticket)}`);
+                    this.notifyDynamicSlListeners();
+                }
+
+                let result = null;
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (sock && sock.readyState === WebSocket.OPEN) {
+                    try {
+                        result = await this.wsRequest(ep.id, {
+                            action: 'delete_dynamic_sl',
+                            account_id: String(targetAcc),
+                            ticket: Number(ticket)
+                        }, 4500);
+                    } catch (_) {}
+                }
+                if (!result && ep.url) {
+                    const res = await fetch(`${ep.url}/api/dynamic_sl/${encodeURIComponent(targetAcc)}/${Number(ticket)}`, {
+                        method: 'DELETE',
+                        headers: this.getReqHeaders(ep)
+                    });
+                    result = await res.json();
+                }
+                if (result && result.success) {
+                    this._handleDynamicSlSnapshot(result, ep.id);
+                }
+                return result || { success: true };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
         }
 
         _matchesPositionAccount(pos, acc) {

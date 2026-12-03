@@ -109,7 +109,8 @@
                             price: params.price,
                             baseLots: params.lots,
                             sl: params.sl,
-                            tp: params.tp
+                            tp: params.tp,
+                            entryTimeframe: params.entryTimeframe || window.MT5API.activeResolution || null
                         });
                     }
                     return await window.MT5API.placeOrder(params);
@@ -117,6 +118,20 @@
                 modifyPosition: async (params) => {
                     if (!window.MT5API) return { success: false };
                     return await window.MT5API.modifyPosition(params);
+                },
+                setDynamicSlRule: async (params) => {
+                    if (!window.MT5API) return { success: false };
+                    return await window.MT5API.setDynamicSlRule(params);
+                },
+                deleteDynamicSlRule: async (ticket, accountId = null) => {
+                    if (!window.MT5API) return { success: false };
+                    return await window.MT5API.deleteDynamicSlRule(ticket, accountId);
+                },
+                getDynamicSlRule: (ticket, accountId = null) => {
+                    return window.MT5API ? window.MT5API.getDynamicSlRule(ticket, accountId) : null;
+                },
+                getTradeEntryTimeframe: (ticket, accountId = null) => {
+                    return window.MT5API ? window.MT5API.getTradeEntryTimeframe(ticket, accountId) : null;
                 },
                 closePosition: async (params) => {
                     if (!window.MT5API) return { success: false };
@@ -275,13 +290,44 @@
         async placeOrder(params) {
             const adapter = this.getActiveAdapter(params.symbol);
             if (!adapter) return { success: false, error: 'No active broker adapter.' };
-            return await adapter.placeOrder(params);
+            const enriched = (params && !params.entryTimeframe && window.MT5API && window.MT5API.activeResolution)
+                ? { ...params, entryTimeframe: window.MT5API.activeResolution }
+                : params;
+            return await adapter.placeOrder(enriched);
         }
 
         async modifyPosition(params) {
             const adapter = this.getActiveAdapter();
             if (!adapter) return { success: false, error: 'No active broker adapter.' };
             return await adapter.modifyPosition(params);
+        }
+
+        async setDynamicSlRule(params) {
+            const adapter = this.getActiveAdapter(params ? params.symbol : null);
+            if (!adapter || typeof adapter.setDynamicSlRule !== 'function') {
+                return window.MT5API ? await window.MT5API.setDynamicSlRule(params) : { success: false, error: 'Dynamic SL not supported' };
+            }
+            return await adapter.setDynamicSlRule(params);
+        }
+
+        async deleteDynamicSlRule(ticket, accountId = null, symbol = null) {
+            const adapter = this.getActiveAdapter(symbol);
+            if (!adapter || typeof adapter.deleteDynamicSlRule !== 'function') {
+                return window.MT5API ? await window.MT5API.deleteDynamicSlRule(ticket, accountId) : { success: false, error: 'Dynamic SL not supported' };
+            }
+            return await adapter.deleteDynamicSlRule(ticket, accountId);
+        }
+
+        getDynamicSlRule(ticket, accountId = null) {
+            return window.MT5API && typeof window.MT5API.getDynamicSlRule === 'function'
+                ? window.MT5API.getDynamicSlRule(ticket, accountId)
+                : null;
+        }
+
+        getTradeEntryTimeframe(ticket, accountId = null) {
+            return window.MT5API && typeof window.MT5API.getTradeEntryTimeframe === 'function'
+                ? window.MT5API.getTradeEntryTimeframe(ticket, accountId)
+                : null;
         }
 
         async modifyOrder(params, brokerKey = null) {
