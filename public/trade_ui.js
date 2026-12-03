@@ -984,9 +984,22 @@
                 }, true);
                 const clearDragGuard = () => {
                     if (this._isDraggingTargetLine) {
-                        setTimeout(() => { this._isDraggingTargetLine = false; }, 60);
+                        setTimeout(() => {
+                            this._isDraggingTargetLine = false;
+                            this._draggingTargetTicket = null;
+                            this._refreshOrderGroupHighlight(iframeDoc);
+                        }, 60);
                     }
                 };
+                iframeDoc.addEventListener('wheel', () => {
+                    if (this.nativeLines && this.nativeLines.size > 1 && typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(() => {
+                            if (this.nativeLines && this.nativeLines.size > 1) {
+                                this._refreshOrderGroupHighlight(iframeDoc);
+                            }
+                        });
+                    }
+                }, { passive: true, capture: true });
                 iframeDoc.addEventListener('mousedown', (e) => {
                     this._onPosLineDragStart(e, iframeDoc);
                 }, true);
@@ -1452,6 +1465,7 @@
                     } catch (_) {}
                 } else if (!data.creatingTp) {
                     this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
                     this.syncNativeChartLines();
                     this._isDraggingTargetLine = true;
                 }
@@ -1471,6 +1485,7 @@
                     } catch (_) {}
                 } else if (!data.creatingSl) {
                     this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
                     this.syncNativeChartLines();
                     this._isDraggingTargetLine = true;
                 }
@@ -1485,6 +1500,7 @@
 
             try { if (iframeDoc && iframeDoc.body) iframeDoc.body.style.cursor = ''; } catch (_) {}
             this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
 
             if (!session.activated || !session.activeTargetType || !(session.latestPrice > 0)) {
                 this._hideRRGuides();
@@ -2016,6 +2032,7 @@
 
             // Sweep any orphaned ghost LineToolPosition / LineToolOrder entities (e.g. "position | 0" leftovers)
             this.purgeOrphanedTradingLines(chart);
+            this._refreshOrderGroupHighlight();
         }
 
         _getSymbolDecimals(symbol) {
@@ -2287,10 +2304,50 @@
             return base;
         }
 
-        _styleOrderTargetLine(lineObj, accentColor) {
+        _hexWithAlpha(hex, alpha = 1) {
+            const a = Number(alpha);
+            if (!(a < 1)) return hex;
+            const clean = String(hex || '').replace('#', '');
+            if (clean.length !== 6) return hex;
+            const r = parseInt(clean.slice(0, 2), 16);
+            const g = parseInt(clean.slice(2, 4), 16);
+            const b = parseInt(clean.slice(4, 6), 16);
+            if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return hex;
+            return `rgba(${r}, ${g}, ${b}, ${Math.max(0.05, Math.min(1, a)).toFixed(2)})`;
+        }
+
+        _getOrderGroupColor(ticket) {
+            const palette = ['#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#6366f1', '#14b8a6'];
+            if (!this._orderGroupColorMap) this._orderGroupColorMap = new Map();
+            const key = String(ticket ?? '');
+            if (!key) return palette[0];
+
+            // Evict closed tickets only when active positions are tracked
+            if (this.nativeLines && this.nativeLines.size > 0) {
+                for (const k of Array.from(this._orderGroupColorMap.keys())) {
+                    if (!this.nativeLines.has(Number(k)) && !this.nativeLines.has(k)) {
+                        this._orderGroupColorMap.delete(k);
+                    }
+                }
+            }
+            if (this._orderGroupColorMap.has(key)) return this._orderGroupColorMap.get(key);
+
+            const used = new Set(this._orderGroupColorMap.values());
+            let chosen = palette.find(c => !used.has(c));
+            if (!chosen) {
+                chosen = palette[this._orderGroupColorMap.size % palette.length];
+            }
+            this._orderGroupColorMap.set(key, chosen);
+            return chosen;
+        }
+
+        _styleOrderTargetLine(lineObj, accentColor, opacity = 1) {
             if (!lineObj) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
             const pillBg = theme && theme.isDark ? '#1e222d' : '#ffffff';
+            const fgColor = this._hexWithAlpha(accentColor, opacity);
+            const txtColor = opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.32, opacity)) : accentColor;
+            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.78)' : '#ffffff';
             const call = (fn, arg) => {
                 if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
             };
@@ -2301,16 +2358,46 @@
                 }
             };
             try {
-                setAllModes('setLine', accentColor);
-                setAllModes('setBodyBorder', accentColor);
-                setAllModes('setBodyText', accentColor);
+                setAllModes('setLine', fgColor);
+                setAllModes('setBodyBorder', fgColor);
+                setAllModes('setBodyText', txtColor);
                 call('setBodyBackgroundColor', pillBg);
-                setAllModes('setQuantityBackground', accentColor);
-                setAllModes('setQuantityBorder', accentColor);
-                call('setQuantityTextColor', '#ffffff');
-                setAllModes('setCancelButtonBorder', accentColor);
+                setAllModes('setQuantityBackground', fgColor);
+                setAllModes('setQuantityBorder', fgColor);
+                call('setQuantityTextColor', qtyTxt);
+                setAllModes('setCancelButtonBorder', fgColor);
                 call('setCancelButtonBackgroundColor', pillBg);
-                setAllModes('setCancelButtonIcon', accentColor);
+                setAllModes('setCancelButtonIcon', fgColor);
+            } catch (_) {}
+        }
+
+        _stylePositionLine(posLine, isBuy, opacity = 1) {
+            if (!posLine) return;
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const pillBg = theme && theme.isDark ? '#1e222d' : '#ffffff';
+            const baseHex = isBuy ? '#2962ff' : '#f23645';
+            const fgColor = this._hexWithAlpha(baseHex, opacity);
+            const posText = this._hexWithAlpha('#089981', opacity < 1 ? Math.max(0.32, opacity) : 1);
+            const negText = this._hexWithAlpha('#f23645', opacity < 1 ? Math.max(0.32, opacity) : 1);
+            const neuText = this._hexWithAlpha('#787b86', opacity < 1 ? Math.max(0.32, opacity) : 1);
+            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.78)' : '#ffffff';
+            const side = isBuy ? 'Buy' : 'Sell';
+            const call = (fn, arg) => {
+                if (typeof posLine[fn] === 'function') posLine[fn](arg);
+            };
+            try {
+                call(`setLine${side}Color`, fgColor);
+                call(`setBodyBorder${side}Color`, fgColor);
+                call('setBodyBackgroundColor', pillBg);
+                call('setBodyTextPositiveColor', posText);
+                call('setBodyTextNegativeColor', negText);
+                call('setBodyTextNeutralColor', neuText);
+                call(`setQuantityBackground${side}Color`, fgColor);
+                call(`setQuantityBorder${side}Color`, fgColor);
+                call('setQuantityTextColor', qtyTxt);
+                call(`setCloseButtonBorder${side}Color`, fgColor);
+                call(`setCloseButtonBackgroundColor`, pillBg);
+                call(`setCloseButtonIcon${side}Color`, fgColor);
             } catch (_) {}
         }
 
@@ -2498,12 +2585,23 @@
                     }
                     return;
                 }
+                const mainCanvas = this._getMainChartPaneCanvas(iframeDoc);
+                if (mainCanvas && e.target !== mainCanvas) {
+                    this._hoveredLineTarget = null;
+                    this._hideLineHoverProjection();
+                    if (this._hoveredOrderTicket != null) {
+                        this._hoveredOrderTicket = null;
+                        this._refreshOrderGroupHighlight(iframeDoc);
+                    }
+                    return;
+                }
                 const rect = e.target.getBoundingClientRect();
                 const localX = e.clientX - rect.left;
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
                 let hoveredQtyTarget = null;
 
+                // Pass 1: exact badge/pill hit (also drives quantity hover projection)
                 for (const [ticket, data] of this.nativeLines.entries()) {
                     if (!data || data.destroyed) continue;
                     const hitBadge = (adapter) => {
@@ -2541,6 +2639,24 @@
                     if (foundTicket !== null) break;
                 }
 
+                // Pass 2: if not hovering over a pill, match hovering anywhere along a horizontal line
+                if (foundTicket === null && localX >= 0 && localX <= rect.width) {
+                    let bestDist = 6.5;
+                    for (const [ticket, data] of this.nativeLines.entries()) {
+                        if (!data || data.destroyed) continue;
+                        for (const adapter of [data.posLine, data.tpLine, data.slLine]) {
+                            if (!adapter) continue;
+                            const m = this._getLineCanvasHitMetrics(adapter);
+                            if (!m || !Number.isFinite(m.y)) continue;
+                            const d = Math.abs(localY - m.y);
+                            if (d < bestDist) {
+                                bestDist = d;
+                                foundTicket = ticket;
+                            }
+                        }
+                    }
+                }
+
                 // Always hide while moving & require a brief hover pause (~380ms) over the quantity area before showing
                 this._hideLineHoverProjection();
                 this._hoveredLineTarget = hoveredQtyTarget;
@@ -2558,40 +2674,159 @@
                     if (this._hoveredOrderTicket !== foundTicket) {
                         this._hoveredOrderTicket = foundTicket;
                         this._refreshOrderGroupHighlight(iframeDoc);
-                    } else if (foundTicket != null) {
-                        this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                    } else {
+                        this._renderOrderGroupTags(iframeDoc, foundTicket);
+                        if (foundTicket != null) {
+                            this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                        }
                     }
                 }
             } catch (_) {}
         }
 
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
-            const activeTicket = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
+            const multi = Boolean(this.nativeLines && this.nativeLines.size > 1);
+            const rawActive = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
+                || this._draggingTargetTicket
                 || (this._pendingTargetConfirm && this._pendingTargetConfirm.ticket)
                 || this._hoveredOrderTicket
                 || null;
+            const activeTicket = multi ? rawActive : null;
+            const isDark = Boolean(this.getTheme && this.getTheme().isDark);
 
             for (const [ticket, data] of this.nativeLines.entries()) {
                 if (!data || data.destroyed) continue;
-                const isActive = activeTicket != null && String(ticket) === String(activeTicket) && this.nativeLines.size > 1;
-                const width = isActive ? 2 : 1;
-                try {
-                    if (data.posLine && typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
-                    if (data.tpLine && typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(width);
-                    if (data.slLine && typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(width);
-                } catch (_) {}
+                const isFocused = Boolean(multi && activeTicket != null && String(ticket) === String(activeTicket));
+                const isDimmed = Boolean(multi && activeTicket != null && !isFocused);
+                const width = isFocused ? 2 : 1;
+                const opacity = isDimmed ? 0.25 : 1;
+                const visKey = `${width}:${opacity}:${isDark ? 1 : 0}`;
+
+                if (data._groupVisKey !== visKey) {
+                    data._groupVisKey = visKey;
+                    const isBuy = String((data.pos && data.pos.type) || 'BUY').toUpperCase() === 'BUY';
+                    try {
+                        if (data.posLine) {
+                            if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
+                            this._stylePositionLine(data.posLine, isBuy, opacity);
+                        }
+                        if (data.tpLine) {
+                            if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(width);
+                            this._styleOrderTargetLine(data.tpLine, '#089981', opacity);
+                        }
+                        if (data.slLine) {
+                            if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(width);
+                            this._styleOrderTargetLine(data.slLine, '#f23645', opacity);
+                        }
+                    } catch (_) {}
+                }
             }
+            this._renderOrderGroupTags(iframeDocOverride, activeTicket);
             this._renderOrderGroupBracket(iframeDocOverride, activeTicket);
+        }
+
+        _resolveIframeDoc(iframeDocOverride = null) {
+            if (iframeDocOverride && iframeDocOverride.body) return iframeDocOverride;
+            try {
+                const iframe = document.querySelector('#tv_chart_container iframe')
+                    || document.querySelector('iframe[id^="tradingview_"]')
+                    || document.querySelector('iframe');
+                const doc = iframe ? (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document)) : null;
+                return (doc && doc.body) ? doc : null;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        _getMainChartPaneCanvas(iframeDoc, metrics = null) {
+            try {
+                const chart = window.tvWidget
+                    ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                    : null;
+                const paneWidgets = chart && chart._chartWidget && chart._chartWidget._paneWidgets;
+                if (Array.isArray(paneWidgets) && paneWidgets.length > 0) {
+                    const pw = (metrics && metrics.pane)
+                        ? paneWidgets.find(p => p._state === metrics.pane)
+                        : paneWidgets[0];
+                    const canvas = pw && (typeof pw.canvas === 'function' ? pw.canvas() : pw._canvas);
+                    if (canvas) return canvas;
+                }
+            } catch (_) {}
+            return iframeDoc ? iframeDoc.querySelector('canvas') : null;
+        }
+
+        _renderOrderGroupTags(iframeDocOverride = null, activeTicket = null) {
+            try {
+                const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
+                if (!iframeDoc) return;
+
+                let container = iframeDoc.getElementById('tv-order-group-tags');
+                if (!this.nativeLines || this.nativeLines.size <= 1) {
+                    if (container) {
+                        container.style.display = 'none';
+                        container._lastSig = '';
+                    }
+                    return;
+                }
+
+                let firstMetrics = null;
+                for (const data of this.nativeLines.values()) {
+                    if (!data || data.destroyed) continue;
+                    firstMetrics = this._getLineCanvasHitMetrics(data.posLine || data.tpLine || data.slLine);
+                    if (firstMetrics) break;
+                }
+                const canvas = this._getMainChartPaneCanvas(iframeDoc, firstMetrics);
+                const cRect = canvas && typeof canvas.getBoundingClientRect === 'function'
+                    ? canvas.getBoundingClientRect()
+                    : { top: 0, left: 0, width: 800, height: 500 };
+
+                const tags = [];
+                for (const [ticket, data] of this.nativeLines.entries()) {
+                    if (!data || data.destroyed) continue;
+                    const color = this._getOrderGroupColor(ticket);
+                    const isDimmed = Boolean(activeTicket != null && String(ticket) !== String(activeTicket));
+                    const opacity = isDimmed ? 0.28 : 1;
+
+                    for (const adapter of [data.posLine, data.tpLine, data.slLine]) {
+                        if (!adapter) continue;
+                        const m = this._getLineCanvasHitMetrics(adapter);
+                        const c = m && m.cache;
+                        if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.top) || !Number.isFinite(c.bottom)) continue;
+                        if (c.bottom < 2 || c.top > cRect.height - 2) continue;
+                        const topPx = Math.round(cRect.top + c.top);
+                        const leftPx = Math.round(cRect.left + c.left);
+                        const hPx = Math.max(4, Math.round(c.bottom - c.top));
+                        tags.push({ topPx, leftPx, hPx, color, opacity });
+                    }
+                }
+
+                if (tags.length === 0) {
+                    if (container) {
+                        container.style.display = 'none';
+                        container._lastSig = '';
+                    }
+                    return;
+                }
+
+                if (!container) {
+                    container = iframeDoc.createElement('div');
+                    container.id = 'tv-order-group-tags';
+                    iframeDoc.body.appendChild(container);
+                }
+                container.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:9991;';
+
+                const sig = tags.map(t => `${t.leftPx},${t.topPx},${t.hPx},${t.color},${t.opacity}`).join('|');
+                if (container._lastSig === sig && container.style.display === 'block') return;
+                container._lastSig = sig;
+                container.style.display = 'block';
+                container.innerHTML = tags.map(t => `<div style="position:fixed;left:${t.leftPx}px;top:${t.topPx}px;width:4px;height:${t.hPx}px;border-radius:2px 0 0 2px;background:${t.color};opacity:${t.opacity};"></div>`).join('');
+            } catch (_) {}
         }
 
         _renderOrderGroupBracket(iframeDocOverride = null, activeTicket = null) {
             try {
-                let iframeDoc = iframeDocOverride;
-                if (!iframeDoc) {
-                    const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe[id^="tradingview_"]') || document.querySelector('iframe');
-                    iframeDoc = iframe ? (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document)) : null;
-                }
-                if (!iframeDoc || !iframeDoc.body) return;
+                const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
+                if (!iframeDoc) return;
 
                 let rail = iframeDoc.getElementById('tv-order-group-bracket');
                 const data = (activeTicket != null && this.nativeLines.size > 1) ? this.nativeLines.get(activeTicket) : null;
@@ -2609,7 +2844,7 @@
                     return;
                 }
 
-                const canvas = iframeDoc.querySelector('canvas');
+                const canvas = this._getMainChartPaneCanvas(iframeDoc, pm || tm || sm);
                 const cRect = canvas && typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : { top: 0, left: 0, width: 800, height: 500 };
                 const rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right].filter(x => Number.isFinite(x));
                 const anchorX = rightEdges.length > 0
@@ -2626,6 +2861,7 @@
                     iframeDoc.body.appendChild(rail);
                 }
 
+                const groupColor = this._getOrderGroupColor(activeTicket);
                 const ticks = [
                     pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: (data.pos?.type === 'BUY' ? '#2962ff' : '#f23645') } : null,
                     tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
@@ -2635,7 +2871,7 @@
                 rail.style.cssText = `
                     position: fixed;
                     pointer-events: none;
-                    z-index: 9990;
+                    z-index: 9992;
                     top: ${Math.round(cRect.top + minY)}px;
                     left: ${Math.round(cRect.left + anchorX)}px;
                     width: 14px;
@@ -2643,9 +2879,9 @@
                     display: block;
                 `;
                 rail.style.display = 'block';
-                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1.5px #fff;"></span>`).join('');
+                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1.5px ${groupColor};"></span>`).join('');
                 rail.innerHTML = `
-                    <div style="position:absolute;left:0;top:0;bottom:0;width:2px;border-left:2px dashed rgba(41,98,255,0.65);"></div>
+                    <div style="position:absolute;left:0;top:0;bottom:0;width:2px;border-left:2px dashed ${this._hexWithAlpha(groupColor, 0.85)};"></div>
                     ${dotsHtml}
                 `;
             } catch (_) {}
@@ -3378,6 +3614,10 @@
             if (!curPos) return;
 
             this._isDraggingTargetLine = true;
+            if (this._draggingTargetTicket !== curPos.ticket) {
+                this._draggingTargetTicket = curPos.ticket;
+                this._refreshOrderGroupHighlight();
+            }
             this._stopConfirmAnchorTracker();
 
             const rawPrice = lineObj.getPrice();
@@ -3931,6 +4171,7 @@
             if (!curPos || !data) return;
 
             this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
             const isTpEdit = tp !== undefined;
             const field = isTpEdit ? 'tp' : 'sl';
             const decimals = this._getSymbolDecimals(curPos.symbol);
@@ -4665,6 +4906,7 @@
 
         _dismissTargetConfirmBar({ revert = true } = {}) {
             this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
             this._stopConfirmAnchorTracker();
             this._hideRRGuides();
             if (this._confirmAutoHideTimer) {
@@ -4910,6 +5152,13 @@
                     });
             }
 
+            const isDarkThemePos = Boolean(this.getTheme && this.getTheme().isDark);
+            if (data.lastPosThemeDark !== isDarkThemePos) {
+                data.lastPosThemeDark = isDarkThemePos;
+                data._groupVisKey = null;
+                this._stylePositionLine(posLine, isBuy, 1);
+            }
+
             if (data.lastPrice !== pos.open_price) {
                 data.lastPrice = pos.open_price;
                 posLine.setPrice(Number(pos.open_price));
@@ -4967,7 +5216,8 @@
             const isDarkThemeTp = Boolean(this.getTheme && this.getTheme().isDark);
             if (data.lastTpThemeDark !== isDarkThemeTp) {
                 data.lastTpThemeDark = isDarkThemeTp;
-                this._styleOrderTargetLine(tpLine, '#089981');
+                data._groupVisKey = null;
+                this._styleOrderTargetLine(tpLine, '#089981', 1);
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -5035,7 +5285,8 @@
             const isDarkThemeSl = Boolean(this.getTheme && this.getTheme().isDark);
             if (data.lastSlThemeDark !== isDarkThemeSl) {
                 data.lastSlThemeDark = isDarkThemeSl;
-                this._styleOrderTargetLine(slLine, '#f23645');
+                data._groupVisKey = null;
+                this._styleOrderTargetLine(slLine, '#f23645', 1);
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -5173,6 +5424,7 @@
         clearAllNativeChartLines() {
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
+            this._draggingTargetTicket = null;
             this._hoveredOrderTicket = null;
             this._hoveredLineTarget = null;
             this._hideLineHoverProjection();
