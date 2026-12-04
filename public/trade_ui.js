@@ -3330,6 +3330,12 @@
                 const statusLower = String(o.status || 'working').toLowerCase();
                 return oSym === currentSym && (statusLower === 'working' || !o.status);
             });
+            if (this._draftPendingOrder) {
+                const dSym = (this._draftPendingOrder.symbol || '').split(':').pop().toUpperCase().trim();
+                if (dSym === currentSym) {
+                    symOrders.push(this._draftPendingOrder);
+                }
+            }
             const activeOrderTickets = new Set(symOrders.map(o => o.ticket));
 
             // Remove closed/cancelled order lines
@@ -3422,7 +3428,12 @@
                         }
                         this._markLineNonPersistent(line);
                         data.line = line;
-                        this.applyPendingOrderLineProperties(line, data.ord || ord, data);
+                        const activeOrd = data.ord || ord;
+                        this.applyPendingOrderLineProperties(line, activeOrd, data);
+                        if (activeOrd && activeOrd.isDraft && activeOrd._autoOpenEditor) {
+                            activeOrd._autoOpenEditor = false;
+                            this.openPendingOrderInlineEditor(activeOrd, data, line);
+                        }
                     }).catch(err => {
                         data.creating = false;
                         const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
@@ -3860,6 +3871,7 @@
 
         _getOrderTicketTag(pos) {
             if (!pos) return '';
+            if (pos.isDraft || String(pos.ticket) === '__DRAFT__') return 'DRAFT ';
             const posCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
             const ordCount = this.nativeOrderLines ? this.nativeOrderLines.size : 0;
             if (posCount + ordCount <= 1) return '';
@@ -4319,6 +4331,9 @@
 
         _getDynamicSlRuleForPos(pos) {
             if (!pos || !pos.ticket) return null;
+            if (pos.isDraft || String(pos.ticket) === '__DRAFT__') {
+                return (this._draftPendingOrder && this._draftPendingOrder.dynSlRule) ? this._draftPendingOrder.dynSlRule : null;
+            }
             if (window.TradingEngine && typeof window.TradingEngine.getDynamicSlRule === 'function') {
                 return window.TradingEngine.getDynamicSlRule(pos.ticket, pos.account_id);
             }
@@ -6596,6 +6611,10 @@
 
         _queueCancelOrderConfirm(data, ord, lineObj) {
             if (!ord) return;
+            if (ord.isDraft || String(ord.ticket) === '__DRAFT__') {
+                this.clearDraftOrderLine();
+                return;
+            }
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
                 this._confirmAutoHideTimer = null;
@@ -6913,6 +6932,10 @@
             // If full pending-order inline bar is open for this ticket, keep it open with synced TP/SL
             const activePend = curPend;
             if (nextPrice > 0 && activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket) && activePend.status === 'idle') {
+                if (curOrd.isDraft && this._draftPendingOrder) {
+                    if (isTpEdit) this._draftPendingOrder.tp = nextPrice;
+                    else this._draftPendingOrder.sl = nextPrice;
+                }
                 if (isTpEdit) {
                     activePend.nextTp = nextPrice;
                     const tpIn = document.getElementById('tv-pend-inline-tp');
@@ -6927,6 +6950,18 @@
                 if (bar) this._positionTargetConfirmBar(bar, activePend);
                 this._startConfirmAnchorTracker();
                 this._syncRRGuidesForPending(activePend);
+                return;
+            }
+
+            if (curOrd.isDraft && this._draftPendingOrder) {
+                if (isTpEdit) this._draftPendingOrder.tp = nextPrice;
+                else this._draftPendingOrder.sl = nextPrice;
+                data.pendingTpPrice = null;
+                data.pendingSlPrice = null;
+                data.pendingTpCancel = false;
+                data.pendingSlCancel = false;
+                this.syncNativeChartLines();
+                this.openPendingOrderInlineEditor(this._draftPendingOrder, data, data.line);
                 return;
             }
 
@@ -7202,9 +7237,12 @@
             pending.nextTp = nextTp;
             pending.nextSl = nextSl;
             pending.status = 'sending';
-            pending.statusText = Math.abs(nextLots - Number(curOrd.lots || 0)) > 1e-9
-                ? 'Replacing Qty & saving…'
-                : 'Updating order…';
+            const isDraftOrd = Boolean(curOrd.isDraft || String(curOrd.ticket) === '__DRAFT__');
+            pending.statusText = isDraftOrd
+                ? 'Placing order…'
+                : (Math.abs(nextLots - Number(curOrd.lots || 0)) > 1e-9
+                    ? 'Replacing Qty & saving…'
+                    : 'Updating order…');
             this._renderTargetConfirmBar();
 
             (async () => {
@@ -7212,6 +7250,57 @@
                 const wantHideSl = nextSl > 0 ? Boolean(pending.hideSl) : false;
                 try {
                     const t0 = Date.now();
+                    if (isDraftOrd) {
+                        const kind = this._resolveDraftOrderKind(curOrd.type, nextPrice);
+                        const stagedDyn = this._draftPendingOrder ? this._draftPendingOrder.dynSlRule : null;
+                        const res = await window.TradingEngine.placeOrder({
+                            symbol: curOrd.symbol || this.currentSymbol,
+                            type: kind.side,
+                            orderType: kind.engineOrderType,
+                            exactLimit: kind.engineOrderType === 'exact_limit',
+                            lots: nextLots,
+                            price: nextPrice,
+                            sl: nextSl,
+                            tp: nextTp,
+                            hideSl: wantHideSl,
+                            hideTp: wantHideTp,
+                            comment: `TV Chart ${kind.kindLabel}`,
+                            entryTimeframe: this._getActiveChartResolution()
+                        });
+                        if (!res || res.success === false) {
+                            throw new Error((res && res.error) ? res.error : 'Broker rejected order');
+                        }
+                        if (stagedDyn && res.ticket && typeof window.TradingEngine.setDynamicSlRule === 'function') {
+                            try {
+                                await window.TradingEngine.setDynamicSlRule({
+                                    accountId: res.account_id || curOrd.account_id,
+                                    ticket: res.ticket,
+                                    symbol: curOrd.symbol || this.currentSymbol,
+                                    triggerPrice: stagedDyn.trigger_price,
+                                    timeframe: stagedDyn.timeframe,
+                                    fallbackTimeframe: stagedDyn.fallback_timeframe || this._getActiveChartResolution(),
+                                    exitMode: stagedDyn.exit_mode || 'market',
+                                    exitPreset: stagedDyn.exit_preset || 'market',
+                                    exitPrice: stagedDyn.exit_price || 0,
+                                    hardSl: nextSl > 0 ? nextSl : (stagedDyn.hard_sl || 0),
+                                    digits: pending.decimals,
+                                    wickTrail: stagedDyn.wick_trail !== false,
+                                    hardSlLocked: Boolean(stagedDyn.hard_sl_locked),
+                                    hideSl: Boolean(stagedDyn.hide_sl),
+                                    hideTp: Boolean(stagedDyn.hide_sl)
+                                });
+                            } catch (_) {}
+                        }
+                        this.clearDraftOrderLine({ keepConfirmBar: false });
+                        this._handleQuickOrderResponse(res, {
+                            side: kind.side,
+                            lots: nextLots,
+                            targetPrice: nextPrice,
+                            isExactLimit: kind.engineOrderType === 'exact_limit',
+                            quoteSource: kind.isBuy ? 'ask' : 'bid'
+                        });
+                        return;
+                    }
                     const res = await window.TradingEngine.modifyOrder({
                         ticket: curOrd.ticket,
                         accountId: curOrd.account_id,
@@ -7306,6 +7395,23 @@
             const wantHideSl = !isTpEdit
                 ? (nextSl > 0 ? Boolean(pending.hideTarget) : false)
                 : Boolean(curOrd.hide_sl);
+
+            if (curOrd.isDraft && this._draftPendingOrder) {
+                this._draftPendingOrder.tp = nextTp;
+                this._draftPendingOrder.sl = nextSl;
+                this._draftPendingOrder.hide_tp = wantHideTp;
+                this._draftPendingOrder.hide_sl = wantHideSl;
+                if (data) {
+                    data.pendingTpPrice = null;
+                    data.pendingSlPrice = null;
+                    data.pendingTpCancel = false;
+                    data.pendingSlCancel = false;
+                    data.ord = this._draftPendingOrder;
+                }
+                this.syncNativeChartLines();
+                this.openPendingOrderInlineEditor(this._draftPendingOrder, data, data && data.line);
+                return;
+            }
 
             try {
                 const t0 = Date.now();
@@ -8416,7 +8522,9 @@
             const iconEditSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
             const iconRetrySvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 
-            const ticketTag = pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '';
+            const ticketTag = pending.ticket === '__DRAFT__'
+                ? `<span style="color:${badgeColor};font-weight:800;font-size:10px;letter-spacing:0.3px;">DRAFT</span>`
+                : (pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '');
 
             const compactPriceHtml = () => {
                 if (isClosePos || isCancelOrder || isEditBoth) return '';
@@ -8598,8 +8706,13 @@
                 const hideTpOn = Boolean(pending.hideTp);
                 const hideSlOn = Boolean(pending.hideSl);
                 const errHint = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-left:4px;max-width:160px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
+                const isDraftMode = Boolean(curOrd && (curOrd.isDraft || String(curOrd.ticket) === '__DRAFT__'));
+                const isDraftBuy = isDraftMode ? String(curOrd.type || 'BUY').toUpperCase().includes('BUY') : false;
+                const draftFlipBtnHtml = isDraftMode
+                    ? `<button id="tv-pend-draft-flip" type="button" title="Click to switch BUY / SELL" style="height:15px;padding:0 5px;margin:0 4px;border:none;border-radius:2px;background:${isDraftBuy ? '#2962ff' : '#f23645'};color:#fff;font-size:9.5px;font-weight:800;cursor:pointer;">DRAFT ${isDraftBuy ? 'BUY' : 'SELL'} ⇄</button>`
+                    : `<span style="padding:0 4px 0 6px;">${ticketTag}</span>`;
                 bar.innerHTML = `
-                    <span style="padding:0 4px 0 6px;">${ticketTag}</span>
+                    ${draftFlipBtnHtml}
                     <span style="padding-right:2px;font-size:10px;font-weight:700;color:${mutedColor};">Qty</span>
                     <button id="tv-pend-inline-lot-dec" type="button" title="Decrease volume (-${volSpec.lot_step})" style="width:14px;height:15px;border:1px solid ${dividerColor};border-radius:2px 0 0 2px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">&minus;</button>
                     <input id="tv-pend-inline-lots" type="number" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" inputmode="decimal" value="${lotsInit}" style="width:44px;height:15px;border-top:1px solid #2962ff;border-bottom:1px solid #2962ff;border-left:none;border-right:none;border-radius:0;padding:0 3px;font-size:11px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
@@ -8618,11 +8731,30 @@
                 renderActionPair({
                     confirmBg: badgeColor,
                     confirmSvg: iconCheckSvg,
-                    confirmTitle: 'Save Qty / Price / TP / SL (Enter)',
-                    undoTitle: 'Discard edit (Esc)'
+                    confirmTitle: isDraftMode ? 'Place order on MT5 (Enter)' : 'Save Qty / Price / TP / SL (Enter)',
+                    undoTitle: isDraftMode ? 'Collapse bar (keep draft line)' : 'Discard edit (Esc)'
                 });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
+
+                const btnDraftFlip = bar.querySelector('#tv-pend-draft-flip');
+                if (btnDraftFlip && this._draftPendingOrder) {
+                    btnDraftFlip.onclick = () => {
+                        syncInputsToPending();
+                        const nextSide = String(this._draftPendingOrder.type || 'BUY').toUpperCase().includes('BUY') ? 'SELL' : 'BUY';
+                        const kind = this._resolveDraftOrderKind(nextSide, pending.nextPrice || this._draftPendingOrder.price);
+                        this._draftPendingOrder.type = nextSide;
+                        this._draftPendingOrder.orderType = kind.isStop ? 'stop' : 'limit';
+                        this._draftPendingOrder.mt5_type = kind.kindLabel;
+                        if (pending.data) {
+                            pending.data.ord = this._draftPendingOrder;
+                            pending.data.configured = false;
+                        }
+                        pending.ord = this._draftPendingOrder;
+                        this.syncNativeChartLines();
+                        this._renderTargetConfirmBar();
+                    };
+                }
 
                 const lotsInput = bar.querySelector('#tv-pend-inline-lots');
                 const btnLotDec = bar.querySelector('#tv-pend-inline-lot-dec');
@@ -8660,6 +8792,19 @@
 
                 const previewTargetsOnChart = () => {
                     if (!pending.data || pending.data.destroyed) return;
+                    if (curOrd && curOrd.isDraft && this._draftPendingOrder) {
+                        if (pending.nextLots > 0) this._draftPendingOrder.lots = pending.nextLots;
+                        if (pending.nextPrice > 0) {
+                            const dk = this._resolveDraftOrderKind(this._draftPendingOrder.type, pending.nextPrice);
+                            this._draftPendingOrder.price = pending.nextPrice;
+                            this._draftPendingOrder.orderType = dk.isStop ? 'stop' : 'limit';
+                            this._draftPendingOrder.mt5_type = dk.kindLabel;
+                        }
+                        this._draftPendingOrder.tp = pending.nextTp > 0 ? pending.nextTp : 0;
+                        this._draftPendingOrder.sl = pending.nextSl > 0 ? pending.nextSl : 0;
+                        this._draftPendingOrder.hide_tp = Boolean(pending.hideTp);
+                        this._draftPendingOrder.hide_sl = Boolean(pending.hideSl);
+                    }
                     if (pending.nextPrice > 0 && pending.data.line) {
                         pending.data.lastPrice = pending.nextPrice;
                         try { pending.data.line.setPrice(pending.nextPrice); } catch (_) {}
@@ -9486,6 +9631,53 @@
                         return;
                     }
                 }
+            }
+
+            if ((isPendingOrd && data && data.ord && data.ord.isDraft) || String(curPos.ticket) === '__DRAFT__') {
+                if (this._draftPendingOrder) {
+                    if (isDelete) {
+                        this._draftPendingOrder.dynSlRule = null;
+                        this._draftPendingOrder.sl = 0;
+                    } else {
+                        const rawSafeSl = Number(pending.dynHardSl || this._getEffectiveTargetPrice(curPos, 'sl') || 0);
+                        const roundedHardSl = rawSafeSl > 0 ? this._roundTargetPrice(rawSafeSl, curPos.symbol) : 0;
+                        this._draftPendingOrder.dynSlRule = {
+                            ticket: '__DRAFT__',
+                            symbol: curPos.symbol,
+                            trigger_price: nextPrice,
+                            timeframe: pending.dynTf || this._getDefaultDynamicSlTimeframe(curPos).timeframe,
+                            fallback_timeframe: this._getActiveChartResolution(),
+                            exit_mode: pending.dynExitMode || 'market',
+                            exit_preset: pending.dynExitMode === 'specific_price' ? (pending.dynExitPreset || 'last_candle_close') : 'market',
+                            exit_price: (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
+                                ? this._roundTargetPrice(pending.dynExitPrice, curPos.symbol)
+                                : 0,
+                            hard_sl: roundedHardSl,
+                            wick_trail: pending.dynWickTrail !== false,
+                            hard_sl_locked: Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos)),
+                            hide_sl: Boolean(pending.dynStealth),
+                            state: 'pending_order'
+                        };
+                        if (roundedHardSl > 0) {
+                            this._draftPendingOrder.sl = roundedHardSl;
+                            this._draftPendingOrder.hide_sl = Boolean(pending.dynStealth);
+                        }
+                    }
+                    if (data) {
+                        data.pendingDynSlPrice = null;
+                        data.pendingDynSlCancel = false;
+                        data.pendingSlPrice = null;
+                        data.pendingSlCancel = false;
+                        data.ord = this._draftPendingOrder;
+                    }
+                }
+                this.syncNativeChartLines();
+                if (this._draftPendingOrder) {
+                    this.openPendingOrderInlineEditor(this._draftPendingOrder, data, data && data.line);
+                } else {
+                    this._dismissTargetConfirmBar({ revert: false });
+                }
+                return;
             }
 
             pending.status = 'sending';
@@ -10560,7 +10752,10 @@
             data.ord = ord;
             const isBuy = (ord.type || '').toUpperCase().includes('BUY');
             const ordPrice = Number(ord.price);
-            const rawKind = ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT');
+            const draftKind = ord.isDraft ? this._resolveDraftOrderKind(ord.type, ordPrice) : null;
+            const rawKind = draftKind
+                ? draftKind.kindLabel
+                : (ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT'));
             const dec = this._getSymbolDecimals(ord.symbol || this.currentSymbol);
             const baseTxt = String(rawKind).replace('_', ' ');
             const targetParts = [];
@@ -10568,6 +10763,34 @@
             if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
             const ordTag = this._getOrderTicketTag(ord);
             const ordText = targetParts.length > 0 ? `${ordTag}${baseTxt} · ${targetParts.join(' · ')}` : `${ordTag}${baseTxt}`;
+
+            const syncDraftEntryLine = (commitMove = false) => {
+                const curOrd = data.ord || ord;
+                const newPrice = line.getPrice();
+                if (!(newPrice > 0)) return;
+                const d = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+                const p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(d));
+                const nextKind = this._resolveDraftOrderKind(curOrd.type, p);
+                curOrd.price = p;
+                curOrd.orderType = nextKind.isStop ? 'stop' : 'limit';
+                curOrd.mt5_type = nextKind.kindLabel;
+                data.lastPrice = p;
+                const nxtTxt = `DRAFT ${nextKind.kindLabel.replace('_', ' ')}`;
+                if (data.lastType !== nxtTxt) {
+                    data.lastType = nxtTxt;
+                    try { line.setText(nxtTxt); } catch (_) {}
+                }
+                const activePend = this._pendingTargetConfirm;
+                if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                    activePend.nextPrice = p;
+                    const pxIn = document.getElementById('tv-pend-inline-price');
+                    if (pxIn && document.activeElement !== pxIn) pxIn.value = p.toFixed(d);
+                    this._syncRRGuidesForPending(activePend);
+                }
+                if (commitMove) {
+                    this.syncNativeChartLines();
+                }
+            };
 
             if (!data.configured) {
                 data.configured = true;
@@ -10577,15 +10800,25 @@
                     .setLineStyle(1) // Dashed
                     .setLineWidth(1)
                     .setExtendLeft(true)
-                    .setCancelTooltip("Cancel Order")
+                    .setCancelTooltip(ord.isDraft ? "Remove Draft Line" : "Cancel Order")
                     .setModifyTooltip("Drag line to move Entry Price · Double-click for inline Qty / Px / TP / SL")
                     .setCancellable(true)
                     .setEditable(true)
                     .onModify(() => {
                         this.openPendingOrderInlineEditor(data.ord || ord, data, line);
                     })
+                    .onMoving(() => {
+                        const curOrd = data.ord || ord;
+                        if (curOrd && curOrd.isDraft) {
+                            syncDraftEntryLine(false);
+                        }
+                    })
                     .onMove(async () => {
                         const curOrd = data.ord || ord;
+                        if (curOrd && curOrd.isDraft) {
+                            syncDraftEntryLine(true);
+                            return;
+                        }
                         const prevOrdPx = Number(curOrd.price || ordPrice);
                         const newPrice = line.getPrice();
                         if (newPrice && newPrice > 0) {
@@ -10618,6 +10851,14 @@
                     .onCancel(() => {
                         this._queueCancelOrderConfirm(data, data.ord || ord, line);
                     });
+            }
+
+            if (data.lastDirDraft !== isBuy) {
+                data.lastDirDraft = isBuy;
+                try {
+                    line.setDirection(isBuy ? 'buy' : 'sell');
+                    line.setLineColor(isBuy ? '#2962ff' : '#f23645');
+                } catch (_) {}
             }
 
             const isEditingPendPx = Boolean(
@@ -10839,9 +11080,6 @@
                 if (this._hoverPreview && this._hoverPreview.line) {
                     collectAdapter(this._hoverPreview.line);
                 }
-                if (this._draftOrder && this._draftOrder.line) {
-                    collectAdapter(this._draftOrder.line);
-                }
 
                 const tools = model.allLineTools();
                 for (let i = 0; i < tools.length; i++) {
@@ -10992,13 +11230,12 @@
             let isStop = false;
             if (isBuy && ask > 0 && p > ask) isStop = true;
             if (!isBuy && bid > 0 && p < bid) isStop = true;
-            const kindLabel = isStop ? `${isBuy ? 'BUY' : 'SELL'} STOP` : `${isBuy ? 'BUY' : 'SELL'} LIMIT`;
+            const kindLabel = isStop ? `${isBuy ? 'BUY' : 'SELL'}_STOP` : `${isBuy ? 'BUY' : 'SELL'}_LIMIT`;
             return {
                 isBuy,
                 side: isBuy ? 'BUY' : 'SELL',
                 isStop,
                 kindLabel,
-                // Use exact_limit hybrid for limit side so tight prices inside stops_level auto-arm instead of rejecting
                 engineOrderType: isStop ? 'stop' : 'exact_limit',
                 color: isBuy ? '#2962ff' : '#f23645'
             };
@@ -11020,17 +11257,6 @@
 
         openDraftOrderLine(side = 'BUY', initialPrice = null) {
             if (!this._ensureLiveBrokerReady()) return;
-            if (!window.tvWidget) return;
-            const chart = window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart();
-            if (!chart || typeof chart.createOrderLine !== 'function' || !this.isChartReadyForTradingPrimitives(chart)) {
-                if (window.FyersAPI && window.FyersAPI.showToast) {
-                    window.FyersAPI.showToast('Chart not ready for draggable order line yet', 'warning');
-                }
-                return;
-            }
-
-            this.clearDraftOrderLine();
-
             const dec = this._getSymbolDecimals(this.currentSymbol);
             const px = (Number(initialPrice) > 0)
                 ? (this._roundTargetPrice(Number(initialPrice), this.currentSymbol) || Number(Number(initialPrice).toFixed(dec)))
@@ -11041,343 +11267,51 @@
                 }
                 return;
             }
-
             const spec = this._getSymbolVolumeSpec(this.currentSymbol);
             const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
             const sideU = String(side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+            const kind = this._resolveDraftOrderKind(sideU, px);
+            const activeAcc = (window.TradingEngine && typeof window.TradingEngine.getActiveAccount === 'function')
+                ? window.TradingEngine.getActiveAccount(this.currentSymbol)
+                : null;
+            const globalStealth = this._isGlobalStealthEnabled();
 
-            const epoch = (this._draftOrderEpoch = (this._draftOrderEpoch || 0) + 1);
-            const draft = {
-                epoch,
-                side: sideU,
-                price: px,
-                lots,
-                decimals: dec,
+            this._draftPendingOrder = {
+                ticket: '__DRAFT__',
+                isDraft: true,
                 symbol: this.currentSymbol,
-                status: 'idle',
-                line: null
+                type: sideU,
+                orderType: kind.isStop ? 'stop' : 'limit',
+                mt5_type: kind.kindLabel,
+                lots,
+                price: px,
+                sl: 0,
+                tp: 0,
+                hide_sl: globalStealth,
+                hide_tp: globalStealth,
+                account_id: activeAcc ? (activeAcc.id || activeAcc.account_id || null) : null,
+                dynSlRule: null,
+                _autoOpenEditor: true
             };
-            this._draftOrder = draft;
-
-            chart.createOrderLine().then(line => {
-                if (!line || this._draftOrder !== draft || draft.epoch !== this._draftOrderEpoch) {
-                    try { if (line) line.remove(); } catch (_) {}
-                    return;
-                }
-                this._markLineNonPersistent(line);
-                draft.line = line;
-                const info = this._resolveDraftOrderKind(draft.side, draft.price);
-                line
-                    .setDirection(info.isBuy ? 'buy' : 'sell')
-                    .setLineColor(info.color)
-                    .setLineStyle(1)
-                    .setLineWidth(2)
-                    .setExtendLeft(true)
-                    .setPrice(draft.price)
-                    .setQuantity(String(draft.lots))
-                    .setText(`DRAFT · ${info.kindLabel} (Drag to set)`)
-                    .setCancelTooltip('Remove Draft Line')
-                    .setModifyTooltip('Drag line vertically to set price')
-                    .setCancellable(true)
-                    .setEditable(true)
-                    .onMoving(() => this._syncDraftLineFromDrag())
-                    .onMove(() => this._syncDraftLineFromDrag())
-                    .onModify(() => {
-                        const pxIn = document.getElementById('tv-draft-price-in');
-                        if (pxIn) {
-                            pxIn.focus();
-                            pxIn.select();
-                        }
-                    })
-                    .onCancel(() => this.clearDraftOrderLine());
-
-                this._renderDraftOrderBar();
-                this._startDraftAnchorTracker();
-            }).catch(() => {
-                if (this._draftOrder === draft) this._draftOrder = null;
-            });
-        }
-
-        _syncDraftLineFromDrag() {
-            const draft = this._draftOrder;
-            if (!draft || !draft.line) return;
-            try {
-                const raw = Number(draft.line.getPrice());
-                if (!(raw > 0)) return;
-                const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
-                const snapped = this._roundTargetPrice(raw, this.currentSymbol) || Number(raw.toFixed(dec));
-                draft.price = snapped;
-                this._applyDraftLineVisuals();
-                const pxIn = document.getElementById('tv-draft-price-in');
-                if (pxIn && document.activeElement !== pxIn) {
-                    pxIn.value = snapped.toFixed(dec);
-                }
-                const kindPill = document.getElementById('tv-draft-kind-pill');
-                const placeBtn = document.getElementById('tv-draft-place-btn');
-                const info = this._resolveDraftOrderKind(draft.side, draft.price);
-                if (kindPill) kindPill.textContent = info.isStop ? 'STOP' : 'LIMIT';
-                if (placeBtn && draft.status !== 'sending') {
-                    placeBtn.textContent = `Place ${info.kindLabel}`;
-                    placeBtn.style.background = info.color;
-                }
-                this._positionDraftOrderBar();
-            } catch (_) {}
-        }
-
-        _applyDraftLineVisuals() {
-            const draft = this._draftOrder;
-            if (!draft || !draft.line) return;
-            const info = this._resolveDraftOrderKind(draft.side, draft.price);
-            try {
-                draft.line
-                    .setDirection(info.isBuy ? 'buy' : 'sell')
-                    .setLineColor(info.color)
-                    .setQuantity(String(draft.lots))
-                    .setText(`DRAFT · ${info.kindLabel}`);
-            } catch (_) {}
-        }
-
-        _startDraftAnchorTracker() {
-            this._stopDraftAnchorTracker();
-            if (typeof requestAnimationFrame !== 'function') return;
-            const step = () => {
-                this._draftTrackerRaf = null;
-                if (!this._draftOrder || !this._draftOrder.line) return;
-                this._positionDraftOrderBar();
-                this._draftTrackerRaf = requestAnimationFrame(step);
-            };
-            this._draftTrackerRaf = requestAnimationFrame(step);
-        }
-
-        _stopDraftAnchorTracker() {
-            if (this._draftTrackerRaf) {
-                cancelAnimationFrame(this._draftTrackerRaf);
-                this._draftTrackerRaf = null;
+            this.syncNativeChartLines();
+            const existingData = this.nativeOrderLines ? this.nativeOrderLines.get('__DRAFT__') : null;
+            if (existingData && existingData.line) {
+                this._draftPendingOrder._autoOpenEditor = false;
+                existingData.ord = this._draftPendingOrder;
+                this.openPendingOrderInlineEditor(this._draftPendingOrder, existingData, existingData.line);
             }
         }
 
-        _positionDraftOrderBar() {
-            const draft = this._draftOrder;
-            const bar = document.getElementById('tv-draft-order-bar');
-            if (!draft || !draft.line || !bar) return;
-            const coords = this._getConfirmBarAnchor(draft.line, bar, { dock: true });
-            if (coords && coords.hidden) {
-                if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
-                return;
+        clearDraftOrderLine({ keepConfirmBar = false } = {}) {
+            this._draftPendingOrder = null;
+            if (!keepConfirmBar && this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === '__DRAFT__') {
+                this._dismissTargetConfirmBar({ revert: false });
             }
-            if (bar.style.visibility === 'hidden') bar.style.visibility = 'visible';
-            if (coords) {
-                const topPx = `${coords.top}px`;
-                const leftPx = `${coords.left}px`;
-                if (bar.style.top !== topPx) bar.style.top = topPx;
-                if (bar.style.left !== leftPx) bar.style.left = leftPx;
-                if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
-                if (bar.style.transform !== 'none') bar.style.transform = 'none';
-            } else {
-                bar.style.top = 'auto';
-                bar.style.bottom = '54px';
-                bar.style.left = '50%';
-                bar.style.transform = 'translateX(-50%)';
-            }
-        }
-
-        _renderDraftOrderBar() {
-            const draft = this._draftOrder;
-            if (!draft) return;
-            const theme = this.getTheme ? this.getTheme() : { isDark: false };
-            const isDark = Boolean(theme && theme.isDark);
-            const info = this._resolveDraftOrderKind(draft.side, draft.price);
-            const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
-
-            if (!this._boundDraftKeydown) {
-                this._boundDraftKeydown = (e) => {
-                    if (!this._draftOrder) return;
-                    if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        this.clearDraftOrderLine();
-                    } else if (e.key === 'Enter' && e.target && (e.target.id === 'tv-draft-price-in' || e.target.id === 'tv-draft-lots-in')) {
-                        e.preventDefault();
-                        this.submitDraftOrderLine();
-                    }
-                };
-                document.addEventListener('keydown', this._boundDraftKeydown, true);
-            }
-
-            let bar = document.getElementById('tv-draft-order-bar');
-            if (!bar) {
-                bar = document.createElement('div');
-                bar.id = 'tv-draft-order-bar';
-                bar.onmousedown = (e) => { if (e) e.stopPropagation(); };
-                document.body.appendChild(bar);
-            }
-            const bg = isDark ? 'rgba(30, 34, 45, 0.96)' : 'rgba(255, 255, 255, 0.96)';
-            const fg = isDark ? '#e2e8f0' : '#131722';
-            const inBg = isDark ? '#131722' : '#f8f9fd';
-            const bd = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(19, 23, 34, 0.16)';
-
-            bar.style.cssText = `
-                position: fixed;
-                z-index: 10020;
-                display: inline-flex;
-                align-items: center;
-                gap: 4px;
-                height: 24px;
-                padding: 0 5px;
-                border-radius: 4px;
-                background: ${bg};
-                color: ${fg};
-                border: 1px solid ${info.color};
-                box-shadow: 0 2px 10px rgba(0,0,0,0.18);
-                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-                font-size: 11px;
-                white-space: nowrap;
-            `;
-            bar.innerHTML = `
-                <button id="tv-draft-side-btn" type="button" title="Click to flip BUY / SELL" style="
-                    height: 17px; padding: 0 6px; border-radius: 3px; border: none; cursor: pointer;
-                    background: ${info.color}; color: #fff; font-size: 10px; font-weight: 800;
-                ">${info.side} ⇄</button>
-                <span id="tv-draft-kind-pill" style="font-size: 9.5px; font-weight: 700; opacity: 0.78;">${info.isStop ? 'STOP' : 'LIMIT'}</span>
-                <input id="tv-draft-price-in" type="text" value="${draft.price.toFixed(dec)}" title="Target Price (or drag line on chart)" style="
-                    width: 68px; height: 18px; border-radius: 3px; border: 1px solid ${bd};
-                    background: ${inBg}; color: ${fg}; font-size: 11px; font-weight: 700;
-                    padding: 0 4px; text-align: right; outline: none; font-feature-settings: 'tnum';
-                ">
-                <input id="tv-draft-lots-in" type="text" value="${draft.lots}" title="Order Lots" style="
-                    width: 40px; height: 18px; border-radius: 3px; border: 1px solid ${bd};
-                    background: ${inBg}; color: ${fg}; font-size: 11px; font-weight: 700;
-                    padding: 0 4px; text-align: center; outline: none; font-feature-settings: 'tnum';
-                ">
-                <button id="tv-draft-place-btn" type="button" ${draft.status === 'sending' ? 'disabled' : ''} style="
-                    height: 18px; padding: 0 8px; border-radius: 3px; border: none; cursor: pointer;
-                    background: ${info.color}; color: #fff; font-size: 10.5px; font-weight: 700;
-                ">${draft.status === 'sending' ? 'Placing...' : `Place ${info.kindLabel}`}</button>
-                <button id="tv-draft-cancel-btn" type="button" title="Dismiss Draft Line (Esc)" style="
-                    height: 18px; width: 18px; border-radius: 3px; border: none; cursor: pointer;
-                    background: transparent; color: ${fg}; font-size: 12px; font-weight: 700; padding: 0;
-                ">✕</button>
-            `;
-
-            const sideBtn = bar.querySelector('#tv-draft-side-btn');
-            const pxIn = bar.querySelector('#tv-draft-price-in');
-            const lotsIn = bar.querySelector('#tv-draft-lots-in');
-            const placeBtn = bar.querySelector('#tv-draft-place-btn');
-            const cancelBtn = bar.querySelector('#tv-draft-cancel-btn');
-
-            if (sideBtn) {
-                sideBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    draft.side = draft.side === 'BUY' ? 'SELL' : 'BUY';
-                    this._applyDraftLineVisuals();
-                    this._renderDraftOrderBar();
-                };
-            }
-            if (pxIn) {
-                pxIn.onchange = () => {
-                    const parsed = parseFloat(pxIn.value);
-                    if (Number.isFinite(parsed) && parsed > 0) {
-                        const snapped = this._roundTargetPrice(parsed, this.currentSymbol) || Number(parsed.toFixed(dec));
-                        draft.price = snapped;
-                        try { if (draft.line) draft.line.setPrice(snapped); } catch (_) {}
-                        this._applyDraftLineVisuals();
-                        this._renderDraftOrderBar();
-                    }
-                };
-            }
-            if (lotsIn) {
-                lotsIn.onchange = () => {
-                    draft.lots = this._snapLotsToSpec(parseFloat(lotsIn.value), this.currentSymbol);
-                    lotsIn.value = String(draft.lots);
-                    this._applyDraftLineVisuals();
-                };
-            }
-            if (placeBtn) {
-                placeBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    this.submitDraftOrderLine();
-                };
-            }
-            if (cancelBtn) {
-                cancelBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    this.clearDraftOrderLine();
-                };
-            }
-            this._positionDraftOrderBar();
-        }
-
-        async submitDraftOrderLine() {
-            const draft = this._draftOrder;
-            if (!draft || draft.status === 'sending' || !window.TradingEngine) return;
-            const pxIn = document.getElementById('tv-draft-price-in');
-            const lotsIn = document.getElementById('tv-draft-lots-in');
-            const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
-            if (pxIn) {
-                const p = parseFloat(pxIn.value);
-                if (Number.isFinite(p) && p > 0) {
-                    draft.price = this._roundTargetPrice(p, this.currentSymbol) || Number(p.toFixed(dec));
-                }
-            }
-            if (lotsIn) {
-                draft.lots = this._snapLotsToSpec(parseFloat(lotsIn.value) || draft.lots, this.currentSymbol);
-            }
-            if (!(draft.price > 0)) return;
-
-            const info = this._resolveDraftOrderKind(draft.side, draft.price);
-            draft.status = 'sending';
-            this._renderDraftOrderBar();
-
-            const res = await window.TradingEngine.placeOrder({
-                symbol: draft.symbol || this.currentSymbol,
-                type: info.side,
-                orderType: info.engineOrderType,
-                exactLimit: info.engineOrderType === 'exact_limit',
-                lots: draft.lots,
-                price: draft.price,
-                sl: 0.0,
-                tp: 0.0,
-                comment: `TV Chart ${info.kindLabel}`,
-                entryTimeframe: this._getActiveChartResolution()
-            });
-
-            if (res && res.success) {
-                this.clearDraftOrderLine();
-                this._handleQuickOrderResponse(res, {
-                    side: info.side,
-                    lots: draft.lots,
-                    targetPrice: draft.price,
-                    isExactLimit: info.engineOrderType === 'exact_limit',
-                    quoteSource: info.isBuy ? 'ask' : 'bid'
-                });
-            } else {
-                draft.status = 'idle';
-                this._renderDraftOrderBar();
-                this._handleQuickOrderResponse(res, {
-                    side: info.side,
-                    lots: draft.lots,
-                    targetPrice: draft.price
-                });
-            }
-        }
-
-        clearDraftOrderLine() {
-            this._draftOrderEpoch = (this._draftOrderEpoch || 0) + 1;
-            this._stopDraftAnchorTracker();
-            if (this._boundDraftKeydown) {
-                document.removeEventListener('keydown', this._boundDraftKeydown, true);
-                this._boundDraftKeydown = null;
-            }
-            const bar = document.getElementById('tv-draft-order-bar');
-            if (bar) bar.remove();
-            if (this._draftOrder && this._draftOrder.line) {
-                try { this._draftOrder.line.remove(); } catch (_) {}
-            }
-            this._draftOrder = null;
+            this.syncNativeChartLines();
         }
 
         clearAllNativeChartLines() {
-            this.clearDraftOrderLine();
+            this._draftPendingOrder = null;
             this._hideOrderHoverPreview();
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
