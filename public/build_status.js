@@ -216,6 +216,10 @@
             })();
             this._collapseTimer = null;
             this._fastPollTimer = null;
+            this._autoReloadTimer = null;
+            this._autoReloadTargetSha = '';
+            this._autoReloadRemainingSec = 0;
+            this._autoReloadCancelledSha = '';
             this._dismissedAlertKey = '';
             this.pill = null;
             this.popover = null;
@@ -228,7 +232,8 @@
             const defaults = {
                 focusedSec: 90,
                 backgroundSec: 0,
-                wakeThresholdSec: 20
+                wakeThresholdSec: 20,
+                autoReload: true
             };
             try {
                 const raw = localStorage.getItem('tv_commit_refresh_settings_v1');
@@ -237,7 +242,8 @@
                 return {
                     focusedSec: parsed.focusedSec !== undefined ? Number(parsed.focusedSec) : defaults.focusedSec,
                     backgroundSec: parsed.backgroundSec !== undefined ? Number(parsed.backgroundSec) : defaults.backgroundSec,
-                    wakeThresholdSec: parsed.wakeThresholdSec !== undefined ? Number(parsed.wakeThresholdSec) : defaults.wakeThresholdSec
+                    wakeThresholdSec: parsed.wakeThresholdSec !== undefined ? Number(parsed.wakeThresholdSec) : defaults.wakeThresholdSec,
+                    autoReload: parsed.autoReload !== undefined ? Boolean(parsed.autoReload) : defaults.autoReload
                 };
             } catch (_) {
                 return defaults;
@@ -246,10 +252,74 @@
 
         _saveRefreshConfig(partial) {
             this.refreshConfig = { ...this._loadRefreshConfig(), ...partial };
+            if (partial && partial.autoReload === true) {
+                this._autoReloadCancelledSha = '';
+            } else if (partial && partial.autoReload === false) {
+                this._cancelAutoReloadTimer();
+            }
             try {
                 localStorage.setItem('tv_commit_refresh_settings_v1', JSON.stringify(this.refreshConfig));
             } catch (_) {}
             this.render();
+        }
+
+        _cancelAutoReloadTimer() {
+            if (this._autoReloadTimer) {
+                clearInterval(this._autoReloadTimer);
+                this._autoReloadTimer = null;
+            }
+            this._autoReloadTargetSha = '';
+            this._autoReloadRemainingSec = 0;
+        }
+
+        _triggerReloadNow(targetSha) {
+            this._cancelAutoReloadTimer();
+            try {
+                sessionStorage.setItem('tv_commit_last_autoreload_sha', String(targetSha || ''));
+                sessionStorage.setItem('tv_commit_last_autoreload_ts', String(Date.now()));
+            } catch (_) {}
+            window.location.reload();
+        }
+
+        _maybeScheduleAutoReload(st, live) {
+            const autoOn = this.refreshConfig && this.refreshConfig.autoReload !== false;
+            const liveSha = (live && live.sha) ? String(live.sha) : '';
+            if (!autoOn || !st || st.kind !== 'reload_needed' || !liveSha) {
+                if (this._autoReloadTimer) this._cancelAutoReloadTimer();
+                return;
+            }
+            if (this._autoReloadCancelledSha && this._autoReloadCancelledSha === liveSha) {
+                return;
+            }
+            try {
+                const lastSha = sessionStorage.getItem('tv_commit_last_autoreload_sha') || '';
+                const lastTs = Number(sessionStorage.getItem('tv_commit_last_autoreload_ts') || 0);
+                if (lastSha === liveSha && Number.isFinite(lastTs) && (Date.now() - lastTs) < 30000) {
+                    return;
+                }
+            } catch (_) {}
+
+            if (this._autoReloadTimer && this._autoReloadTargetSha === liveSha) {
+                return;
+            }
+            this._cancelAutoReloadTimer();
+            this._autoReloadTargetSha = liveSha;
+            this._autoReloadRemainingSec = 3;
+            this._autoReloadTimer = setInterval(() => {
+                const curSt = this.computeFrontendState();
+                const curLive = (this.liveDeployedBuild && this.liveDeployedBuild.sha) ? String(this.liveDeployedBuild.sha) : '';
+                if (!this.refreshConfig || this.refreshConfig.autoReload === false || !curSt || curSt.kind !== 'reload_needed' || curLive !== liveSha) {
+                    this._cancelAutoReloadTimer();
+                    this.render();
+                    return;
+                }
+                this._autoReloadRemainingSec -= 1;
+                if (this._autoReloadRemainingSec <= 0) {
+                    this._triggerReloadNow(liveSha);
+                    return;
+                }
+                this.render();
+            }, 1000);
         }
 
         _isWindowFocusedAndVisible() {
@@ -786,6 +856,11 @@
             const live = this.liveDeployedBuild || {};
             const remote = this.remoteCommit || {};
             const wf = this.latestWorkflowRun || {};
+            this._maybeScheduleAutoReload(st, live);
+            const autoCountdownSec = (st.kind === 'reload_needed' && this._autoReloadTimer && this._autoReloadRemainingSec > 0) ? this._autoReloadRemainingSec : 0;
+            const pillBadgeText = autoCountdownSec > 0
+                ? `Update ${live.short_sha || ''} Live · Reloading ${autoCountdownSec}s`
+                : st.badgeText;
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
             const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
             const isAlertState = Boolean(st.kind === 'reload_needed' || st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer' || st.kind === 'deploy_failed');
@@ -809,7 +884,7 @@
             this.pill.innerHTML = expanded
                 ? `
                     <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (isProgressKind ? '⏳ ' : '')}FE ${escapeHtml(st.badgeText)}</span>
+                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (isProgressKind ? '⏳ ' : '')}FE ${escapeHtml(pillBadgeText)}</span>
                     ${beTag}
                     ${!isAlertState ? `<button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to compact)' : 'Auto mode (Click to pin full)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>` : ''}
                   `
@@ -850,10 +925,12 @@
                 b.style.border = '1px solid #93c5fd';
                 b.style.animation = 'tvCommitPulseBlue 1.6s infinite';
                 const msgSnippet = live.message ? ` — "${escapeHtml(live.message.slice(0, 56))}${live.message.length > 56 ? '…' : ''}"` : '';
+                const isAutoCounting = Boolean(this._autoReloadTimer && this._autoReloadRemainingSec > 0);
                 b.innerHTML = `
                     <span style="font-size:14px;flex-shrink:0;">🚀</span>
-                    <span style="font-weight:700;line-height:1.3;">New commit <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(live.short_sha || '')}</code> is LIVE (tab is on <code>${escapeHtml(loaded.short_sha || '')}</code>)${msgSnippet}</span>
+                    <span style="font-weight:700;line-height:1.3;">New commit <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(live.short_sha || '')}</code> is LIVE (tab is on <code>${escapeHtml(loaded.short_sha || '')}</code>)${msgSnippet}${isAutoCounting ? ` · <span style="color:#fde68a;">Auto-reloading in ${this._autoReloadRemainingSec}s…</span>` : ''}</span>
                     <button id="tv-commit-banner-reload" type="button" style="background:#ffffff;color:#1d4ed8;border:none;border-radius:5px;padding:4px 10px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap;">⚡ Reload Now</button>
+                    ${isAutoCounting ? `<button id="tv-commit-banner-cancel-auto" type="button" title="Cancel auto-reload for this update" style="background:rgba(255,255,255,0.16);color:#fde68a;border:1px solid rgba(253,230,138,0.55);border-radius:5px;padding:4px 8px;font-weight:700;font-size:11px;cursor:pointer;white-space:nowrap;">Cancel Auto</button>` : ''}
                     <button id="tv-commit-banner-details" type="button" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Details</button>
                     <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
                 `;
@@ -894,13 +971,32 @@
             }
 
             const relBtn = document.getElementById('tv-commit-banner-reload');
-            if (relBtn) relBtn.onclick = () => window.location.reload();
+            if (relBtn) relBtn.onclick = () => this._triggerReloadNow(live.sha || '');
+            const cancelAutoBtn = document.getElementById('tv-commit-banner-cancel-auto');
+            if (cancelAutoBtn) {
+                cancelAutoBtn.onclick = () => {
+                    this._autoReloadCancelledSha = String(live.sha || '');
+                    this._cancelAutoReloadTimer();
+                    this.render();
+                };
+            }
             const detBtn = document.getElementById('tv-commit-banner-details');
             if (detBtn) detBtn.onclick = (ev) => { ev.stopPropagation(); if (!this.isPopoverOpen) this.togglePopover(); };
             const chkBtn = document.getElementById('tv-commit-banner-check');
             if (chkBtn) chkBtn.onclick = () => this.refresh({ checkRemote: true, force: true });
             const clsBtn = document.getElementById('tv-commit-banner-close');
-            if (clsBtn) clsBtn.onclick = () => { this._dismissedAlertKey = alertKey; b.style.display = 'none'; b.style.animation = 'none'; };
+            if (clsBtn) {
+                clsBtn.onclick = () => {
+                    if (st.kind === 'reload_needed' && live && live.sha) {
+                        this._autoReloadCancelledSha = String(live.sha);
+                        this._cancelAutoReloadTimer();
+                    }
+                    this._dismissedAlertKey = alertKey;
+                    b.style.display = 'none';
+                    b.style.animation = 'none';
+                    this.render();
+                };
+            }
         }
 
         renderPopover(st) {
@@ -927,6 +1023,10 @@
                 : 'Unknown';
 
             const showReloadPrimary = st.kind === 'reload_needed';
+            const autoReloadOn = !this.refreshConfig || this.refreshConfig.autoReload !== false;
+            const autoCountdownNote = (showReloadPrimary && this._autoReloadTimer && this._autoReloadRemainingSec > 0)
+                ? ` · Auto-reloading in ${this._autoReloadRemainingSec}s`
+                : '';
 
             this.popover.innerHTML = `
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
@@ -938,7 +1038,7 @@
                 </div>
 
                 <div style="padding:7px 9px;border-radius:6px;background:${bannerColors.bg};border:1px solid ${bannerColors.border};color:${bannerColors.fg};font-weight:600;font-size:11.5px;margin-bottom:10px;line-height:1.35;">
-                    ${escapeHtml(st.headline)}
+                    ${escapeHtml(st.headline)}${escapeHtml(autoCountdownNote)}
                 </div>
 
                 <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:9px;background:#1a1e2b;box-sizing:border-box;overflow:hidden;">
@@ -1027,6 +1127,13 @@
                             </select>
                         </label>
                     </div>
+                    <div style="margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.07);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <div style="display:flex;flex-direction:column;gap:1px;">
+                            <span style="font-size:11px;font-weight:600;color:#e5e7eb;">Auto-Reload Tab When Update Live</span>
+                            <span style="font-size:10px;color:#8b949e;">Automatically reloads tab when Pages update is ready</span>
+                        </div>
+                        <button id="tv-commit-auto-reload-btn" type="button" aria-pressed="${autoReloadOn ? 'true' : 'false'}" style="padding:3px 9px;border-radius:12px;border:1px solid ${autoReloadOn ? 'rgba(16,185,129,0.55)' : '#363c4e'};background:${autoReloadOn ? 'rgba(16,185,129,0.18)' : '#131722'};color:${autoReloadOn ? '#34d399' : '#9ca3af'};font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;">${autoReloadOn ? '● ON (Default)' : '○ OFF'}</button>
+                    </div>
                     <div style="margin-top:6px;font-size:10px;color:#8b949e;display:flex;align-items:center;justify-content:space-between;gap:6px;">
                         <span>⚡ Auto-checks immediately when you return to tab</span>
                         ${this.rateLimitedUntil > Date.now() ? `<span style="color:#fbbf24;">Cooldown (${Math.ceil((this.rateLimitedUntil - Date.now()) / 60000)}m)</span>` : ''}
@@ -1051,7 +1158,15 @@
             if (chkBtn) chkBtn.onclick = () => this.refresh({ checkRemote: true, force: true });
 
             const relBtn = document.getElementById('tv-commit-reload-btn');
-            if (relBtn) relBtn.onclick = () => window.location.reload();
+            if (relBtn) relBtn.onclick = () => this._triggerReloadNow(live.sha || '');
+
+            const autoRelBtn = document.getElementById('tv-commit-auto-reload-btn');
+            if (autoRelBtn) {
+                autoRelBtn.onclick = () => {
+                    const currentlyOn = !this.refreshConfig || this.refreshConfig.autoReload !== false;
+                    this._saveRefreshConfig({ autoReload: !currentlyOn });
+                };
+            }
 
             const focusedSel = document.getElementById('tv-commit-focused-interval');
             if (focusedSel) {
