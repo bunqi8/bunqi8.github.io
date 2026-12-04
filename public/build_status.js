@@ -145,9 +145,11 @@
                 'position:fixed',
                 'bottom:42px',
                 'right:12px',
-                'width:390px',
+                'width:400px',
                 'max-width:calc(100vw - 24px)',
                 'max-height:calc(100vh - 64px)',
+                'box-sizing:border-box',
+                'overflow-x:hidden',
                 'overflow-y:auto',
                 'z-index:100020',
                 'background:#131722',
@@ -263,8 +265,8 @@
                     }
                 }
 
-                // 3. Refresh authenticated MT5 Bridge Server commit info if connected
-                if (window.MT5API) {
+                // 3. Refresh authenticated MT5 Bridge Server commit info ONLY when proper bridge credentials exist
+                if (window.MT5API && this.hasAuthenticatedBridgeConfig()) {
                     if (window.MT5API.bridgeBuildInfo) {
                         this.bridgeBuild = window.MT5API.bridgeBuildInfo;
                     }
@@ -272,6 +274,8 @@
                         const freshBridge = await window.MT5API.fetchBridgeBuildInfo();
                         if (freshBridge) this.bridgeBuild = freshBridge;
                     }
+                } else {
+                    this.bridgeBuild = null;
                 }
             } finally {
                 this.lastCheckedAt = Date.now();
@@ -360,10 +364,24 @@
             };
         }
 
+        hasAuthenticatedBridgeConfig() {
+            try {
+                if (!window.MT5API || typeof window.MT5API.getActiveEndpoint !== 'function') return false;
+                const ep = window.MT5API.getActiveEndpoint();
+                if (!ep || !ep.enabled || ep.status === 'unauthorized') return false;
+                const hasBridgeKey = Boolean(ep.apiKey && String(ep.apiKey).trim().length > 0);
+                const hasGistPair = Boolean(ep.gistId && String(ep.gistId).trim().length > 0 && ep.githubToken && String(ep.githubToken).trim().length > 0);
+                return Boolean((hasBridgeKey || hasGistPair) && (window.MT5API.isConnected || ep.status === 'online' || window.MT5API.bridgeBuildInfo));
+            } catch (_) {
+                return false;
+            }
+        }
+
         render() {
             if (!this.pill) return;
             const st = this.computeFrontendState();
-            const be = this.bridgeBuild;
+            const bridgeAllowed = this.hasAuthenticatedBridgeConfig();
+            const be = bridgeAllowed ? this.bridgeBuild : null;
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
             const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
             const beTag = beShort
@@ -388,7 +406,8 @@
             const live = this.liveDeployedBuild || {};
             const remote = this.remoteCommit || {};
             const wf = this.latestWorkflowRun || {};
-            const be = this.bridgeBuild || {};
+            const bridgeAllowed = this.hasAuthenticatedBridgeConfig();
+            const be = bridgeAllowed ? (this.bridgeBuild || {}) : {};
 
             const bannerColors = {
                 ok: { bg: 'rgba(16,185,129,0.14)', border: 'rgba(16,185,129,0.45)', fg: '#34d399' },
@@ -417,33 +436,33 @@
                     ${escapeHtml(st.headline)}
                 </div>
 
-                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:9px;background:#1a1e2b;">
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:9px;background:#1a1e2b;box-sizing:border-box;overflow:hidden;">
                     <div style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;">Frontend · GitHub Pages</div>
-                    <div style="display:grid;grid-template-columns:86px 1fr;row-gap:5px;column-gap:8px;font-size:11px;align-items:baseline;">
+                    <div style="display:grid;grid-template-columns:82px minmax(0,1fr);row-gap:6px;column-gap:8px;font-size:11px;align-items:baseline;">
                         <span style="color:#8b949e;">Tab Loaded:</span>
-                        <div>
+                        <div style="min-width:0;overflow-wrap:anywhere;">
                             <code style="color:#ffffff;font-weight:700;">${escapeHtml(loaded.short_sha || 'dev')}</code>
                             <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(loaded.committed_at || loaded.deployed_at))} (${escapeHtml(formatLocalTime(loaded.committed_at || loaded.deployed_at))})</span>
-                            ${loaded.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(loaded.message)}">${escapeHtml(loaded.message)}</div>` : ''}
+                            ${loaded.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;line-height:1.35;white-space:normal;word-break:break-word;">${escapeHtml(loaded.message)}</div>` : ''}
                         </div>
 
                         <span style="color:#8b949e;">Pages Live:</span>
-                        <div>
+                        <div style="min-width:0;overflow-wrap:anywhere;">
                             <code style="color:${live.sha && live.sha !== loaded.sha ? '#60a5fa' : '#d1d4dc'};font-weight:700;">${escapeHtml(live.short_sha || '—')}</code>
                             <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(live.deployed_at))} · Deployed ${escapeHtml(formatLocalTime(live.deployed_at))}${live.run_number ? ` (#${escapeHtml(live.run_number)})` : ''}</span>
                         </div>
 
                         <span style="color:#8b949e;">GitHub Main:</span>
-                        <div>
+                        <div style="min-width:0;overflow-wrap:anywhere;">
                             ${remote.short_sha
                                 ? `<a href="${escapeHtml(remote.html_url)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-family:monospace;font-weight:700;text-decoration:none;">${escapeHtml(remote.short_sha)}</a>`
                                 : '<code style="color:#9ca3af;">—</code>'}
                             <span style="color:#9ca3af;margin-left:5px;">${remote.committed_at ? `${escapeHtml(formatAge(remote.committed_at))} (${escapeHtml(formatLocalTime(remote.committed_at))})` : 'Not fetched'}</span>
-                            ${remote.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(remote.message)}">${escapeHtml(remote.message)}</div>` : ''}
+                            ${remote.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;line-height:1.35;white-space:normal;word-break:break-word;">${escapeHtml(remote.message)}</div>` : ''}
                         </div>
 
                         <span style="color:#8b949e;">Pages Build:</span>
-                        <div>
+                        <div style="min-width:0;overflow-wrap:anywhere;">
                             ${wf.html_url
                                 ? `<a href="${escapeHtml(wf.html_url)}" target="_blank" rel="noopener noreferrer" style="color:#d1d4dc;text-decoration:underline;">${escapeHtml(wfLabel)}</a>`
                                 : `<span style="color:#9ca3af;">${escapeHtml(wfLabel)}</span>`}
@@ -451,23 +470,23 @@
                     </div>
                 </div>
 
-                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:10px;background:#1a1e2b;">
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:10px;background:#1a1e2b;box-sizing:border-box;overflow:hidden;">
                     <div style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;">Backend · MT5 Bridge Server</div>
                     ${be && be.short_sha
-                        ? `<div style="display:grid;grid-template-columns:86px 1fr;row-gap:5px;column-gap:8px;font-size:11px;align-items:baseline;">
+                        ? `<div style="display:grid;grid-template-columns:82px minmax(0,1fr);row-gap:6px;column-gap:8px;font-size:11px;align-items:baseline;">
                             <span style="color:#8b949e;">Server Host:</span>
-                            <span style="color:#a7f3d0;font-weight:600;">${escapeHtml(be.host || 'bridge')} (${escapeHtml(be.branch || 'main')})</span>
+                            <span style="color:#a7f3d0;font-weight:600;min-width:0;overflow-wrap:anywhere;">${escapeHtml(be.host || 'bridge')} (${escapeHtml(be.branch || 'main')})</span>
                             <span style="color:#8b949e;">Running SHA:</span>
-                            <div>
+                            <div style="min-width:0;overflow-wrap:anywhere;">
                                 <code style="color:#ffffff;font-weight:700;">${escapeHtml(be.short_sha)}</code>
                                 ${be.dirty ? '<span style="margin-left:5px;color:#fbbf24;font-weight:700;">(dirty)</span>' : '<span style="margin-left:5px;color:#34d399;">(clean)</span>'}
                                 <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(be.committed_at))} (${escapeHtml(formatLocalTime(be.committed_at))})</span>
-                                ${be.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(be.message)}">${escapeHtml(be.message)}</div>` : ''}
+                                ${be.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;line-height:1.35;white-space:normal;word-break:break-word;">${escapeHtml(be.message)}</div>` : ''}
                             </div>
                             <span style="color:#8b949e;">Process Up:</span>
-                            <span style="color:#9ca3af;">Started ${escapeHtml(formatAge(be.started_at))} (${escapeHtml(formatLocalTime(be.started_at))})</span>
+                            <span style="color:#9ca3af;min-width:0;overflow-wrap:anywhere;">Started ${escapeHtml(formatAge(be.started_at))} (${escapeHtml(formatLocalTime(be.started_at))})</span>
                            </div>`
-                        : `<div style="color:#9ca3af;font-size:11px;">Waiting for authenticated MT5 Bridge connection…</div>`}
+                        : `<div style="color:#9ca3af;font-size:11px;line-height:1.35;">Protected — requires valid Bridge token &amp; Gist connection.</div>`}
                 </div>
 
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">

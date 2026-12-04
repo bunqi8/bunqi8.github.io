@@ -2092,12 +2092,20 @@
         async fetchBridgeBuildInfo() {
             try {
                 const ep = this.getActiveEndpoint();
-                if (!ep || !ep.url) return this.bridgeBuildInfo;
+                if (!ep || !ep.enabled || !ep.url || !ep.apiKey || ep.status === 'unauthorized') {
+                    this.bridgeBuildInfo = null;
+                    return null;
+                }
                 const res = await fetch(`${String(ep.url).replace(/\/+$/, '')}/api/fleet/status`, {
                     headers: this.getReqHeaders(ep),
                     signal: AbortSignal.timeout(5000)
                 });
-                if (!res.ok) return this.bridgeBuildInfo;
+                if (!res.ok) {
+                    if (res.status === 401 || res.status === 403 || res.status === 404) {
+                        this.bridgeBuildInfo = null;
+                    }
+                    return this.bridgeBuildInfo;
+                }
                 const data = await res.json();
                 if (data && data.bridge_build) {
                     this.bridgeBuildInfo = { ...data.bridge_build, endpointId: ep.id, updatedAt: Date.now() };
