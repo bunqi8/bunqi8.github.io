@@ -5285,7 +5285,7 @@
                 }
                 const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
 
-                // 1. Try WebSocket RPC first
+                // 1. Try WebSocket RPC first (15s budget matching backend worker execution timeout)
                 try {
                     const wsRes = await this.wsRequest(ep.id, {
                         action: 'order_place',
@@ -5298,7 +5298,7 @@
                         tp: Number(tp) || 0.0,
                         comment,
                         entry_timeframe: resolvedEntryTf || null
-                    }, 5000);
+                    }, 15000);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined || wsRes.order !== undefined)) {
                         if (wsRes.success && wsRes.ticket && resolvedEntryTf) {
                             this._recordLocalTradeTimeframe(targetAcc, wsRes.ticket, resolvedEntryTf);
@@ -5307,7 +5307,14 @@
                         return wsRes;
                     }
                 } catch (wsErr) {
-                    console.warn('[MT5API] WS placeOrder fallback to HTTP:', wsErr.message);
+                    const msg = String((wsErr && wsErr.message) || '');
+                    // CRITICAL: If order was already sent over open WS and timed out waiting for broker confirmation,
+                    // do NOT fire a duplicate HTTP order_place that could open a second position.
+                    if (msg.includes('timed out')) {
+                        this.fetchPositions(targetAcc).catch(() => {});
+                        return { success: false, uncertainTimeout: true, error: 'Order timed out waiting for broker confirmation — verify open positions before retrying.' };
+                    }
+                    console.warn('[MT5API] WS placeOrder fallback to HTTP:', msg);
                 }
 
                 // 2. HTTP REST fallback
@@ -5399,7 +5406,7 @@
                             ticket: Number(ticket),
                             sl: safeSl,
                             tp: safeTp
-                        }, 4500);
+                        }, 15000);
                         if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
                             const finalSl = wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl;
                             const finalTp = wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp;
@@ -5503,7 +5510,7 @@
                             account_id: targetAcc,
                             ticket: Number(ticket),
                             lots: lots ? Number(lots) : null
-                        }, 4500);
+                        }, 15000);
                         if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
                             if (wsRes.success !== false) {
                                 if (!lots) this._intentionalCloseTickets.add(String(ticket));
@@ -5891,8 +5898,14 @@
                 }
                 if (wsReady) {
                     try {
-                        result = await this.wsRequest(ep.id, { action: 'set_dynamic_sl', ...payload }, 5000);
-                    } catch (_) {}
+                        result = await this.wsRequest(ep.id, { action: 'set_dynamic_sl', ...payload }, 15000);
+                    } catch (wsErr) {
+                        const msg = String((wsErr && wsErr.message) || '');
+                        if (msg.includes('timed out')) {
+                            this.fetchPositions(targetAcc).catch(() => {});
+                            return { success: false, error: msg };
+                        }
+                    }
                 }
                 if (!result && ep.url) {
                     const res = await fetch(`${ep.url}/api/dynamic_sl`, {
@@ -5949,8 +5962,14 @@
                             action: 'delete_dynamic_sl',
                             account_id: String(targetAcc),
                             ticket: Number(ticket)
-                        }, 4500);
-                    } catch (_) {}
+                        }, 15000);
+                    } catch (wsErr) {
+                        const msg = String((wsErr && wsErr.message) || '');
+                        if (msg.includes('timed out')) {
+                            this.fetchPositions(targetAcc).catch(() => {});
+                            return { success: false, error: msg };
+                        }
+                    }
                 }
                 if (!result && ep.url) {
                     const res = await fetch(`${ep.url}/api/dynamic_sl/${encodeURIComponent(targetAcc)}/${Number(ticket)}`, {
