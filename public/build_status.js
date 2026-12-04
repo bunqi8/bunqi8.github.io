@@ -10,6 +10,150 @@
     const REPO = 'bunqi8/bunqi8.github.io';
     const BRANCH = 'main';
     const WORKFLOW_FILE = 'deploy.yml';
+    const GH_USAGE_KEY = 'tv_gh_api_usage_v1';
+
+    function installGitHubQuotaTracker() {
+        if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+        if (window.TVGitHubQuotaTracker && window.TVGitHubQuotaTracker._installed) return;
+
+        const classifyUrl = (urlStr) => {
+            const u = String(urlStr || '').toLowerCase();
+            if (u.includes('/gists')) return 'gist';
+            if (u.includes('tradingview-indicators') || u.includes('/git/trees')) return 'scripts';
+            if (u.includes('bunqi8.github.io') || u.includes('/actions/workflows')) return 'status';
+            if (u.includes('broker-private')) return 'engine';
+            return 'other';
+        };
+
+        const loadLog = () => {
+            const now = Date.now();
+            try {
+                const raw = localStorage.getItem(GH_USAGE_KEY);
+                const parsed = raw ? JSON.parse(raw) : {};
+                const events = Array.isArray(parsed.events)
+                    ? parsed.events.filter(e => e && (now - Number(e.ts || 0)) <= 3600 * 1000).slice(-300)
+                    : [];
+                return { events, latestHeader: parsed.latestHeader || null };
+            } catch (_) {
+                return { events: [], latestHeader: null };
+            }
+        };
+
+        const recordEvent = (urlStr, hasAuth, res) => {
+            const now = Date.now();
+            const state = loadLog();
+            const source = classifyUrl(urlStr);
+            const status = res ? Number(res.status || 0) : 0;
+            let headerSnap = state.latestHeader;
+            try {
+                if (res && res.headers) {
+                    const rem = res.headers.get('X-RateLimit-Remaining');
+                    const lim = res.headers.get('X-RateLimit-Limit');
+                    const used = res.headers.get('X-RateLimit-Used');
+                    const rst = res.headers.get('X-RateLimit-Reset');
+                    if (rem !== null || lim !== null) {
+                        headerSnap = {
+                            remaining: rem !== null ? Number(rem) : null,
+                            limit: lim !== null ? Number(lim) : null,
+                            used: used !== null ? Number(used) : null,
+                            resetAtMs: rst ? Number(rst) * 1000 : null,
+                            auth: Boolean(hasAuth),
+                            updatedAtMs: now
+                        };
+                    }
+                }
+            } catch (_) {}
+
+            state.events.push({ ts: now, src: source, auth: Boolean(hasAuth), st: status });
+            state.events = state.events.filter(e => (now - Number(e.ts || 0)) <= 3600 * 1000).slice(-300);
+            try {
+                localStorage.setItem(GH_USAGE_KEY, JSON.stringify({ events: state.events, latestHeader: headerSnap }));
+                window.dispatchEvent(new CustomEvent('tv_gh_usage_updated'));
+            } catch (_) {}
+        };
+
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+            const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+            if (!urlStr || !String(urlStr).includes('api.github.com')) {
+                return origFetch(input, init);
+            }
+            let hasAuth = false;
+            try {
+                const hdrs = (init && init.headers) || (input && input.headers);
+                if (hdrs) {
+                    if (typeof hdrs.get === 'function') hasAuth = Boolean(hdrs.get('Authorization'));
+                    else hasAuth = Boolean(hdrs.Authorization || hdrs.authorization);
+                }
+            } catch (_) {}
+
+            return origFetch(input, init).then(
+                (res) => {
+                    recordEvent(urlStr, hasAuth, res);
+                    return res;
+                },
+                (err) => {
+                    recordEvent(urlStr, hasAuth, null);
+                    throw err;
+                }
+            );
+        };
+
+        window.TVGitHubQuotaTracker = {
+            _installed: true,
+            clear() {
+                try {
+                    localStorage.removeItem(GH_USAGE_KEY);
+                    window.dispatchEvent(new CustomEvent('tv_gh_usage_updated'));
+                } catch (_) {}
+            },
+            getStats() {
+                const now = Date.now();
+                const { events, latestHeader } = loadLog();
+                let calls1m = 0;
+                let calls5m = 0;
+                let calls15m = 0;
+                let auth1h = 0;
+                let unauth1h = 0;
+                let err403 = 0;
+                const bySrc = { status: 0, scripts: 0, gist: 0, engine: 0, other: 0 };
+
+                events.forEach(e => {
+                    const age = now - Number(e.ts || 0);
+                    if (age <= 60 * 1000) calls1m++;
+                    if (age <= 5 * 60 * 1000) calls5m++;
+                    if (age <= 15 * 60 * 1000) calls15m++;
+                    if (e.auth) auth1h++;
+                    else unauth1h++;
+                    if (Number(e.st) === 403) err403++;
+                    bySrc[e.src || 'other'] = (bySrc[e.src || 'other'] || 0) + 1;
+                });
+
+                const oldestTs = events.length > 0 ? Number(events[0].ts || now) : now;
+                const spanMin = Math.max(1, (now - oldestTs) / 60000);
+                const ratePerMin = events.length / spanMin;
+                const activeHeader = (latestHeader && latestHeader.resetAtMs && latestHeader.resetAtMs < now - 120000)
+                    ? null
+                    : latestHeader;
+
+                return {
+                    calls1h: events.length,
+                    calls15m,
+                    calls5m,
+                    calls1m,
+                    ratePerMin: Number(ratePerMin.toFixed(2)),
+                    estPerHour: Math.round(ratePerMin * 60),
+                    auth1h,
+                    unauth1h,
+                    err403,
+                    bySrc,
+                    header: activeHeader
+                };
+            }
+        };
+    }
+
+    installGitHubQuotaTracker();
 
     function escapeHtml(str) {
         return String(str || '').replace(/[&<>"']/g, (ch) => ({
@@ -83,7 +227,7 @@
         _loadRefreshConfig() {
             const defaults = {
                 focusedSec: 90,
-                backgroundSec: 600,
+                backgroundSec: 0,
                 wakeThresholdSec: 20
             };
             try {
@@ -131,6 +275,9 @@
                     this.bridgeBuild = e.detail;
                     this.render();
                 }
+            });
+            window.addEventListener('tv_gh_usage_updated', () => {
+                if (this.isPopoverOpen) this.renderPopover(this.computeFrontendState());
             });
 
             const markUnfocused = () => {
@@ -827,12 +974,11 @@
                             <span>When Unfocused</span>
                             <select id="tv-commit-bg-interval" style="background:#131722;color:#e5e7eb;border:1px solid #363c4e;border-radius:5px;padding:4px 6px;font-size:11px;outline:none;cursor:pointer;">
                                 ${[
-                                    { v: 180, label: '3 min' },
+                                    { v: 0, label: 'Pause until return (Default)' },
                                     { v: 300, label: '5 min' },
-                                    { v: 600, label: '10 min (Default)' },
+                                    { v: 600, label: '10 min' },
                                     { v: 900, label: '15 min' },
-                                    { v: 1800, label: '30 min' },
-                                    { v: 0, label: 'Pause until return' }
+                                    { v: 1800, label: '30 min' }
                                 ].map(opt => `<option value="${opt.v}" ${Number(this.refreshConfig.backgroundSec) === opt.v ? 'selected' : ''}>${opt.label}</option>`).join('')}
                             </select>
                         </label>
@@ -842,6 +988,8 @@
                         ${this.rateLimitedUntil > Date.now() ? `<span style="color:#fbbf24;">Cooldown (${Math.ceil((this.rateLimitedUntil - Date.now()) / 60000)}m)</span>` : ''}
                     </div>
                 </div>
+
+                ${this._renderGitHubQuotaCard()}
 
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                     <span style="font-size:10.5px;color:#6b7280;">Checked ${this.lastCheckedAt ? escapeHtml(formatAge(new Date(this.lastCheckedAt).toISOString())) : 'never'}</span>
@@ -873,6 +1021,45 @@
                     this._saveRefreshConfig({ backgroundSec: Number(e.target.value) });
                 };
             }
+            const clearUsageBtn = document.getElementById('tv-gh-usage-clear-btn');
+            if (clearUsageBtn) {
+                clearUsageBtn.onclick = () => {
+                    if (window.TVGitHubQuotaTracker) window.TVGitHubQuotaTracker.clear();
+                    this.renderPopover(st);
+                };
+            }
+        }
+
+        _renderGitHubQuotaCard() {
+            const tracker = window.TVGitHubQuotaTracker;
+            if (!tracker || typeof tracker.getStats !== 'function') return '';
+            const s = tracker.getStats();
+            const h = s.header;
+            const quotaLine = (h && h.limit)
+                ? `${Number(h.remaining).toLocaleString()} / ${Number(h.limit).toLocaleString()} left (${h.auth ? 'PAT' : 'No PAT'})${h.resetAtMs ? ` · resets ${escapeHtml(formatLocalTime(new Date(h.resetAtMs).toISOString()))}` : ''}`
+                : 'No response headers captured yet';
+            const srcParts = Object.entries(s.bySrc || {})
+                .filter(([, cnt]) => cnt > 0)
+                .map(([k, cnt]) => `${k}:${cnt}`)
+                .join(' · ') || 'none';
+            const quotaColor = (h && h.remaining !== null && h.remaining <= 10) ? '#f87171' : ((h && h.auth) ? '#34d399' : '#fbbf24');
+
+            return `
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:10px;background:#1a1e2b;box-sizing:border-box;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+                        <span style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;">Global GitHub API Usage (All Tabs)</span>
+                        <button id="tv-gh-usage-clear-btn" type="button" style="background:none;border:none;color:#6b7280;font-size:10px;cursor:pointer;padding:0;">Reset</button>
+                    </div>
+                    <div style="display:grid;grid-template-columns:92px minmax(0,1fr);row-gap:4px;column-gap:8px;font-size:10.5px;align-items:baseline;">
+                        <span style="color:#8b949e;">Browser Calls:</span>
+                        <span style="color:#e5e7eb;font-weight:600;">${s.calls1m}/1m · ${s.calls15m}/15m · ${s.calls1h}/1h <span style="color:#9ca3af;font-weight:400;">(~${s.ratePerMin}/m)</span></span>
+                        <span style="color:#8b949e;">By Caller:</span>
+                        <span style="color:#9ca3af;">${escapeHtml(srcParts)}${s.err403 > 0 ? ` · <span style="color:#f87171;">403:${s.err403}</span>` : ''}</span>
+                        <span style="color:#8b949e;">Server Quota:</span>
+                        <span style="color:${quotaColor};font-weight:600;">${quotaLine}</span>
+                    </div>
+                </div>
+            `;
         }
     }
 
