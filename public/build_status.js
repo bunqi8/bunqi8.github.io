@@ -59,7 +59,9 @@
             this.bridgeBuild = (window.MT5API && window.MT5API.bridgeBuildInfo) ? window.MT5API.bridgeBuildInfo : null;
             this.lastCheckedAt = 0;
             this.lastRemoteCheckedAt = 0;
-            this.rateLimitedUntil = 0;
+            this.rateLimitedUntil = (() => {
+                try { return Number(localStorage.getItem('tv_gh_build_status_rl_until') || 0) || 0; } catch (_) { return 0; }
+            })();
             this.isChecking = false;
             this.isPopoverOpen = false;
             this.isHovered = false;
@@ -100,19 +102,19 @@
                 }
             });
 
-            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub main every 90s;
-            // also fast-poll every 6s when an update/deploy is actively in progress!
+            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub API every 5m cleanly;
+            // also fast-poll every 15s when an update/deploy is actively in progress!
             setInterval(() => {
-                const needRemote = (Date.now() - this.lastRemoteCheckedAt) >= 90000;
+                const needRemote = (Date.now() - this.lastRemoteCheckedAt) >= 300000;
                 this.refresh({ checkRemote: needRemote });
             }, 45000);
 
             this._fastPollTimer = setInterval(() => {
                 const st = this.computeFrontendState();
                 if (st && (st.kind === 'deploying' || st.kind === 'pending_pages')) {
-                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 12000 });
+                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 20000 });
                 }
-            }, 6000);
+            }, 15000);
 
             // Refresh relative age strings ("2m ago") every 20s cleanly
             setInterval(() => {
@@ -303,46 +305,49 @@
                     }
                 }
 
-                // 2. Refresh upstream GitHub commit & workflow status if requested & not rate limited
+                // 2. Refresh upstream GitHub commit & workflow status using configured runtime PATs if not rate-limited
                 if (checkRemote && Date.now() >= this.rateLimitedUntil) {
-                    this.lastRemoteCheckedAt = Date.now();
-                    const ghHeaders = { Accept: 'application/vnd.github+json' };
-                    const [cRes, rRes] = await Promise.all([
-                        fetch(`https://api.github.com/repos/${REPO}/commits/${BRANCH}?_=${Date.now()}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null),
-                        fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs?branch=${BRANCH}&per_page=1&_=${Date.now()}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null)
-                    ]);
-                    if ((cRes && cRes.status === 403) || (rRes && rRes.status === 403)) {
-                        this.rateLimitedUntil = Date.now() + 10 * 60 * 1000;
-                    }
-                    if (cRes && cRes.ok) {
-                        const cJson = await cRes.json().catch(() => null);
-                        if (cJson && cJson.sha) {
-                            const msgLines = String((cJson.commit && cJson.commit.message) || '').split('\n');
-                            this.remoteCommit = {
-                                sha: cJson.sha,
-                                short_sha: cJson.sha.slice(0, 7),
-                                committed_at: (cJson.commit && (cJson.commit.committer?.date || cJson.commit.author?.date)) || '',
-                                author: (cJson.commit && cJson.commit.author?.name) || '',
-                                message: msgLines[0] || '',
-                                html_url: cJson.html_url || `https://github.com/${REPO}/commit/${cJson.sha}`
-                            };
+                    const tokens = await this._resolveGitHubTokens();
+                    if (tokens.length > 0 || force) {
+                        this.lastRemoteCheckedAt = Date.now();
+                        const { cRes, rRes } = await this._fetchGitHubStatusPair(tokens);
+                        if ((cRes && cRes.status === 403) || (rRes && rRes.status === 403)) {
+                            const resetHeader = (cRes && cRes.headers && cRes.headers.get('X-RateLimit-Reset'))
+                                || (rRes && rRes.headers && rRes.headers.get('X-RateLimit-Reset'));
+                            const resetMs = resetHeader ? (Number(resetHeader) * 1000) : 0;
+                            this.rateLimitedUntil = (resetMs > Date.now()) ? resetMs : (Date.now() + 15 * 60 * 1000);
+                            try { localStorage.setItem('tv_gh_build_status_rl_until', String(this.rateLimitedUntil)); } catch (_) {}
                         }
-                    }
-                    if (rRes && rRes.ok) {
-                        const rJson = await rRes.json().catch(() => null);
-                        const run = rJson && Array.isArray(rJson.workflow_runs) ? rJson.workflow_runs[0] : null;
-                        if (run) {
-                            this.latestWorkflowRun = {
-                                id: run.id,
-                                run_number: run.run_number,
-                                status: run.status,
-                                conclusion: run.conclusion,
-                                head_sha: run.head_sha,
-                                short_sha: String(run.head_sha || '').slice(0, 7),
-                                created_at: run.created_at,
-                                updated_at: run.updated_at,
-                                html_url: run.html_url
-                            };
+                        if (cRes && cRes.ok) {
+                            const cJson = await cRes.json().catch(() => null);
+                            if (cJson && cJson.sha) {
+                                const msgLines = String((cJson.commit && cJson.commit.message) || '').split('\n');
+                                this.remoteCommit = {
+                                    sha: cJson.sha,
+                                    short_sha: cJson.sha.slice(0, 7),
+                                    committed_at: (cJson.commit && (cJson.commit.committer?.date || cJson.commit.author?.date)) || '',
+                                    author: (cJson.commit && cJson.commit.author?.name) || '',
+                                    message: msgLines[0] || '',
+                                    html_url: cJson.html_url || `https://github.com/${REPO}/commit/${cJson.sha}`
+                                };
+                            }
+                        }
+                        if (rRes && rRes.ok) {
+                            const rJson = await rRes.json().catch(() => null);
+                            const run = rJson && Array.isArray(rJson.workflow_runs) ? rJson.workflow_runs[0] : null;
+                            if (run) {
+                                this.latestWorkflowRun = {
+                                    id: run.id,
+                                    run_number: run.run_number,
+                                    status: run.status,
+                                    conclusion: run.conclusion,
+                                    head_sha: run.head_sha,
+                                    short_sha: String(run.head_sha || '').slice(0, 7),
+                                    created_at: run.created_at,
+                                    updated_at: run.updated_at,
+                                    html_url: run.html_url
+                                };
+                            }
                         }
                     }
                 }
@@ -444,6 +449,66 @@
                     : `Loaded fallback build metadata (${loadedShort})`,
                 severity: 'neutral'
             };
+        }
+
+        async _resolveGitHubTokens() {
+            const raw = [];
+            try {
+                if (window.MT5API) {
+                    if (typeof window.MT5API.ensureSecretsDecrypted === 'function') {
+                        await window.MT5API.ensureSecretsDecrypted().catch(() => {});
+                    }
+                    if (window.MT5API.masterGistToken) raw.push(String(window.MT5API.masterGistToken).trim());
+                    (window.MT5API.endpoints || []).forEach(ep => {
+                        if (ep && ep.gistToken) raw.push(String(ep.gistToken).trim());
+                    });
+                }
+            } catch (_) {}
+            try {
+                const engRaw = localStorage.getItem('tv_broker_engine_config');
+                if (engRaw) {
+                    const eng = JSON.parse(engRaw);
+                    if (eng && eng.githubPat) raw.push(String(eng.githubPat).trim());
+                }
+            } catch (_) {}
+            try {
+                const tokRaw = localStorage.getItem('tv_script_tokens');
+                if (tokRaw) {
+                    const toks = JSON.parse(tokRaw);
+                    if (Array.isArray(toks)) {
+                        toks.forEach(t => { if (t && t.token) raw.push(String(t.token).trim()); });
+                    }
+                }
+            } catch (_) {}
+            const unique = Array.from(new Set(raw.filter(t => t && t.length > 10 && !t.startsWith('enc:') && !t.startsWith('b64:'))));
+            // Classic ghp_ tokens work broadly across public repos; fine-grained PATs may be repo-scoped
+            unique.sort((a, b) => (a.startsWith('ghp_') ? 0 : 1) - (b.startsWith('ghp_') ? 0 : 1));
+            return unique;
+        }
+
+        async _fetchGitHubStatusPair(tokens) {
+            const candidates = (tokens && tokens.length > 0) ? tokens : [null];
+            let lastPair = { cRes: null, rRes: null };
+            for (const tok of candidates) {
+                const ghHeaders = { Accept: 'application/vnd.github+json' };
+                if (tok) ghHeaders.Authorization = `Bearer ${tok}`;
+                const ts = Date.now();
+                const [cRes, rRes] = await Promise.all([
+                    fetch(`https://api.github.com/repos/${REPO}/commits/${BRANCH}?_=${ts}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null),
+                    fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs?branch=${BRANCH}&per_page=1&_=${ts}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null)
+                ]);
+                lastPair = { cRes, rRes };
+                if ((cRes && cRes.ok) || (rRes && rRes.ok)) {
+                    return lastPair;
+                }
+                const stC = cRes ? cRes.status : 0;
+                const stR = rRes ? rRes.status : 0;
+                if (tok && (stC === 401 || stC === 403 || stR === 401 || stR === 403)) {
+                    continue;
+                }
+                break;
+            }
+            return lastPair;
         }
 
         hasAuthenticatedBridgeConfig() {

@@ -353,34 +353,75 @@
         // GITHUB API CLIENT
         // ==========================================
 
-        async _fetchGitHubLatestCommit(repo) {
-            const tokenObj = repo.tokenId ? this.getTokenById(repo.tokenId) : null;
-            const headers = { 'Accept': 'application/vnd.github.v3+json' };
+        async _resolveGitHubTokens(repo) {
+            const raw = [];
+            const tokenObj = repo && repo.tokenId ? this.getTokenById(repo.tokenId) : null;
             if (tokenObj && tokenObj.token) {
-                headers['Authorization'] = `Bearer ${tokenObj.token}`;
+                raw.push(String(tokenObj.token).trim());
             }
+            try {
+                if (window.MT5API) {
+                    if (typeof window.MT5API.ensureSecretsDecrypted === 'function') {
+                        await window.MT5API.ensureSecretsDecrypted().catch(() => {});
+                    }
+                    if (window.MT5API.masterGistToken) raw.push(String(window.MT5API.masterGistToken).trim());
+                    (window.MT5API.endpoints || []).forEach(ep => {
+                        if (ep && ep.gistToken) raw.push(String(ep.gistToken).trim());
+                    });
+                }
+            } catch (_) {}
+            try {
+                const engRaw = localStorage.getItem('tv_broker_engine_config');
+                if (engRaw) {
+                    const eng = JSON.parse(engRaw);
+                    if (eng && eng.githubPat) raw.push(String(eng.githubPat).trim());
+                }
+            } catch (_) {}
+            (this.tokens || []).forEach(t => {
+                if (t && t.token) raw.push(String(t.token).trim());
+            });
+            const unique = Array.from(new Set(raw.filter(t => t && t.length > 10 && !t.startsWith('enc:') && !t.startsWith('b64:'))));
+            if (!tokenObj) {
+                unique.sort((a, b) => (a.startsWith('ghp_') ? 0 : 1) - (b.startsWith('ghp_') ? 0 : 1));
+            }
+            return unique;
+        }
 
+        async _fetchGitHubWithAuthRetry(url, repo, accept = 'application/vnd.github.v3+json') {
+            const tokens = await this._resolveGitHubTokens(repo);
+            const candidates = tokens.length > 0 ? tokens : [null];
+            let lastRes = null;
+            for (const tok of candidates) {
+                const headers = { Accept: accept };
+                if (tok) headers['Authorization'] = `Bearer ${tok}`;
+                const res = await fetch(url, { headers });
+                lastRes = res;
+                if (res.ok) return res;
+                if (tok && (res.status === 401 || res.status === 403)) {
+                    continue;
+                }
+                return res;
+            }
+            return lastRes;
+        }
+
+        async _fetchGitHubLatestCommit(repo) {
             const apiUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}/commits/${repo.branch}`;
-            const res = await fetch(apiUrl, { headers });
-            if (!res.ok) {
-                if (res.status === 404) throw new Error(`Repository or branch '${repo.branch}' not found on GitHub.`);
-                if (res.status === 403) throw new Error("GitHub rate limit exceeded or access denied. Check access token.");
-                throw new Error(`GitHub API error (${res.status}): ${res.statusText}`);
+            const res = await this._fetchGitHubWithAuthRetry(apiUrl, repo);
+            if (!res || !res.ok) {
+                const st = res ? res.status : 0;
+                if (st === 404) throw new Error(`Repository or branch '${repo.branch}' not found on GitHub.`);
+                if (st === 403) throw new Error("GitHub rate limit exceeded or access denied. Check access token.");
+                throw new Error(`GitHub API error (${st}): ${res ? res.statusText : 'Network error'}`);
             }
             const data = await res.json();
             return data.sha;
         }
 
         async _fetchGitHubTree(repo, commitSha) {
-            const tokenObj = repo.tokenId ? this.getTokenById(repo.tokenId) : null;
-            const headers = { 'Accept': 'application/vnd.github.v3+json' };
-            if (tokenObj && tokenObj.token) {
-                headers['Authorization'] = `Bearer ${tokenObj.token}`;
-            }
-
             const treeUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}/git/trees/${commitSha}?recursive=1`;
-            const res = await fetch(treeUrl, { headers });
-            if (!res.ok) throw new Error(`Failed to fetch GitHub tree (${res.status})`);
+            const res = await this._fetchGitHubWithAuthRetry(treeUrl, repo);
+            if (!res || !res.ok) throw new Error(`Failed to fetch GitHub tree (${res ? res.status : 0})`);
             const data = await res.json();
             const tree = data.tree || [];
 
@@ -400,24 +441,20 @@
         }
 
         async _fetchGitHubFileContent(repo, filePath, commitSha) {
-            const tokenObj = repo.tokenId ? this.getTokenById(repo.tokenId) : null;
-            const headers = {};
-            if (tokenObj && tokenObj.token) {
-                headers['Authorization'] = `Bearer ${tokenObj.token}`;
-            }
-
-            // Raw GitHub URL
+            // Raw GitHub URL (no auth header needed for public repo; avoids CORS preflight issues)
             const rawUrl = `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${commitSha}/${filePath}`;
             try {
-                const res = await fetch(rawUrl, { headers });
+                const rawHeaders = {};
+                const explicitTok = repo.tokenId ? this.getTokenById(repo.tokenId) : null;
+                if (explicitTok && explicitTok.token) rawHeaders['Authorization'] = `Bearer ${explicitTok.token}`;
+                const res = await fetch(rawUrl, { headers: rawHeaders });
                 if (res.ok) return await res.text();
             } catch (_) {}
 
-            // Fallback to GitHub Contents API
-            headers['Accept'] = 'application/vnd.github.v3.raw';
+            // Fallback to GitHub Contents API with configured runtime PATs
             const apiUrl = `https://api.github.com/repos/${repo.owner}/${repo.repo}/contents/${filePath}?ref=${commitSha}`;
-            const res = await fetch(apiUrl, { headers });
-            if (!res.ok) throw new Error(`Failed to read ${filePath} (${res.status})`);
+            const res = await this._fetchGitHubWithAuthRetry(apiUrl, repo, 'application/vnd.github.v3.raw');
+            if (!res || !res.ok) throw new Error(`Failed to read ${filePath} (${res ? res.status : 0})`);
             return await res.text();
         }
 
