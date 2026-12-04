@@ -67,6 +67,19 @@
             this.pingListeners = new Set();
             this.dynamicSlRules = new Map();
             this.stealthTargets = new Map();
+            try {
+                const rawStealth = localStorage.getItem('tv_stealth_targets_v1');
+                if (rawStealth) {
+                    const parsedStealth = JSON.parse(rawStealth);
+                    if (Array.isArray(parsedStealth)) {
+                        parsedStealth.forEach(r => {
+                            if (r && r.ticket != null && r.account_id) {
+                                this.stealthTargets.set(`${String(r.account_id)}:${String(r.ticket)}`, r);
+                            }
+                        });
+                    }
+                }
+            } catch (_) {}
             this.stealthEventsSeen = new Set();
             this.globalStealthEnabled = (() => {
                 try { return localStorage.getItem('tv_stealth_enabled') === '1'; } catch (_) { return false; }
@@ -6195,6 +6208,13 @@
             });
         }
 
+        _persistStealthTargetsCache() {
+            try {
+                const arr = Array.from((this.stealthTargets || new Map()).values());
+                localStorage.setItem('tv_stealth_targets_v1', JSON.stringify(arr));
+            } catch (_) {}
+        }
+
         _applySingleStealthUpdate(accountId, ticket, rule) {
             if (!this.stealthTargets) this.stealthTargets = new Map();
             const key = `${String(accountId || this.activeAccountId || '')}:${String(ticket)}`;
@@ -6203,6 +6223,7 @@
             } else {
                 this.stealthTargets.delete(key);
             }
+            this._persistStealthTargetsCache();
             this.notifyStealthListeners();
         }
 
@@ -6212,6 +6233,7 @@
             if (!this.stealthEventsSeen) this.stealthEventsSeen = new Set();
 
             const incoming = Array.isArray(msg.targets) ? msg.targets : [];
+            const readySet = Array.isArray(msg.ready_accounts) ? new Set(msg.ready_accounts.map(a => String(a))) : null;
             const epAccountIds = new Set(
                 (this.accounts || [])
                     .filter(a => !epId || !a.endpointId || a.endpointId === epId)
@@ -6219,7 +6241,13 @@
             );
             Array.from(this.stealthTargets.keys()).forEach(k => {
                 const r = this.stealthTargets.get(k);
-                if (!epId || !r || epAccountIds.size === 0 || epAccountIds.has(String(r.account_id))) {
+                const rAid = r ? String(r.account_id || '') : '';
+                // If server sent ready_accounts, don't clear cached stealth targets for workers still booting
+                if (readySet && readySet.size === 0 && incoming.length === 0) return;
+                if (readySet && rAid && !readySet.has(rAid) && !incoming.some(it => String(it.account_id || '') === rAid)) {
+                    return;
+                }
+                if (!epId || !r || epAccountIds.size === 0 || epAccountIds.has(rAid)) {
                     this.stealthTargets.delete(k);
                 }
             });
@@ -6229,6 +6257,7 @@
                     this.stealthTargets.set(`${aid}:${String(r.ticket)}`, { ...r, account_id: aid });
                 }
             });
+            this._persistStealthTargetsCache();
 
             if (Array.isArray(msg.events)) {
                 msg.events.forEach(ev => {
