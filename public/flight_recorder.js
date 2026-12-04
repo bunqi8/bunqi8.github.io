@@ -969,6 +969,10 @@
 
             this.hudPill = document.createElement('div');
             this.hudPill.id = 'tv-fr-hud-pill';
+            this.hudHovered = false;
+            this.hudPinned = (() => {
+                try { return localStorage.getItem('tv_fr_hud_pinned') === '1'; } catch (_) { return false; }
+            })();
             this.hudPill.style.cssText = `
                 position: fixed;
                 bottom: 8px;
@@ -977,10 +981,10 @@
                 background: rgba(19, 23, 34, 0.88);
                 border: 1px solid rgba(255, 255, 255, 0.12);
                 border-radius: 20px;
-                padding: 4px 10px;
+                padding: 4px 7px;
                 display: flex;
                 align-items: center;
-                gap: 8px;
+                gap: 6px;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
                 font-size: 11px;
                 color: #d1d5db;
@@ -988,33 +992,74 @@
                 box-shadow: 0 4px 12px rgba(0,0,0,0.3);
                 cursor: pointer;
                 user-select: none;
-                transition: all 0.2s ease;
+                transition: border-color 0.2s ease, transform 0.15s ease;
             `;
 
-            this.hudPill.title = "Click to open Blackbox Diagnostics Inspector & Hourly Auto-Download settings";
+            this.hudPill.title = "Blackbox Diagnostics (Hover to expand, Click to inspect)";
             this.hudPill.innerHTML = `
-                <span id="tv-fr-hud-dot" style="width:7px; height:7px; border-radius:50%; background:#10b981; display:inline-block;"></span>
-                <span id="tv-fr-hud-ram">RAM: -- MB</span>
-                <span style="color:rgba(255,255,255,0.2);">|</span>
-                <span id="tv-fr-hud-dom">DOM: --</span>
-                <span style="color:rgba(255,255,255,0.2);">|</span>
-                <span id="tv-fr-hud-uptime">00:00:00</span>
-                <span style="font-size:9.5px; padding:1px 5px; border-radius:8px; background:rgba(41,98,255,0.15); color:#60a5fa; border:1px solid rgba(41,98,255,0.3);">
-                    💾 1h auto-dl
+                <span id="tv-fr-hud-dot" style="width:7px; height:7px; border-radius:50%; background:#10b981; display:inline-block; flex-shrink:0;"></span>
+                <span id="tv-fr-hud-mini-icon" style="font-size:10px; line-height:1; opacity:0.85;">🩺</span>
+                <span id="tv-fr-hud-details" style="display:none; align-items:center; gap:8px; white-space:nowrap;">
+                    <span id="tv-fr-hud-ram">RAM: -- MB</span>
+                    <span style="color:rgba(255,255,255,0.2);">|</span>
+                    <span id="tv-fr-hud-dom">DOM: --</span>
+                    <span style="color:rgba(255,255,255,0.2);">|</span>
+                    <span id="tv-fr-hud-uptime">00:00:00</span>
+                    <span style="font-size:9.5px; padding:1px 5px; border-radius:8px; background:rgba(41,98,255,0.15); color:#60a5fa; border:1px solid rgba(41,98,255,0.3);">
+                        💾 1h auto-dl
+                    </span>
+                    <button id="tv-fr-hud-pin" type="button" title="Pin/Unpin expanded view" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.hudPinned ? '📌' : '−'}</button>
                 </span>
             `;
 
+            const syncHudExpanded = () => {
+                const expanded = Boolean(this.hudHovered || this.hudPinned || document.getElementById('tv-fr-inspector-modal'));
+                const det = document.getElementById('tv-fr-hud-details');
+                const mini = document.getElementById('tv-fr-hud-mini-icon');
+                const pinBtn = document.getElementById('tv-fr-hud-pin');
+                if (det) det.style.display = expanded ? 'inline-flex' : 'none';
+                if (mini) mini.style.display = expanded ? 'none' : 'inline-block';
+                if (pinBtn) {
+                    pinBtn.textContent = this.hudPinned ? '📌' : '−';
+                    pinBtn.style.color = this.hudPinned ? '#60a5fa' : '#9ca3af';
+                    pinBtn.title = this.hudPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)';
+                }
+                this.hudPill.style.padding = expanded ? '4px 10px' : '4px 7px';
+                this.hudPill.style.gap = expanded ? '8px' : '4px';
+                try { window.dispatchEvent(new CustomEvent('tv_hud_resize')); } catch (_) {}
+            };
+            this._syncHudExpanded = syncHudExpanded;
+
             this.hudPill.onmouseenter = () => {
+                if (this._hudCollapseTimer) { clearTimeout(this._hudCollapseTimer); this._hudCollapseTimer = null; }
+                this.hudHovered = true;
                 this.hudPill.style.borderColor = 'rgba(41, 98, 255, 0.5)';
                 this.hudPill.style.transform = 'translateY(-1px)';
+                syncHudExpanded();
             };
             this.hudPill.onmouseleave = () => {
                 this.hudPill.style.borderColor = 'rgba(255, 255, 255, 0.12)';
                 this.hudPill.style.transform = 'translateY(0)';
+                if (this._hudCollapseTimer) clearTimeout(this._hudCollapseTimer);
+                this._hudCollapseTimer = setTimeout(() => {
+                    this.hudHovered = false;
+                    syncHudExpanded();
+                }, 220);
             };
-            this.hudPill.onclick = () => this.toggleInspectorModal();
+            this.hudPill.onclick = (e) => {
+                if (e && e.target && e.target.id === 'tv-fr-hud-pin') {
+                    e.stopPropagation();
+                    this.hudPinned = !this.hudPinned;
+                    try { localStorage.setItem('tv_fr_hud_pinned', this.hudPinned ? '1' : '0'); } catch (_) {}
+                    syncHudExpanded();
+                    return;
+                }
+                this.toggleInspectorModal();
+                syncHudExpanded();
+            };
 
             document.body.appendChild(this.hudPill);
+            syncHudExpanded();
         }
 
         updateHUD(snapshot) {

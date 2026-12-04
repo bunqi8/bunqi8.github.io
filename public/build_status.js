@@ -62,6 +62,11 @@
             this.rateLimitedUntil = 0;
             this.isChecking = false;
             this.isPopoverOpen = false;
+            this.isHovered = false;
+            this.isPinned = (() => {
+                try { return localStorage.getItem('tv_commit_pill_pinned') === '1'; } catch (_) { return false; }
+            })();
+            this._collapseTimer = null;
             this.pill = null;
             this.popover = null;
             this._mounted = false;
@@ -118,10 +123,10 @@
                 'background:rgba(19, 23, 34, 0.9)',
                 'border:1px solid rgba(255, 255, 255, 0.14)',
                 'border-radius:20px',
-                'padding:4px 10px',
+                'padding:4px 7px',
                 'display:flex',
                 'align-items:center',
-                'gap:7px',
+                'gap:5px',
                 'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,monospace',
                 'font-size:11px',
                 'color:#e5e7eb',
@@ -129,11 +134,31 @@
                 'box-shadow:0 4px 12px rgba(0,0,0,0.32)',
                 'cursor:pointer',
                 'user-select:none',
-                'transition:border-color 0.2s ease,right 0.15s ease'
+                'transition:border-color 0.2s ease, transform 0.15s ease'
             ].join(';');
-            pill.title = 'Commit & Deployment Status — Click for details';
+            pill.title = 'Commit & Deploy Status (Hover to expand, Click for details)';
+            pill.addEventListener('mouseenter', () => {
+                if (this._collapseTimer) { clearTimeout(this._collapseTimer); this._collapseTimer = null; }
+                if (!this.isHovered) {
+                    this.isHovered = true;
+                    this.render();
+                }
+            });
+            pill.addEventListener('mouseleave', () => {
+                if (this._collapseTimer) clearTimeout(this._collapseTimer);
+                this._collapseTimer = setTimeout(() => {
+                    this.isHovered = false;
+                    this.render();
+                }, 220);
+            });
             pill.addEventListener('click', (e) => {
                 e.stopPropagation();
+                if (e && e.target && e.target.id === 'tv-commit-pin-btn') {
+                    this.isPinned = !this.isPinned;
+                    try { localStorage.setItem('tv_commit_pill_pinned', this.isPinned ? '1' : '0'); } catch (_) {}
+                    this.render();
+                    return;
+                }
                 this.togglePopover();
             });
             document.body.appendChild(pill);
@@ -170,8 +195,17 @@
                 if (this.isPopoverOpen) {
                     this.isPopoverOpen = false;
                     if (this.popover) this.popover.style.display = 'none';
+                    this.render();
                 }
             });
+
+            window.addEventListener('tv_hud_resize', () => this.syncPosition());
+            if (typeof ResizeObserver === 'function') {
+                const hudEl = document.getElementById('tv-fr-hud-pill');
+                if (hudEl) {
+                    new ResizeObserver(() => this.syncPosition()).observe(hudEl);
+                }
+            }
 
             this.syncPosition();
             this._posTimer = setInterval(() => this.syncPosition(), 1000);
@@ -197,6 +231,7 @@
             this.isPopoverOpen = !this.isPopoverOpen;
             if (!this.popover) return;
             this.popover.style.display = this.isPopoverOpen ? 'block' : 'none';
+            this.render();
             if (this.isPopoverOpen) {
                 this.syncPosition();
                 this.refresh({ checkRemote: true, force: true });
@@ -384,16 +419,26 @@
             const be = bridgeAllowed ? this.bridgeBuild : null;
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
             const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
+            const expanded = Boolean(this.isHovered || this.isPinned || this.isPopoverOpen);
             const beTag = beShort
                 ? `<span style="color:rgba(255,255,255,0.22);">|</span><span title="MT5 Bridge Commit on ${escapeHtml(be.host || 'bridge')}" style="color:#a7f3d0;font-weight:600;">BE ${escapeHtml(beShort)}${beAge ? ` · ${escapeHtml(beAge)}` : ''}</span>`
                 : '';
 
             this.pill.style.borderColor = st.border;
-            this.pill.innerHTML = `
-                <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                <span style="font-weight:700;letter-spacing:0.1px;">FE ${escapeHtml(st.badgeText)}</span>
-                ${beTag}
-            `;
+            this.pill.style.padding = expanded ? '4px 10px' : '4px 7px';
+            this.pill.style.gap = expanded ? '7px' : '4px';
+            this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover to expand, Click for details)`;
+            this.pill.innerHTML = expanded
+                ? `
+                    <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
+                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">FE ${escapeHtml(st.badgeText)}</span>
+                    ${beTag}
+                    <button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>
+                  `
+                : `
+                    <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
+                    <span style="font-size:10px;line-height:1;opacity:0.85;">${st.kind === 'reload_needed' ? '↻' : (st.kind === 'deploying' ? '⏳' : '⎇')}</span>
+                  `;
 
             this.syncPosition();
             if (this.isPopoverOpen && this.popover) {
