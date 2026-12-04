@@ -3054,8 +3054,11 @@
                 projPx = this._roundTargetPrice(initRaw, pos.symbol);
                 tag = wickOn ? 'Init' : 'Trig';
             } else if (exitPreset === 'final_trigger') {
+                if (wickOn) {
+                    return { mode: 'dynamic_final', price: 0, preset: exitPreset, tag: 'Final', sameAsTrig: false };
+                }
                 projPx = this._roundTargetPrice(trigPx, pos.symbol);
-                tag = 'Final';
+                tag = 'Trig';
             } else {
                 const customPx = Number(pending.dynExitPrice || 0);
                 projPx = customPx > 0 ? this._roundTargetPrice(customPx, pos.symbol) : 0;
@@ -4824,9 +4827,9 @@
                                 }
                             }
                         }
-                        if (effExitMode === 'specific_price' && (effPreset === 'initial_trigger' || effPreset === 'final_trigger') && data.projTpLine) {
+                        if (effExitMode === 'specific_price' && effPreset === 'initial_trigger' && data.projTpLine) {
                             const pPnl = this._estimatePositionPnlAtPrice(curPos, nextPrice);
-                            const pTag = effPreset === 'final_trigger' ? 'Final' : ((isPendDyn ? activePend.dynWickTrail !== false : true) ? 'Init' : 'Trig');
+                            const pTag = (isPendDyn ? activePend.dynWickTrail !== false : true) ? 'Init' : 'Trig';
                             const pTxt = `${this._getOrderTicketTag(curPos)}⟶ Proj TP (${pTag}) ${(pPnl > 0.004 ? '+' : '-')}$${Math.abs(pPnl).toFixed(2)}`;
                             data.lastProjTp = nextPrice;
                             data.lastProjTpText = pTxt;
@@ -6251,7 +6254,7 @@
                 const fmtOptPx = (v) => (v > 0 ? ` (${Number(v).toFixed(pending.decimals)})` : '');
                 const trigExitOpts = wickTrailOn
                     ? [
-                        ['specific_price:final_trigger', `Px: Final Trig${fmtOptPx(pending.nextPrice)}`],
+                        ['specific_price:final_trigger', 'Px: Final Trig'],
                         ['specific_price:initial_trigger', `Px: Init Trig${fmtOptPx(initTrigAnchor)}`]
                     ]
                     : [
@@ -6271,12 +6274,14 @@
                 const customExitHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
                     ? `<input id="tv-dyn-exit-input" type="number" step="any" inputmode="decimal" value="${pending.dynExitPrice > 0 ? pending.dynExitPrice.toFixed(pending.decimals) : ''}" placeholder="Exit Px" title="Target exit price after candle closes" style="${inStyle}" />`
                     : '';
-                const lastCloseHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
+                const dynamicExitHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
                     ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
-                    : '';
+                    : ((pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'final_trigger' && wickTrailOn)
+                        ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
+                        : '');
                 const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
                 const dynErrHtml = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
-                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${lastCloseHintHtml}${hardSlReqHtml}${dynErrHtml}`;
+                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynErrHtml}`;
             })();
 
             bar.innerHTML = `
