@@ -133,6 +133,12 @@
                 getTradeEntryTimeframe: (ticket, accountId = null) => {
                     return window.MT5API ? window.MT5API.getTradeEntryTimeframe(ticket, accountId) : null;
                 },
+                isGlobalStealthEnabled: () => window.MT5API ? window.MT5API.isGlobalStealthEnabled() : false,
+                setGlobalStealthEnabled: (enabled) => window.MT5API ? window.MT5API.setGlobalStealthEnabled(Boolean(enabled)) : false,
+                getStealthTarget: (ticket, accountId = null) => window.MT5API ? window.MT5API.getStealthTarget(ticket, accountId) : null,
+                getAllStealthTargets: () => window.MT5API ? window.MT5API.getAllStealthTargets() : [],
+                setStealthTarget: async (params) => window.MT5API ? await window.MT5API.setStealthTarget(params) : { success: false },
+                deleteStealthTarget: async (ticket, accountId = null, restoreToBroker = false) => window.MT5API ? await window.MT5API.deleteStealthTarget(ticket, accountId, restoreToBroker) : { success: false },
                 closePosition: async (params) => {
                     if (!window.MT5API) return { success: false };
                     return await window.MT5API.closePosition(params);
@@ -328,6 +334,46 @@
             return window.MT5API && typeof window.MT5API.getTradeEntryTimeframe === 'function'
                 ? window.MT5API.getTradeEntryTimeframe(ticket, accountId)
                 : null;
+        }
+
+        isGlobalStealthEnabled() {
+            return window.MT5API && typeof window.MT5API.isGlobalStealthEnabled === 'function'
+                ? window.MT5API.isGlobalStealthEnabled()
+                : false;
+        }
+
+        setGlobalStealthEnabled(enabled) {
+            return window.MT5API && typeof window.MT5API.setGlobalStealthEnabled === 'function'
+                ? window.MT5API.setGlobalStealthEnabled(Boolean(enabled))
+                : false;
+        }
+
+        getStealthTarget(ticket, accountId = null) {
+            return window.MT5API && typeof window.MT5API.getStealthTarget === 'function'
+                ? window.MT5API.getStealthTarget(ticket, accountId)
+                : null;
+        }
+
+        getAllStealthTargets() {
+            return window.MT5API && typeof window.MT5API.getAllStealthTargets === 'function'
+                ? window.MT5API.getAllStealthTargets()
+                : [];
+        }
+
+        async setStealthTarget(params) {
+            const adapter = this.getActiveAdapter(params ? params.symbol : null);
+            if (!adapter || typeof adapter.setStealthTarget !== 'function') {
+                return window.MT5API ? await window.MT5API.setStealthTarget(params) : { success: false, error: 'Stealth not supported' };
+            }
+            return await adapter.setStealthTarget(params);
+        }
+
+        async deleteStealthTarget(ticket, accountId = null, restoreToBroker = false, symbol = null) {
+            const adapter = this.getActiveAdapter(symbol);
+            if (!adapter || typeof adapter.deleteStealthTarget !== 'function') {
+                return window.MT5API ? await window.MT5API.deleteStealthTarget(ticket, accountId, restoreToBroker) : { success: false, error: 'Stealth not supported' };
+            }
+            return await adapter.deleteStealthTarget(ticket, accountId, restoreToBroker);
         }
 
         async modifyOrder(params, brokerKey = null) {

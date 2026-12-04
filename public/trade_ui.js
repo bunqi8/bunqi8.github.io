@@ -281,6 +281,13 @@
                     }
                 });
             }
+            if (window.MT5API && typeof window.MT5API.onStealthUpdate === 'function') {
+                window.MT5API.onStealthUpdate(() => {
+                    this.syncNativeChartLines();
+                    this._renderStealthGapBanner();
+                    this.renderOnChartWidget();
+                });
+            }
 
             if (typeof document !== 'undefined') {
                 document.addEventListener('visibilitychange', () => {
@@ -288,6 +295,7 @@
                         if (window.MT5API && typeof window.MT5API.fetchDynamicSlRules === 'function' && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
                             window.MT5API.fetchPositions(window.MT5API.activeAccountId).catch(() => {});
                             window.MT5API.fetchDynamicSlRules(window.MT5API.activeAccountId).catch(() => {});
+                            if (typeof window.MT5API.fetchStealthTargets === 'function') window.MT5API.fetchStealthTargets(window.MT5API.activeAccountId).catch(() => {});
                         }
                         this.syncNativeChartLines();
                     }
@@ -298,8 +306,18 @@
                     if (window.MT5API && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
                         if (typeof window.MT5API.fetchPositions === 'function') window.MT5API.fetchPositions(window.MT5API.activeAccountId).catch(() => {});
                         if (typeof window.MT5API.fetchDynamicSlRules === 'function') window.MT5API.fetchDynamicSlRules(window.MT5API.activeAccountId).catch(() => {});
+                        if (typeof window.MT5API.fetchStealthTargets === 'function') window.MT5API.fetchStealthTargets(window.MT5API.activeAccountId).catch(() => {});
                     }
                     this.syncNativeChartLines();
+                });
+                window.addEventListener('mt5_stealth_event', (e) => {
+                    const ev = e && e.detail;
+                    if (!ev || !ev.message) return;
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        const kind = ev.event === 'sl_gap_warning' ? 'error' : 'success';
+                        window.FyersAPI.showToast(`🥷 ${ev.message}`, kind);
+                    }
+                    this._renderStealthGapBanner();
                 });
             }
 
@@ -1138,6 +1156,7 @@
 
             const isBrokerConnected = window.TradingEngine ? window.TradingEngine.isBrokerConnected(this.currentSymbol) : false;
             const isOneClick = Boolean(this.settings.oneClickTrading);
+            const isGlobalStealth = this._isGlobalStealthEnabled();
 
             const spreadPoints = this.getSpreadFormatted();
             const bidFormatted = this.formatPrice(this.currentBid);
@@ -1145,7 +1164,8 @@
 
             const curConnectedAttr = widget.getAttribute('data-connected');
             const curOneClickAttr = widget.getAttribute('data-oneclick');
-            const needsFullRebuild = curConnectedAttr !== String(isBrokerConnected) || curOneClickAttr !== String(isOneClick);
+            const curStealthAttr = widget.getAttribute('data-stealth');
+            const needsFullRebuild = curConnectedAttr !== String(isBrokerConnected) || curOneClickAttr !== String(isOneClick) || curStealthAttr !== String(isGlobalStealth);
 
             if (!needsFullRebuild) {
                 const bidDisp = widget.querySelector('#tv-native-bid-disp');
@@ -1157,11 +1177,15 @@
                     askDisp.innerHTML = this.formatPipPriceHtml(this.currentAsk);
                     spreadDisp.innerText = spreadPoints;
                     const btnInstant = widget.querySelector('#tv-native-btn-instant');
+                    const btnStealth = widget.querySelector('#tv-native-btn-stealth');
                     const btnTicket = widget.querySelector('#tv-native-btn-ticket');
                     if (btnInstant) {
                         btnInstant.classList.toggle('tv-legend-icon-btn-active', isOneClick);
                         const svg = btnInstant.querySelector('svg');
                         if (svg) svg.setAttribute('fill', isOneClick ? 'currentColor' : 'none');
+                    }
+                    if (btnStealth) {
+                        btnStealth.classList.toggle('tv-legend-icon-btn-active', isGlobalStealth);
                     }
                     if (btnTicket) {
                         btnTicket.classList.toggle('tv-legend-icon-btn-active', this.isOrderTicketOpen);
@@ -1172,6 +1196,7 @@
 
             widget.setAttribute('data-connected', String(isBrokerConnected));
             widget.setAttribute('data-oneclick', String(isOneClick));
+            widget.setAttribute('data-stealth', String(isGlobalStealth));
 
             // Solid Filled when connected, Outlined when disconnected
             const sellTextColor = isBrokerConnected ? '#ffffff' : '#f23645';
@@ -1201,12 +1226,21 @@
                     </span>
                 </button>
 
-                <!-- MINIMAL QUICK ACTIONS (Instant Toggle & Order Ticket Toggle) -->
+                <!-- MINIMAL QUICK ACTIONS (Instant Toggle, Global Stealth Toggle & Order Ticket Toggle) -->
                 <div class="tv-legend-actions-wrap">
                     <!-- Instant Orders (1-Click) Toggle Button -->
                     <button id="tv-native-btn-instant" type="button" class="tv-legend-icon-btn ${isOneClick ? 'tv-legend-icon-btn-active' : ''}" title="${isOneClick ? 'Instant Orders: ON (1-Click Trading)' : 'Instant Orders: OFF (Ticket Mode)'}">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="${isOneClick ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2">
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                        </svg>
+                    </button>
+
+                    <!-- Global Stealth SL/TP Mode Toggle Button -->
+                    <button id="tv-native-btn-stealth" type="button" class="tv-legend-icon-btn ${isGlobalStealth ? 'tv-legend-icon-btn-active' : ''}" title="${isGlobalStealth ? 'Stealth SL/TP: ON (Hide SL/TP from broker until arm zone)' : 'Stealth SL/TP: OFF (Standard broker SL/TP)'}">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${isGlobalStealth ? '#0d9488' : 'currentColor'}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                            <line x1="1" y1="1" x2="23" y2="23"/>
                         </svg>
                     </button>
 
@@ -1230,6 +1264,7 @@
             const btnSell = widget.querySelector('#tv-native-btn-sell');
             const btnBuy = widget.querySelector('#tv-native-btn-buy');
             const btnInstant = widget.querySelector('#tv-native-btn-instant');
+            const btnStealth = widget.querySelector('#tv-native-btn-stealth');
             const btnTicket = widget.querySelector('#tv-native-btn-ticket');
             const tooltip = widget.querySelector('#' + this.tooltipId);
 
@@ -1303,6 +1338,30 @@
                     if (checkQuick) checkQuick.checked = this.settings.oneClickTrading;
                     if (window.FyersAPI && window.FyersAPI.showToast) {
                         window.FyersAPI.showToast(`⚡ Instant Orders: ${this.settings.oneClickTrading ? 'Enabled (1-Click)' : 'Disabled (Ticket Mode)'}`, 'info');
+                    }
+                };
+            }
+
+            if (btnStealth) {
+                btnStealth.onmouseenter = () => showTooltip(btnStealth, this._isGlobalStealthEnabled() ? 'Stealth SL/TP: ON' : 'Stealth SL/TP: OFF', 'Hide from MT5');
+                btnStealth.onmouseleave = hideTooltip;
+                btnStealth.onclick = (e) => {
+                    e.stopPropagation();
+                    hideTooltip();
+                    const nextVal = !this._isGlobalStealthEnabled();
+                    if (window.TradingEngine && typeof window.TradingEngine.setGlobalStealthEnabled === 'function') {
+                        window.TradingEngine.setGlobalStealthEnabled(nextVal);
+                    } else if (window.MT5API && typeof window.MT5API.setGlobalStealthEnabled === 'function') {
+                        window.MT5API.setGlobalStealthEnabled(nextVal);
+                    }
+                    this.renderOnChartWidget();
+                    if (window.FyersAPI && window.FyersAPI.showToast) {
+                        window.FyersAPI.showToast(
+                            nextVal
+                                ? '🥷 Stealth Mode: ON — SL/TP stay hidden until arm zone'
+                                : '👁️ Stealth Mode: OFF — Standard broker SL/TP',
+                            nextVal ? 'success' : 'info'
+                        );
                     }
                 };
             }
@@ -2068,13 +2127,15 @@
 
                 const dynRule = this._getDynamicSlRuleForPos(pos);
                 const hideDupTpForDynExit = this._isBrokerTpManagedByDynSl(pos, dynRule, data);
+                const effLiveTp = this._getEffectiveTargetPrice(pos, 'tp');
+                const effLiveSl = this._getEffectiveTargetPrice(pos, 'sl');
 
-                // Take Profit Line (live TP or unconfirmed draft/dragged TP; suppressed when MT5 TP mirrors an awaiting Dyn Exit line)
+                // Take Profit Line (live TP, stealth hidden TP, or unconfirmed draft/dragged TP; suppressed when MT5 TP mirrors an awaiting Dyn Exit line)
                 const candidateTp = hideDupTpForDynExit
                     ? 0
                     : (data.pendingTpCancel
-                        ? Number(pos.tp || 0)
-                        : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0)));
+                        ? effLiveTp
+                        : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effLiveTp));
                 const effectiveTp = (candidateTp > 0 && this._shouldShowOrderTargets(pos, data, 'tp', candidateTp)) ? candidateTp : 0;
                 if (effectiveTp > 0) {
                     if (!data.tpLine && !data.creatingTp) {
@@ -2085,11 +2146,12 @@
                             const latestPos = data.pos || pos;
                             const latestDynRule = this._getDynamicSlRuleForPos(latestPos);
                             const latestHideDup = this._isBrokerTpManagedByDynSl(latestPos, latestDynRule, data);
+                            const latestEffTp = this._getEffectiveTargetPrice(latestPos, 'tp');
                             const latestCandTp = latestHideDup
                                 ? 0
                                 : (data.pendingTpCancel
-                                    ? Number(latestPos.tp || 0)
-                                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(latestPos.tp || 0)));
+                                    ? latestEffTp
+                                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : latestEffTp));
                             const latestEffectiveTp = (latestCandTp > 0 && this._shouldShowOrderTargets(latestPos, data, 'tp', latestCandTp)) ? latestCandTp : 0;
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffectiveTp > 0)) {
                                 try { line.remove(); } catch (_) {}
@@ -2121,10 +2183,10 @@
                     data._groupVisKey = null;
                 }
 
-                // Stop Loss Line (live SL or unconfirmed draft/dragged SL)
+                // Stop Loss Line (live SL, stealth hidden SL, or unconfirmed draft/dragged SL)
                 const candidateSl = data.pendingSlCancel
-                    ? Number(pos.sl || 0)
-                    : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
+                    ? effLiveSl
+                    : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effLiveSl);
                 const effectiveSl = (candidateSl > 0 && this._shouldShowOrderTargets(pos, data, 'sl', candidateSl)) ? candidateSl : 0;
                 if (effectiveSl > 0) {
                     if (!data.slLine && !data.creatingSl) {
@@ -2133,9 +2195,10 @@
                             data.creatingSl = false;
                             if (!line) return;
                             const latestPos = data.pos || pos;
+                            const latestEffSl = this._getEffectiveTargetPrice(latestPos, 'sl');
                             const latestCandSl = data.pendingSlCancel
-                                ? Number(latestPos.sl || 0)
-                                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(latestPos.sl || 0));
+                                ? latestEffSl
+                                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : latestEffSl);
                             const latestEffectiveSl = (latestCandSl > 0 && this._shouldShowOrderTargets(latestPos, data, 'sl', latestCandSl)) ? latestCandSl : 0;
                             if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !(latestEffectiveSl > 0)) {
                                 try { line.remove(); } catch (_) {}
@@ -2479,7 +2542,7 @@
             const r = rule || this._getDynamicSlRuleForPos(pos);
             if (!r || r.state !== 'awaiting_exit_price') return false;
             const exitPx = Number(r.resolved_exit_price || r.exit_price || 0);
-            const curTp = Number(pos.tp || 0);
+            const curTp = this._getEffectiveTargetPrice(pos, 'tp');
             if (!(exitPx > 0 && curTp > 0)) return false;
             if (data && (data.pendingTpPrice != null || data.pendingTpCancel)) return false;
             const tol = Math.pow(10, -(this._getSymbolDecimals(pos.symbol) + 1));
@@ -2491,8 +2554,10 @@
             const d = data || (this.nativeLines ? this.nativeLines.get(pos.ticket) : null);
             const dynRule = this._getDynamicSlRuleForPos(pos);
             const hideDupTp = this._isBrokerTpManagedByDynSl(pos, dynRule, d);
-            const tpPrice = hideDupTp ? 0 : (d && d.pendingTpCancel ? Number(pos.tp || 0) : (d && d.pendingTpPrice != null ? Number(d.pendingTpPrice) : Number(pos.tp || 0)));
-            const slPrice = d && d.pendingSlCancel ? Number(pos.sl || 0) : (d && d.pendingSlPrice != null ? Number(d.pendingSlPrice) : Number(pos.sl || 0));
+            const effTp = this._getEffectiveTargetPrice(pos, 'tp');
+            const effSl = this._getEffectiveTargetPrice(pos, 'sl');
+            const tpPrice = hideDupTp ? 0 : (d && d.pendingTpCancel ? effTp : (d && d.pendingTpPrice != null ? Number(d.pendingTpPrice) : effTp));
+            const slPrice = d && d.pendingSlCancel ? effSl : (d && d.pendingSlPrice != null ? Number(d.pendingSlPrice) : effSl);
             const liveDynPrice = dynRule
                 ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
                     ? Number(dynRule.resolved_exit_price)
@@ -2897,16 +2962,119 @@
             return existingHardSl > 0 ? this._roundTargetPrice(existingHardSl, pos.symbol) : 0;
         }
 
+        _isGlobalStealthEnabled() {
+            if (window.TradingEngine && typeof window.TradingEngine.isGlobalStealthEnabled === 'function') {
+                return Boolean(window.TradingEngine.isGlobalStealthEnabled());
+            }
+            if (window.MT5API && typeof window.MT5API.isGlobalStealthEnabled === 'function') {
+                return Boolean(window.MT5API.isGlobalStealthEnabled());
+            }
+            return false;
+        }
+
+        _getStealthRuleForPos(pos) {
+            if (!pos || !pos.ticket) return null;
+            if (window.TradingEngine && typeof window.TradingEngine.getStealthTarget === 'function') {
+                return window.TradingEngine.getStealthTarget(pos.ticket, pos.account_id);
+            }
+            if (window.MT5API && typeof window.MT5API.getStealthTarget === 'function') {
+                return window.MT5API.getStealthTarget(pos.ticket, pos.account_id);
+            }
+            return null;
+        }
+
+        _getEffectiveTargetPrice(pos, field) {
+            if (!pos) return 0;
+            const rule = this._getStealthRuleForPos(pos);
+            if (field === 'tp') {
+                if (rule && rule.hide_tp && Number(rule.tp) > 0) return Number(rule.tp);
+                return Number(pos.tp || 0);
+            }
+            if (rule && rule.hide_sl && Number(rule.sl) > 0) return Number(rule.sl);
+            return Number(pos.sl || 0);
+        }
+
+        _renderStealthGapBanner() {
+            const container = document.getElementById('tv_chart_container') || document.body;
+            const existing = document.getElementById('tv-stealth-gap-banner');
+            const allTargets = (window.TradingEngine && typeof window.TradingEngine.getAllStealthTargets === 'function')
+                ? window.TradingEngine.getAllStealthTargets()
+                : ((window.MT5API && typeof window.MT5API.getAllStealthTargets === 'function') ? window.MT5API.getAllStealthTargets() : []);
+            const gapped = (allTargets || []).filter(t => t && t.sl_gap_warning);
+            if (!gapped.length) {
+                if (existing) existing.remove();
+                return;
+            }
+            const banner = existing || document.createElement('div');
+            banner.id = 'tv-stealth-gap-banner';
+            banner.style.cssText = [
+                'position:fixed',
+                'top:48px',
+                'left:50%',
+                'transform:translateX(-50%)',
+                'z-index:100060',
+                'display:flex',
+                'align-items:center',
+                'gap:10px',
+                'padding:8px 14px',
+                'border-radius:6px',
+                'background:#7f1d1d',
+                'border:1px solid #f87171',
+                'color:#ffffff',
+                'font-family:-apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,sans-serif',
+                'font-size:12px',
+                'font-weight:700',
+                'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
+                'max-width:calc(100vw - 32px)'
+            ].join(';');
+            const summary = gapped.map(g => {
+                const desired = g.sl_gap_desired_sl || g.sl || '—';
+                const live = g.sl_gap_live_sl ? `MT5:${g.sl_gap_live_sl}` : 'Pending MT5 SL';
+                return `#${g.ticket} ${g.symbol}: SL ${desired} gapped (${live} · waiting to restore)`;
+            }).join(' | ');
+            banner.innerHTML = `<span style="font-size:14px;">⚠️</span><span>${summary}</span>`;
+            if (!existing) document.body.appendChild(banner);
+        }
+
         _formatTpText(pos, tpPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, tpPrice);
             const sign = pnl >= 0 ? '+' : '-';
-            return `${this._getOrderTicketTag(pos)}TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            const sRule = this._getStealthRuleForPos(pos);
+            const isPendHide = Boolean(
+                this._pendingTargetConfirm &&
+                pos &&
+                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
+                this._pendingTargetConfirm.status !== 'done' &&
+                ((this._pendingTargetConfirm.actionType === 'modify_target' && this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.hideTarget) ||
+                 (this._pendingTargetConfirm.actionType === 'edit_both' && this._pendingTargetConfirm.hideTp))
+            );
+            let stealthTag = '';
+            if (isPendHide && !(sRule && sRule.hide_tp)) stealthTag = '🥷 ';
+            else if (sRule && sRule.hide_tp) stealthTag = sRule.tp_revealed ? '🛡️ ' : '🥷 ';
+            return `${this._getOrderTicketTag(pos)}${stealthTag}TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatSlText(pos, slPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, slPrice);
             const sign = pnl > 0.004 ? '+' : '-';
-            return `${this._getOrderTicketTag(pos)}SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            const sRule = this._getStealthRuleForPos(pos);
+            const isPendHide = Boolean(
+                this._pendingTargetConfirm &&
+                pos &&
+                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
+                this._pendingTargetConfirm.status !== 'done' &&
+                ((this._pendingTargetConfirm.actionType === 'modify_target' && !this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.hideTarget) ||
+                 (this._pendingTargetConfirm.actionType === 'edit_both' && this._pendingTargetConfirm.hideSl))
+            );
+            let stealthTag = '';
+            if (sRule && sRule.sl_gap_warning) {
+                stealthTag = `⚠️ GAPPED (Live:${sRule.sl_gap_live_sl || 'Pending'}) `;
+            } else if (isPendHide && !(sRule && sRule.hide_sl)) {
+                stealthTag = '🥷 ';
+            } else if (sRule && sRule.hide_sl) {
+                stealthTag = sRule.sl_revealed ? '🛡️ ' : '🥷 ';
+            }
+            return `${this._getOrderTicketTag(pos)}${stealthTag}SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _normalizeDynTf(res) {
@@ -4049,8 +4217,10 @@
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos) return;
             const decimals = this._getSymbolDecimals(curPos.symbol);
-            const curTp = Number(curPos.tp || 0);
-            const curSl = Number(curPos.sl || 0);
+            const curTp = this._getEffectiveTargetPrice(curPos, 'tp');
+            const curSl = this._getEffectiveTargetPrice(curPos, 'sl');
+            const stealthRule = this._getStealthRuleForPos(curPos);
+            const globalStealth = this._isGlobalStealthEnabled();
             const key = `${curPos.ticket}:edit_both`;
 
             if (this._confirmAutoHideTimer) {
@@ -4073,6 +4243,8 @@
                 prevSl: curSl,
                 nextTp: curTp,
                 nextSl: curSl,
+                hideTp: stealthRule ? Boolean(stealthRule.hide_tp) : globalStealth,
+                hideSl: stealthRule ? Boolean(stealthRule.hide_sl) : globalStealth,
                 prevPrice: Number(curPos.open_price || 0),
                 nextPrice: 0,
                 mode: 'edit_both',
@@ -5315,26 +5487,32 @@
             (async () => {
                 const prevTp = Number(curPos.tp || 0);
                 const prevSl = Number(curPos.sl || 0);
-                curPos.tp = nextTp;
-                curPos.sl = nextSl;
+                const wantHideTp = nextTp > 0 ? Boolean(pending.hideTp) : false;
+                const wantHideSl = nextSl > 0 ? Boolean(pending.hideSl) : false;
+                curPos.tp = wantHideTp ? 0 : nextTp;
+                curPos.sl = wantHideSl ? 0 : nextSl;
                 try {
                     const t0 = Date.now();
                     const res = await window.TradingEngine.modifyPosition({
                         ticket: curPos.ticket,
                         tp: nextTp,
                         sl: nextSl,
+                        hideTp: wantHideTp,
+                        hideSl: wantHideSl,
                         accountId: curPos.account_id
                     });
                     if (!res || res.success === false) {
                         throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP update');
                     }
+                    if (res.broker_tp !== undefined) curPos.tp = Number(res.broker_tp);
+                    if (res.broker_sl !== undefined) curPos.sl = Number(res.broker_sl);
                     const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
                     const via = res.transport === 'websocket'
                         ? `Applied via WS · ${elapsed}ms`
                         : (res.transport === 'http_fallback'
                             ? `Applied via HTTP (${res.wsReason || 'WS offline'}) · ${elapsed}ms`
                             : `Applied · ${elapsed}ms`);
-                    this.logActivity('Position Modified', `Ticket #${curPos.ticket} TP: ${nextTp || 'None'}, SL: ${nextSl || 'None'} (${via})`);
+                    this.logActivity('Position Modified', `Ticket #${curPos.ticket} TP: ${nextTp || 'None'}${wantHideTp ? ' (🥷 Stealth)' : ''}, SL: ${nextSl || 'None'}${wantHideSl ? ' (🥷 Stealth)' : ''} (${via})`);
                     this.syncNativeChartLines();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
 
@@ -5465,7 +5643,7 @@
             const isTpEdit = tp !== undefined;
             const field = isTpEdit ? 'tp' : 'sl';
             const decimals = this._getSymbolDecimals(curPos.symbol);
-            const prevPrice = isTpEdit ? Number(curPos.tp || 0) : Number(curPos.sl || 0);
+            const prevPrice = this._getEffectiveTargetPrice(curPos, field);
             const rawNext = isTpEdit ? tp : sl;
             const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curPos.symbol);
 
@@ -5565,8 +5743,16 @@
 
             const defTf = this._getDefaultDynamicSlTimeframe(curPos);
             const existingRule = this._getDynamicSlRuleForPos(curPos);
-            const existingHardSl = Number(curPos.sl || 0);
+            const existingStealth = this._getStealthRuleForPos(curPos);
+            const globalStealth = this._isGlobalStealthEnabled();
+            const existingHardSl = this._getEffectiveTargetPrice(curPos, 'sl');
             const hardSlLocked = this._isCustomHardSlLocked(curPos);
+            const initHideTarget = existingStealth
+                ? Boolean(isTpEdit ? existingStealth.hide_tp : existingStealth.hide_sl)
+                : globalStealth;
+            const initDynStealth = existingStealth
+                ? Boolean(existingStealth.hide_sl || existingStealth.hide_tp)
+                : globalStealth;
             this._pendingTargetConfirm = {
                 actionType: 'modify_target',
                 key,
@@ -5578,12 +5764,14 @@
                 isTpEdit,
                 prevPrice,
                 nextPrice,
+                hideTarget: initHideTarget,
                 mode: 'confirm',
                 status: 'idle',
                 statusText: '',
                 isDraft: Boolean(opts.isDraft && !(prevPrice > 0)),
                 decimals,
                 slMode: 'hard',
+                dynStealth: initDynStealth,
                 dynTf: (existingRule && existingRule.timeframe) ? existingRule.timeframe : defTf.timeframe,
                 dynTfSource: defTf.source,
                 dynExitMode: (existingRule && existingRule.exit_mode) ? existingRule.exit_mode : 'market',
@@ -6003,13 +6191,17 @@
             if (pending.mode === 'edit_both') {
                 const tpInit = pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '';
                 const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
+                const hideTpOn = Boolean(pending.hideTp);
+                const hideSlOn = Boolean(pending.hideSl);
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-left:4px;">${pending.statusText}</span>` : '';
                 bar.innerHTML = `
                     <span style="padding:0 4px 0 6px;">${ticketTag}</span>
                     <span style="padding-right:3px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
                     <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:66px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <button id="tv-prot-inline-hide-tp" type="button" title="${hideTpOn ? 'TP hidden from broker until arm zone' : 'TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.22)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;">🥷</button>
                     <span style="padding:0 3px 0 6px;font-size:10.5px;font-weight:700;color:#f23645;">SL</span>
-                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:4px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <button id="tv-prot-inline-hide-sl" type="button" title="${hideSlOn ? 'SL hidden from broker until arm zone' : 'SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.22)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;">🥷</button>
                     <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
                     ${errHint}
                 `;
@@ -6023,6 +6215,24 @@
                 this._startConfirmAnchorTracker();
                 const tpInput = bar.querySelector('#tv-prot-inline-tp');
                 const slInput = bar.querySelector('#tv-prot-inline-sl');
+                const btnHideTp = bar.querySelector('#tv-prot-inline-hide-tp');
+                const btnHideSl = bar.querySelector('#tv-prot-inline-hide-sl');
+                if (btnHideTp) {
+                    btnHideTp.onclick = () => {
+                        pending.nextTp = parseFloat((tpInput || {}).value) || 0;
+                        pending.nextSl = parseFloat((slInput || {}).value) || 0;
+                        pending.hideTp = !pending.hideTp;
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                if (btnHideSl) {
+                    btnHideSl.onclick = () => {
+                        pending.nextTp = parseFloat((tpInput || {}).value) || 0;
+                        pending.nextSl = parseFloat((slInput || {}).value) || 0;
+                        pending.hideSl = !pending.hideSl;
+                        this._renderTargetConfirmBar();
+                    };
+                }
                 const btnDynModal = bar.querySelector('#tv-prot-inline-dyn');
                 if (btnDynModal) {
                     btnDynModal.onclick = () => {
@@ -6127,11 +6337,21 @@
                         ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
                         : '');
                 const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
+                const dynStealthOn = Boolean(pending.dynStealth);
+                const dynStealthBtnHtml = `<button id="tv-dyn-stealth-toggle" type="button" title="${dynStealthOn ? 'Stealth ON: Hide Safety SL & Exit TP from MT5 until arm zone' : 'Stealth OFF: Visible on MT5 broker'}" style="cursor:pointer;height:16px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${dynStealthOn ? '#0d9488' : dividerColor};background:${dynStealthOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${dynStealthOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">🥷</button>`;
                 const dynErrHtml = (includeErr && pending.statusText) ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
-                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynErrHtml}`;
+                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynStealthBtnHtml}${dynErrHtml}`;
             };
 
             const bindDynControls = (onEnterSubmit) => {
+                const dynStealthBtn = bar.querySelector('#tv-dyn-stealth-toggle');
+                if (dynStealthBtn) {
+                    dynStealthBtn.onclick = () => {
+                        pending.dynStealth = !pending.dynStealth;
+                        this._syncDynSlConfirmChartLines(pending);
+                        this._renderTargetConfirmBar();
+                    };
+                }
                 const dynTfSel = bar.querySelector('#tv-dyn-tf-select');
                 if (dynTfSel) {
                     dynTfSel.onchange = () => {
@@ -6427,6 +6647,12 @@
                 ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
                 : '';
 
+            const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && pending.nextPrice > 0 && pending.actionType === 'modify_target');
+            const isHideLegOn = Boolean(pending.hideTarget);
+            const stealthChipHtml = isStealthEligible
+                ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isHideLegOn ? '#0d9488' : dividerColor};background:${isHideLegOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isHideLegOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;gap:2px;">🥷${isHideLegOn ? 'Hide' : 'MT5'}</button>`
+                : '';
+
             const isRemovingDynSl = Boolean(isDynLineEdit && pending.nextPrice === 0);
             const isRemovingHardSl = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynLineEdit && !pending.isTpEdit && pending.nextPrice === 0 && pending.actionType === 'modify_target');
             const curHardSlVal = Number((curPos && curPos.sl) || 0);
@@ -6440,6 +6666,7 @@
 
             bar.innerHTML = `
                 ${compactPriceHtml()}
+                ${stealthChipHtml}
                 ${slModeChipHtml}
                 ${removeBothChipHtml}
                 ${dynControlsHtml}
@@ -6472,6 +6699,19 @@
                 this._syncRRGuidesForPending(pending);
             } else {
                 this._hideRRGuides();
+            }
+
+            const btnStealthLeg = bar.querySelector('#tv-stealth-leg-toggle');
+            if (btnStealthLeg) {
+                btnStealthLeg.onclick = () => {
+                    pending.hideTarget = !pending.hideTarget;
+                    const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
+                    if (activeLine && pending.data && !pending.data.destroyed && pending.nextPrice > 0) {
+                        const txt = pending.isTpEdit ? this._formatTpText(curPos, pending.nextPrice) : this._formatSlText(curPos, pending.nextPrice);
+                        try { activeLine.setText(txt); } catch (_) {}
+                    }
+                    this._renderTargetConfirmBar();
+                };
             }
 
             const btnSlMode = bar.querySelector('#tv-sl-mode-toggle');
@@ -6720,7 +6960,9 @@
                         hardSl: roundedHardSl,
                         digits: pending.decimals,
                         wickTrail: pending.dynWickTrail !== false,
-                        hardSlLocked: Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos))
+                        hardSlLocked: Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos)),
+                        hideSl: Boolean(pending.dynStealth),
+                        hideTp: Boolean(pending.dynStealth)
                     });
                 }
 
@@ -6907,10 +7149,16 @@
             const prevSl = Number(curPos.sl || 0);
             const prevTp = Number(curPos.tp || 0);
             const isTpEdit = tp !== undefined;
-            const prevPrice = isTpEdit ? prevTp : prevSl;
+            const prevPrice = this._getEffectiveTargetPrice(curPos, isTpEdit ? 'tp' : 'sl');
 
-            const nextSl = (sl !== undefined) ? this._roundTargetPrice(sl, curPos.symbol) : prevSl;
-            const nextTp = (tp !== undefined) ? this._roundTargetPrice(tp, curPos.symbol) : prevTp;
+            const nextSl = (sl !== undefined) ? this._roundTargetPrice(sl, curPos.symbol) : undefined;
+            const nextTp = (tp !== undefined) ? this._roundTargetPrice(tp, curPos.symbol) : undefined;
+            const hideSlArg = (!isTpEdit && activePending && activePending.hideTarget !== undefined)
+                ? (nextSl > 0 ? Boolean(activePending.hideTarget) : false)
+                : undefined;
+            const hideTpArg = (isTpEdit && activePending && activePending.hideTarget !== undefined)
+                ? (nextTp > 0 ? Boolean(activePending.hideTarget) : false)
+                : undefined;
 
             // Strictly wait for server confirmation before mutating curPos or removing/updating lines on UI
             try {
@@ -6919,15 +7167,21 @@
                     ticket: curPos.ticket,
                     sl: nextSl,
                     tp: nextTp,
+                    hideSl: hideSlArg,
+                    hideTp: hideTpArg,
                     accountId: curPos.account_id
                 });
                 if (!res || res.success !== true) {
                     throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP modification');
                 }
-                const confirmedSl = res.sl !== undefined ? this._roundTargetPrice(Number(res.sl), curPos.symbol) : nextSl;
-                const confirmedTp = res.tp !== undefined ? this._roundTargetPrice(Number(res.tp), curPos.symbol) : nextTp;
-                curPos.sl = confirmedSl;
-                curPos.tp = confirmedTp;
+                const confirmedBrokerSl = res.broker_sl !== undefined ? Number(res.broker_sl) : (res.sl !== undefined ? Number(res.sl) : prevSl);
+                const confirmedBrokerTp = res.broker_tp !== undefined ? Number(res.broker_tp) : (res.tp !== undefined ? Number(res.tp) : prevTp);
+                curPos.sl = confirmedBrokerSl;
+                curPos.tp = confirmedBrokerTp;
+                const effectiveConfirmedSl = hideSlArg ? nextSl : confirmedBrokerSl;
+                const effectiveConfirmedTp = hideTpArg ? nextTp : confirmedBrokerTp;
+                const confirmedSl = this._roundTargetPrice(effectiveConfirmedSl || 0, curPos.symbol);
+                const confirmedTp = this._roundTargetPrice(effectiveConfirmedTp || 0, curPos.symbol);
                 if (!isTpEdit) {
                     if (confirmedSl > 0) {
                         this._lastServerSlByTicket.set(String(curPos.ticket), confirmedSl);
@@ -6990,7 +7244,8 @@
                         ? `Applied via HTTP fallback (${res.wsReason || 'WS offline'}) · ${elapsed}ms`
                         : `Applied · ${elapsed}ms`);
 
-                const targetLabel = isTpEdit ? `TP ${confirmedTp || 'None'}` : `SL ${confirmedSl || 'None'}`;
+                const stealthLabel = (isTpEdit ? hideTpArg : hideSlArg) ? ' (🥷 Stealth Hidden)' : '';
+                const targetLabel = isTpEdit ? `TP ${confirmedTp || 'None'}${stealthLabel}` : `SL ${confirmedSl || 'None'}${stealthLabel}`;
                 this.logActivity('Position Modified', `Ticket #${curPos.ticket} ${targetLabel} (${transportDesc})`);
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
@@ -7129,16 +7384,19 @@
             if (!tpLine) return;
             data.pos = pos;
             const isBuy = pos.type === 'BUY';
+            const effLiveTp = this._getEffectiveTargetPrice(pos, 'tp');
+            const sRule = this._getStealthRuleForPos(pos);
+            const isStealthUnrevealed = Boolean(sRule && sRule.hide_tp && !sRule.tp_revealed);
             const tpPrice = data.pendingTpCancel
-                ? Number(pos.tp || 0)
-                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(pos.tp || 0));
+                ? effLiveTp
+                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effLiveTp);
             const tpText = data.pendingTpCancel ? 'TP Remove?' : this._formatTpText(pos, tpPrice);
 
             if (!data.tpConfigured) {
                 data.tpConfigured = true;
                 tpLine
                     .setDirection(isBuy ? 'sell' : 'buy')
-                    .setLineStyle(1) // Dashed
+                    .setLineStyle(isStealthUnrevealed ? 2 : 1) // Dotted if Stealth Hidden, Dashed if Live MT5
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Take Profit")
@@ -7156,12 +7414,18 @@
                     })
                     .onCancel(() => {
                         const curPos = data.pos || pos;
-                        if (!(Number(curPos.tp) > 0) && data.pendingTpPrice != null) {
+                        if (!(this._getEffectiveTargetPrice(curPos, 'tp') > 0) && data.pendingTpPrice != null) {
                             this._dismissTargetConfirmBar({ revert: true });
                         } else {
                             this._queueTargetConfirm(data, curPos, { tp: 0 }, tpLine);
                         }
                     });
+            }
+
+            const desiredTpStyle = isStealthUnrevealed ? 2 : 1;
+            if (data.lastTpLineStyle !== desiredTpStyle) {
+                data.lastTpLineStyle = desiredTpStyle;
+                try { tpLine.setLineStyle(desiredTpStyle); } catch (_) {}
             }
 
             const isDarkThemeTp = Boolean(this.getTheme && this.getTheme().isDark);
@@ -7201,9 +7465,14 @@
             if (!slLine) return;
             data.pos = pos;
             const isBuy = pos.type === 'BUY';
+            const effLiveSl = this._getEffectiveTargetPrice(pos, 'sl');
+            const sRule = this._getStealthRuleForPos(pos);
+            const isSlGapped = Boolean(sRule && sRule.sl_gap_warning);
+            const isStealthSlUnrevealed = Boolean(sRule && sRule.hide_sl && !sRule.sl_revealed && !isSlGapped);
+            const desiredSlStyle = isSlGapped ? 0 : (isStealthSlUnrevealed ? 2 : 1);
             const slPrice = data.pendingSlCancel
-                ? Number(pos.sl || 0)
-                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
+                ? effLiveSl
+                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effLiveSl);
             const isEditingDynSafety = Boolean(
                 this._pendingTargetConfirm &&
                 String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
@@ -7220,7 +7489,7 @@
                 data.slConfigured = true;
                 slLine
                     .setDirection(isBuy ? 'sell' : 'buy')
-                    .setLineStyle(1) // Dashed
+                    .setLineStyle(desiredSlStyle)
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Stop Loss")
@@ -7238,12 +7507,17 @@
                     })
                     .onCancel(() => {
                         const curPos = data.pos || pos;
-                        if (!(Number(curPos.sl) > 0) && data.pendingSlPrice != null) {
+                        if (!(this._getEffectiveTargetPrice(curPos, 'sl') > 0) && data.pendingSlPrice != null) {
                             this._dismissTargetConfirmBar({ revert: true });
                         } else {
                             this._queueTargetConfirm(data, curPos, { sl: 0 }, slLine);
                         }
                     });
+            }
+
+            if (data.lastSlLineStyle !== desiredSlStyle) {
+                data.lastSlLineStyle = desiredSlStyle;
+                try { slLine.setLineStyle(desiredSlStyle); } catch (_) {}
             }
 
             const isDarkThemeSl = Boolean(this.getTheme && this.getTheme().isDark);
@@ -7628,11 +7902,19 @@
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                             <div>
                                 <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Take Profit</label>
-                                <input type="number" id="tv-prot-tp-in" step="any" value="${pos.tp || ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <input type="number" id="tv-prot-tp-in" step="any" value="${this._getEffectiveTargetPrice(pos, 'tp') || ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
+                                    <input type="checkbox" id="tv-prot-hide-tp" ${(() => { const sr = this._getStealthRuleForPos(pos); return (sr ? Boolean(sr.hide_tp) : this._isGlobalStealthEnabled()) ? 'checked' : ''; })()} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
+                                    <span>🥷 Hide TP from broker</span>
+                                </label>
                             </div>
                             <div>
                                 <label id="tv-prot-sl-label" style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Hard MT5 SL</label>
-                                <input type="number" id="tv-prot-sl-in" step="any" value="${pos.sl || ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <input type="number" id="tv-prot-sl-in" step="any" value="${this._getEffectiveTargetPrice(pos, 'sl') || ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
+                                    <input type="checkbox" id="tv-prot-hide-sl" ${(() => { const sr = this._getStealthRuleForPos(pos); return (sr ? Boolean(sr.hide_sl) : this._isGlobalStealthEnabled()) ? 'checked' : ''; })()} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
+                                    <span>🥷 Hide SL from broker</span>
+                                </label>
                             </div>
                         </div>
 
@@ -7792,6 +8074,10 @@
                 const saveBtn = modal.querySelector('#tv-prot-save');
                 const newTp = parseFloat(modal.querySelector('#tv-prot-tp-in').value) || 0;
                 const newSl = parseFloat(modal.querySelector('#tv-prot-sl-in').value) || 0;
+                const hideTpCheck = modal.querySelector('#tv-prot-hide-tp');
+                const hideSlCheck = modal.querySelector('#tv-prot-hide-sl');
+                const wantHideTp = newTp > 0 && Boolean(hideTpCheck && hideTpCheck.checked);
+                const wantHideSl = newSl > 0 && Boolean(hideSlCheck && hideSlCheck.checked);
                 const dynOn = Boolean(dynCheck && dynCheck.checked);
                 const dynTrig = parseFloat((modal.querySelector('#tv-prot-dyn-trigger') || {}).value) || 0;
                 const dynTf = (modal.querySelector('#tv-prot-dyn-tf') || {}).value || selectedTf;
@@ -7820,20 +8106,25 @@
                 let didSave = false;
                 try {
                     if (window.TradingEngine) {
-                        const tpChanged = Math.abs(newTp - Number(pos.tp || 0)) > 1e-9;
-                        const slChanged = Math.abs(newSl - Number(pos.sl || 0)) > 1e-9;
+                        const prevEffTp = this._getEffectiveTargetPrice(pos, 'tp');
+                        const prevEffSl = this._getEffectiveTargetPrice(pos, 'sl');
+                        const sRule = this._getStealthRuleForPos(pos);
+                        const tpChanged = Math.abs(newTp - prevEffTp) > 1e-9 || (wantHideTp !== Boolean(sRule && sRule.hide_tp));
+                        const slChanged = Math.abs(newSl - prevEffSl) > 1e-9 || (wantHideSl !== Boolean(sRule && sRule.hide_sl));
                         if (tpChanged || slChanged || (!dynOn && !curRule)) {
                             const res = await window.TradingEngine.modifyPosition({
                                 ticket: pos.ticket,
                                 tp: newTp,
                                 sl: newSl,
+                                hideTp: wantHideTp,
+                                hideSl: wantHideSl,
                                 accountId: pos.account_id
                             });
                             if (!res || res.success === false) {
                                 throw new Error((res && res.error) ? res.error : 'Broker rejected SL/TP update');
                             }
                             const via = res.transport === 'websocket' ? `WS · ${res.latencyMs || 0}ms` : 'HTTP';
-                            this.logActivity('Position Modified', `Ticket #${pos.ticket} TP: ${newTp || 'None'}, SL: ${newSl || 'None'} (${via})`);
+                            this.logActivity('Position Modified', `Ticket #${pos.ticket} TP: ${newTp || 'None'}${wantHideTp ? ' (🥷)' : ''}, SL: ${newSl || 'None'}${wantHideSl ? ' (🥷)' : ''} (${via})`);
                             if (!dynOn && slChanged) {
                                 if (newSl > 0) this._setCustomHardSlLocked(pos.ticket, true);
                                 else this._setCustomHardSlLocked(pos.ticket, false);
@@ -7856,7 +8147,9 @@
                                 hardSl: newSl > 0 ? this._roundTargetPrice(newSl, pos.symbol) : 0,
                                 digits: decimals,
                                 wickTrail: wickCheck ? Boolean(wickCheck.checked) : true,
-                                hardSlLocked: Boolean(slUserEdited && newSl > 0)
+                                hardSlLocked: Boolean(slUserEdited && newSl > 0),
+                                hideSl: wantHideSl,
+                                hideTp: wantHideTp
                             });
                             if (!dynRes || !dynRes.success) {
                                 throw new Error((dynRes && (dynRes.error || dynRes.detail)) ? (dynRes.error || dynRes.detail) : 'Dynamic SL save failed');
@@ -8860,6 +9153,14 @@
                         background: ${theme.panelBg};
                         box-sizing: border-box;
                     ">
+                        ${(this.isSlEnabled || this.isTpEnabled) ? `
+                            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;padding:6px 9px;border-radius:6px;border:1px solid ${(this._ticketStealthOverride != null ? this._ticketStealthOverride : this._isGlobalStealthEnabled()) ? '#0d9488' : theme.border};background:${(this._ticketStealthOverride != null ? this._ticketStealthOverride : this._isGlobalStealthEnabled()) ? 'rgba(13,148,136,0.12)' : 'transparent'};cursor:pointer;font-size:12px;font-weight:600;color:${theme.text};">
+                                <span style="display:inline-flex;align-items:center;gap:6px;">
+                                    <span>🥷 Hide SL/TP from broker</span>
+                                </span>
+                                <input type="checkbox" id="tv-ticket-stealth-check" ${(this._ticketStealthOverride != null ? this._ticketStealthOverride : this._isGlobalStealthEnabled()) ? 'checked' : ''} style="accent-color:#0d9488;width:14px;height:14px;cursor:pointer;" />
+                            </label>
+                        ` : ''}
                         <button id="tv-ticket-btn-execute" data-name="place-and-modify-button" type="button" class="button-mLEhCrVw xlarge-mLEhCrVw primary-mLEhCrVw" style="
                             width: 100%;
                             height: 52px;
@@ -9871,6 +10172,14 @@
                     this.renderSideOrderTicket();
                 };
             });
+
+            const stealthCheck = panel.querySelector('#tv-ticket-stealth-check');
+            if (stealthCheck) {
+                stealthCheck.onchange = () => {
+                    this._ticketStealthOverride = Boolean(stealthCheck.checked);
+                    this.renderSideOrderTicket();
+                };
+            }
 
             // Execute button
             const btnExecute = panel.querySelector('#tv-ticket-btn-execute');
@@ -11257,6 +11566,7 @@
             let tp = 0.0;
             if (this.isSlEnabled) sl = this.calculateExitMetrics('sl').price || 0.0;
             if (this.isTpEnabled) tp = this.calculateExitMetrics('tp').price || 0.0;
+            const useStealthTicket = (this._ticketStealthOverride != null) ? Boolean(this._ticketStealthOverride) : this._isGlobalStealthEnabled();
 
             const brokerName = window.TradingEngine ? window.TradingEngine.getActiveAdapter(this.currentSymbol).name : 'Broker';
             const res = await window.TradingEngine.placeOrder({
@@ -11267,6 +11577,8 @@
                 price: price,
                 sl: sl,
                 tp: tp,
+                hideSl: useStealthTicket && sl > 0,
+                hideTp: useStealthTicket && tp > 0,
                 entryTimeframe: this._getActiveChartResolution()
             });
 

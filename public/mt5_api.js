@@ -62,9 +62,15 @@
             this.accountListeners = new Set();
             this.positionListeners = new Set();
             this.dynamicSlListeners = new Set();
+            this.stealthListeners = new Set();
             this.notificationListeners = new Set();
             this.pingListeners = new Set();
             this.dynamicSlRules = new Map();
+            this.stealthTargets = new Map();
+            this.stealthEventsSeen = new Set();
+            this.globalStealthEnabled = (() => {
+                try { return localStorage.getItem('tv_stealth_enabled') === '1'; } catch (_) { return false; }
+            })();
             this.tradeTimeframes = new Map();
             try {
                 const rawTfs = localStorage.getItem('tv_trade_entry_tf_v1');
@@ -4867,6 +4873,8 @@
                                 this.handleWebSocketAccountsUpdate(ep.id, msg);
                             } else if (msg.type === 'dynamic_sl') {
                                 this._handleDynamicSlSnapshot(msg, ep.id);
+                            } else if (msg.type === 'stealth_targets') {
+                                this._handleStealthSnapshot(msg, ep.id);
                             } else if (msg.type === 'hf_status' || (msg.type === 'connected' && msg.hf_status)) {
                                 const st = msg.status || msg.hf_status;
                                 const auth = msg.author || msg.hf_author;
@@ -5333,7 +5341,7 @@
             }
         }
 
-        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null }) {
+        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null, hideSl = null, hideTp = null, baseBufferPts = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
                 if (targetAcc && this.isAccountPaused(targetAcc)) {
@@ -5351,6 +5359,8 @@
                     effectiveType = effectiveType === 'BUY' ? 'BUY_STOP' : 'SELL_STOP';
                 }
                 const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
+                const effHideSl = (hideSl !== null && hideSl !== undefined) ? Boolean(hideSl) : (Boolean(this.globalStealthEnabled) && Number(sl) > 0);
+                const effHideTp = (hideTp !== null && hideTp !== undefined) ? Boolean(hideTp) : (Boolean(this.globalStealthEnabled) && Number(tp) > 0);
 
                 // 1. Try WebSocket RPC first (15s budget matching backend worker execution timeout)
                 try {
@@ -5364,11 +5374,17 @@
                         sl: Number(sl) || 0.0,
                         tp: Number(tp) || 0.0,
                         comment,
-                        entry_timeframe: resolvedEntryTf || null
+                        entry_timeframe: resolvedEntryTf || null,
+                        hide_sl: effHideSl,
+                        hide_tp: effHideTp,
+                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null
                     }, 15000);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined || wsRes.order !== undefined)) {
                         if (wsRes.success && wsRes.ticket && resolvedEntryTf) {
                             this._recordLocalTradeTimeframe(targetAcc, wsRes.ticket, resolvedEntryTf);
+                        }
+                        if (wsRes.success && (effHideSl || effHideTp)) {
+                            this.fetchStealthTargets(targetAcc).catch(() => {});
                         }
                         this.fetchPositions(targetAcc).catch(() => {});
                         return wsRes;
@@ -5399,12 +5415,18 @@
                         sl: Number(sl) || 0.0,
                         tp: Number(tp) || 0.0,
                         comment,
-                        entry_timeframe: resolvedEntryTf || null
+                        entry_timeframe: resolvedEntryTf || null,
+                        hide_sl: effHideSl,
+                        hide_tp: effHideTp,
+                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null
                     })
                 });
                 const data = await res.json();
                 if (data && data.success && data.ticket && resolvedEntryTf) {
                     this._recordLocalTradeTimeframe(targetAcc, data.ticket, resolvedEntryTf);
+                }
+                if (data && data.success && (effHideSl || effHideTp)) {
+                    this.fetchStealthTargets(targetAcc).catch(() => {});
                 }
                 this.fetchPositions(targetAcc).catch(() => {});
                 return data;
@@ -5413,12 +5435,13 @@
             }
         }
 
-        async modifyPosition({ ticket, sl, tp, accountId = null }) {
+        async modifyPosition({ ticket, sl, tp, hideSl = null, hideTp = null, accountId = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
+                const existingStealth = this.getStealthTarget ? this.getStealthTarget(ticket, targetAcc) : null;
                 // Preserve existing SL or TP if the caller only provided one target
                 const candidatePositions = [
                     ...(Array.isArray(this.positions) ? this.positions : []),
@@ -5427,12 +5450,25 @@
                 const existingPos = candidatePositions.find(
                     p => String(p.ticket) === String(ticket) && (!targetAcc || !p.account_id || String(p.account_id) === String(targetAcc))
                 );
+                const curEffectiveSl = (existingStealth && existingStealth.hide_sl && existingStealth.sl) ? Number(existingStealth.sl) : Number((existingPos && existingPos.sl) || 0);
+                const curEffectiveTp = (existingStealth && existingStealth.hide_tp && existingStealth.tp) ? Number(existingStealth.tp) : Number((existingPos && existingPos.tp) || 0);
+
                 const safeSl = (sl !== undefined && sl !== null && !Number.isNaN(Number(sl)))
                     ? Number(sl)
-                    : Number((existingPos && existingPos.sl) || 0);
+                    : curEffectiveSl;
                 const safeTp = (tp !== undefined && tp !== null && !Number.isNaN(Number(tp)))
                     ? Number(tp)
-                    : Number((existingPos && existingPos.tp) || 0);
+                    : curEffectiveTp;
+
+                const wsModifyPayload = {
+                    action: 'order_modify',
+                    account_id: targetAcc,
+                    ticket: Number(ticket),
+                    sl: safeSl,
+                    tp: safeTp
+                };
+                if (hideSl !== null && hideSl !== undefined) wsModifyPayload.hide_sl = Boolean(hideSl);
+                if (hideTp !== null && hideTp !== undefined) wsModifyPayload.hide_tp = Boolean(hideTp);
 
                 const applyLocalPatch = (finalSl, finalTp) => {
                     let changed = false;
@@ -5466,18 +5502,15 @@
                 // 1. Primary path: instant WebSocket RPC (zero HTTP/CORS preflight round-trip)
                 if (wsReady) {
                     try {
-                        const wsRes = await this.wsRequest(ep.id, {
-                            action: 'order_modify',
-                            account_id: targetAcc,
-                            ticket: Number(ticket),
-                            sl: safeSl,
-                            tp: safeTp
-                        }, 15000);
+                        const wsRes = await this.wsRequest(ep.id, wsModifyPayload, 15000);
                         if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
-                            const finalSl = wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl;
-                            const finalTp = wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp;
+                            const finalSl = wsRes.broker_sl !== undefined ? Number(wsRes.broker_sl) : (wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl);
+                            const finalTp = wsRes.broker_tp !== undefined ? Number(wsRes.broker_tp) : (wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp);
                             if (wsRes.success) {
                                 applyLocalPatch(finalSl, finalTp);
+                                if (wsRes.rule !== undefined) {
+                                    this._applySingleStealthUpdate(targetAcc, ticket, wsRes.rule);
+                                }
                             }
                             return {
                                 ...wsRes,
@@ -5498,14 +5531,17 @@
 
                 // 2. HTTP REST fallback (only when WebSocket is unavailable or timed out)
                 if (!ep.url) return { success: false, error: 'Bridge URL offline', transport: 'none', wsReason: wsFallbackReason };
+                const httpBody = {
+                    account_id: targetAcc,
+                    ticket: Number(ticket),
+                    sl: safeSl,
+                    tp: safeTp
+                };
+                if (hideSl !== null && hideSl !== undefined) httpBody.hide_sl = Boolean(hideSl);
+                if (hideTp !== null && hideTp !== undefined) httpBody.hide_tp = Boolean(hideTp);
                 const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/modify', {
                     method: 'POST',
-                    body: JSON.stringify({
-                        account_id: targetAcc,
-                        ticket: Number(ticket),
-                        sl: safeSl,
-                        tp: safeTp
-                    })
+                    body: JSON.stringify(httpBody)
                 });
                 let data = null;
                 try { data = await res.json(); } catch (_) {}
@@ -5941,6 +5977,7 @@
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
+                const existingStealth = this.getStealthTarget ? this.getStealthTarget(params.ticket, targetAcc) : null;
                 const payload = {
                     account_id: String(targetAcc),
                     ticket: Number(params.ticket),
@@ -5953,7 +5990,9 @@
                     hard_sl: Number(params.hardSl != null ? params.hardSl : (params.hard_sl || 0)),
                     digits: Number(params.digits || 0),
                     wick_trail: params.wickTrail !== undefined ? Boolean(params.wickTrail) : (params.wick_trail !== undefined ? Boolean(params.wick_trail) : true),
-                    hard_sl_locked: Boolean(params.hardSlLocked !== undefined ? params.hardSlLocked : params.hard_sl_locked)
+                    hard_sl_locked: Boolean(params.hardSlLocked !== undefined ? params.hardSlLocked : params.hard_sl_locked),
+                    hide_sl: params.hideSl !== undefined ? Boolean(params.hideSl) : (params.hide_sl !== undefined ? Boolean(params.hide_sl) : (existingStealth ? Boolean(existingStealth.hide_sl) : Boolean(this.globalStealthEnabled))),
+                    hide_tp: params.hideTp !== undefined ? Boolean(params.hideTp) : (params.hide_tp !== undefined ? Boolean(params.hide_tp) : (existingStealth ? Boolean(existingStealth.hide_tp) : Boolean(this.globalStealthEnabled)))
                 };
 
                 let result = null;
@@ -6067,6 +6106,244 @@
                 }
                 this.fetchPositions(targetAcc).catch(() => {});
                 return result;
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        isGlobalStealthEnabled() {
+            return Boolean(this.globalStealthEnabled);
+        }
+
+        setGlobalStealthEnabled(enabled) {
+            this.globalStealthEnabled = Boolean(enabled);
+            try { localStorage.setItem('tv_stealth_enabled', this.globalStealthEnabled ? '1' : '0'); } catch (_) {}
+            this.notifyStealthListeners();
+            // Persist best-effort on active bridge endpoint
+            try {
+                const targetAcc = this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (ep) {
+                    const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                    if (sock && sock.readyState === WebSocket.OPEN) {
+                        this.wsRequest(ep.id, { action: 'set_stealth_config', global_enabled: this.globalStealthEnabled }, 4000).catch(() => {});
+                    } else if (ep.url) {
+                        fetch(`${ep.url}/api/stealth_config`, {
+                            method: 'POST',
+                            headers: this.getReqHeaders(ep),
+                            body: JSON.stringify({ global_enabled: this.globalStealthEnabled })
+                        }).catch(() => {});
+                    }
+                }
+            } catch (_) {}
+            return this.globalStealthEnabled;
+        }
+
+        getAllStealthTargets() {
+            return Array.from((this.stealthTargets || new Map()).values());
+        }
+
+        getStealthTarget(ticket, accountId = null) {
+            const tkt = String(ticket || '').trim();
+            if (!tkt || !this.stealthTargets) return null;
+            const targetAcc = String(accountId || this.activeAccountId || '').trim();
+            if (targetAcc && this.stealthTargets.has(`${targetAcc}:${tkt}`)) {
+                return this.stealthTargets.get(`${targetAcc}:${tkt}`);
+            }
+            for (const rule of this.stealthTargets.values()) {
+                if (!rule) continue;
+                if (String(rule.ticket) === tkt && this._accountIdsMatch(rule.account_id, targetAcc)) {
+                    return rule;
+                }
+            }
+            return null;
+        }
+
+        onStealthUpdate(cb) {
+            if (typeof cb !== 'function') return;
+            if (!this.stealthListeners) this.stealthListeners = new Set();
+            this.stealthListeners.add(cb);
+            try { cb(this.getAllStealthTargets(), this.globalStealthEnabled); } catch (_) {}
+        }
+
+        notifyStealthListeners() {
+            if (!this.stealthListeners) return;
+            const snap = this.getAllStealthTargets();
+            this.stealthListeners.forEach(cb => {
+                try { cb(snap, this.globalStealthEnabled); } catch (_) {}
+            });
+        }
+
+        _applySingleStealthUpdate(accountId, ticket, rule) {
+            if (!this.stealthTargets) this.stealthTargets = new Map();
+            const key = `${String(accountId || this.activeAccountId || '')}:${String(ticket)}`;
+            if (rule && rule.ticket != null) {
+                this.stealthTargets.set(key, rule);
+            } else {
+                this.stealthTargets.delete(key);
+            }
+            this.notifyStealthListeners();
+        }
+
+        _handleStealthSnapshot(msg, epId = null) {
+            if (!msg) return;
+            if (!this.stealthTargets) this.stealthTargets = new Map();
+            if (!this.stealthEventsSeen) this.stealthEventsSeen = new Set();
+
+            const incoming = Array.isArray(msg.targets) ? msg.targets : [];
+            const epAccountIds = new Set(
+                (this.accounts || [])
+                    .filter(a => !epId || !a.endpointId || a.endpointId === epId)
+                    .map(a => String(a.id))
+            );
+            Array.from(this.stealthTargets.keys()).forEach(k => {
+                const r = this.stealthTargets.get(k);
+                if (!epId || !r || epAccountIds.size === 0 || epAccountIds.has(String(r.account_id))) {
+                    this.stealthTargets.delete(k);
+                }
+            });
+            incoming.forEach(r => {
+                if (r && r.ticket != null) {
+                    const aid = String(r.account_id || this.activeAccountId || '');
+                    this.stealthTargets.set(`${aid}:${String(r.ticket)}`, { ...r, account_id: aid });
+                }
+            });
+
+            if (Array.isArray(msg.events)) {
+                msg.events.forEach(ev => {
+                    if (!ev || !ev.id) return;
+                    if (this.stealthEventsSeen.has(ev.id)) return;
+                    this.stealthEventsSeen.add(ev.id);
+                    try {
+                        window.dispatchEvent(new CustomEvent('mt5_stealth_event', { detail: ev }));
+                    } catch (_) {}
+                });
+                if (this.stealthEventsSeen.size > 200) {
+                    const keep = Array.from(this.stealthEventsSeen).slice(-100);
+                    this.stealthEventsSeen = new Set(keep);
+                }
+            }
+            this.notifyStealthListeners();
+        }
+
+        async fetchStealthTargets(accountId = null) {
+            const targetAcc = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetAcc);
+            if (!ep) return { success: false, targets: [] };
+            try {
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (sock && sock.readyState === WebSocket.OPEN) {
+                    const wsRes = await this.wsRequest(ep.id, { action: 'get_stealth_targets' }, 4000);
+                    if (wsRes && wsRes.success) {
+                        this._handleStealthSnapshot(wsRes, ep.id);
+                        return wsRes;
+                    }
+                }
+            } catch (_) {}
+            if (!ep.url) return { success: false, targets: [] };
+            try {
+                const res = await fetch(`${ep.url}/api/stealth_targets`, { headers: this.getReqHeaders(ep) });
+                const data = await res.json();
+                if (data && data.success) {
+                    this._handleStealthSnapshot(data, ep.id);
+                }
+                return data;
+            } catch (e) {
+                return { success: false, error: e.message, targets: [] };
+            }
+        }
+
+        async setStealthTarget({ ticket, sl = undefined, tp = undefined, hideSl = undefined, hideTp = undefined, baseBufferPts = undefined, accountId = null }) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                const payload = {
+                    account_id: String(targetAcc),
+                    ticket: Number(ticket)
+                };
+                if (sl !== undefined && sl !== null) payload.sl = Number(sl);
+                if (tp !== undefined && tp !== null) payload.tp = Number(tp);
+                if (hideSl !== undefined && hideSl !== null) payload.hide_sl = Boolean(hideSl);
+                if (hideTp !== undefined && hideTp !== null) payload.hide_tp = Boolean(hideTp);
+                if (baseBufferPts !== undefined && baseBufferPts !== null) payload.base_buffer_pts = Number(baseBufferPts);
+
+                let result = null;
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) wsReady = await this.waitForWebSocketReady(ep.id, 1800);
+                if (wsReady) {
+                    try {
+                        result = await this.wsRequest(ep.id, { action: 'set_stealth_target', ...payload }, 15000);
+                    } catch (wsErr) {
+                        const msg = String((wsErr && wsErr.message) || '');
+                        if (msg.includes('timed out')) {
+                            this.fetchPositions(targetAcc).catch(() => {});
+                            this.fetchStealthTargets(targetAcc).catch(() => {});
+                            return { success: false, error: msg };
+                        }
+                    }
+                }
+                if (!result && ep.url) {
+                    const res = await this._fetchOrderWithGistRetry(ep, '/api/stealth_target', {
+                        method: 'POST',
+                        body: JSON.stringify(payload)
+                    });
+                    result = await res.json();
+                }
+                if (!result) return { success: false, error: 'Bridge request failed' };
+                if (result.success) {
+                    if (Array.isArray(result.targets)) {
+                        this._handleStealthSnapshot(result, ep.id);
+                    } else if (result.rule !== undefined) {
+                        this._applySingleStealthUpdate(targetAcc, ticket, result.rule);
+                    }
+                    this.fetchPositions(targetAcc).catch(() => {});
+                }
+                return result;
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        async deleteStealthTarget(ticket, accountId = null, restoreToBroker = false) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                let result = null;
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) wsReady = await this.waitForWebSocketReady(ep.id, 1800);
+                if (wsReady) {
+                    try {
+                        result = await this.wsRequest(ep.id, {
+                            action: 'delete_stealth_target',
+                            account_id: String(targetAcc),
+                            ticket: Number(ticket),
+                            restore_to_broker: Boolean(restoreToBroker)
+                        }, 15000);
+                    } catch (_) {}
+                }
+                if (!result && ep.url) {
+                    const res = await this._fetchOrderWithGistRetry(
+                        ep,
+                        `/api/stealth_target/${encodeURIComponent(targetAcc)}/${Number(ticket)}?restore_to_broker=${restoreToBroker ? 'true' : 'false'}`,
+                        { method: 'DELETE' }
+                    );
+                    result = await res.json();
+                }
+                if (result && result.success) {
+                    if (Array.isArray(result.targets)) {
+                        this._handleStealthSnapshot(result, ep.id);
+                    } else {
+                        this._applySingleStealthUpdate(targetAcc, ticket, null);
+                    }
+                    this.fetchPositions(targetAcc).catch(() => {});
+                }
+                return result || { success: false, error: 'Stealth delete failed' };
             } catch (e) {
                 return { success: false, error: e.message };
             }
