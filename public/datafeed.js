@@ -870,11 +870,29 @@ window.TVFocusTracker = TVFocusTracker;
  * Accumulates every tick cleanly and dispatches immediately (0ms) when focused,
  * or adaptively throttles with a trailing-edge flush when unfocused/hidden/idle.
  */
-function createAdaptiveRealtimeDispatcher(onRealtimeCallback) {
+function createAdaptiveRealtimeDispatcher(onRealtimeCallback, getFloorTime = null) {
     let lastDispatchTime = 0;
+    let lastEmittedBarTime = Number(typeof getFloorTime === 'function' ? getFloorTime() : 0) || 0;
     let throttleTimer = null;
     let pendingBar = null;
     let disposed = false;
+
+    const getEffectiveFloor = () => {
+        const ext = Number(typeof getFloorTime === 'function' ? getFloorTime() : 0) || 0;
+        if (ext > lastEmittedBarTime) lastEmittedBarTime = ext;
+        return lastEmittedBarTime;
+    };
+
+    const emitSafe = (barToSend) => {
+        if (disposed || !barToSend) return;
+        const bTime = Number(barToSend.time || 0);
+        if (!(bTime > 0) || bTime < getEffectiveFloor()) {
+            return;
+        }
+        lastEmittedBarTime = bTime;
+        lastDispatchTime = performance.now();
+        onRealtimeCallback(barToSend);
+    };
 
     const flushPending = () => {
         if (throttleTimer) {
@@ -884,8 +902,7 @@ function createAdaptiveRealtimeDispatcher(onRealtimeCallback) {
         if (!disposed && pendingBar) {
             const barToSend = pendingBar;
             pendingBar = null;
-            lastDispatchTime = performance.now();
-            onRealtimeCallback(barToSend);
+            emitSafe(barToSend);
         }
     };
 
@@ -898,7 +915,11 @@ function createAdaptiveRealtimeDispatcher(onRealtimeCallback) {
     return {
         dispatch(bar, forceImmediate = false) {
             if (disposed || !bar) return;
-            if (pendingBar && bar.time > pendingBar.time) {
+            const bTime = Number(bar.time || 0);
+            if (!(bTime > 0) || bTime < getEffectiveFloor()) {
+                return;
+            }
+            if (pendingBar && bTime > pendingBar.time) {
                 flushPending();
             }
 
@@ -910,8 +931,7 @@ function createAdaptiveRealtimeDispatcher(onRealtimeCallback) {
                     throttleTimer = null;
                 }
                 pendingBar = null;
-                lastDispatchTime = performance.now();
-                onRealtimeCallback({ ...bar });
+                emitSafe({ ...bar });
                 return;
             }
 
@@ -923,8 +943,7 @@ function createAdaptiveRealtimeDispatcher(onRealtimeCallback) {
                     throttleTimer = null;
                 }
                 pendingBar = null;
-                lastDispatchTime = now;
-                onRealtimeCallback({ ...bar });
+                emitSafe({ ...bar });
             } else {
                 pendingBar = { ...bar };
                 if (!throttleTimer) {
@@ -1674,6 +1693,9 @@ const Datafeed = {
                     };
                     window._tvLastBar[cacheKey] = lastBarObj;
                     window._tvLastBar[unifiedKey] = lastBarObj;
+                    if (!window._tvMaxChartTime) window._tvMaxChartTime = {};
+                    window._tvMaxChartTime[cacheKey] = Math.max(Number(window._tvMaxChartTime[cacheKey] || 0), last.time);
+                    window._tvMaxChartTime[unifiedKey] = Math.max(Number(window._tvMaxChartTime[unifiedKey] || 0), last.time);
                 }
 
                 console.log(`[datafeed] Fast cache hit for fresh ${generalCacheKey}: returning ${cachedBars.length} bars directly.`);
@@ -2049,6 +2071,9 @@ const Datafeed = {
                             window._tvLastBar[cacheKey] = lastBarObj;
                             const unifiedKey = `${cleanSym}_${resolution}`;
                             window._tvLastBar[unifiedKey] = lastBarObj;
+                            if (!window._tvMaxChartTime) window._tvMaxChartTime = {};
+                            window._tvMaxChartTime[cacheKey] = Math.max(Number(window._tvMaxChartTime[cacheKey] || 0), last.time);
+                            window._tvMaxChartTime[unifiedKey] = Math.max(Number(window._tvMaxChartTime[unifiedKey] || 0), last.time);
                         }
 
                         if (hitLimit && window.BarLimitManager) {
@@ -2372,7 +2397,22 @@ const Datafeed = {
             if (!window._mt5ResetCallbacks) window._mt5ResetCallbacks = new Map();
             window._mt5ResetCallbacks.set(subscriberUID, onResetCacheNeededCallback);
 
-            const mt5Dispatcher = createAdaptiveRealtimeDispatcher(onRealtimeCallback);
+            const MAX_BROKER_FUTURE_MS = 15 * 3600 * 1000;
+            const getChartFloorTime = () => Math.max(
+                Number((window._tvMaxChartTime && window._tvMaxChartTime[unifiedKey]) || 0),
+                Number((window._tvMaxChartTime && window._tvMaxChartTime[cacheKey]) || 0),
+                Number((window._tvLastBar && window._tvLastBar[unifiedKey] && window._tvLastBar[unifiedKey].time) || 0),
+                Number((window._tvLastBar && window._tvLastBar[cacheKey] && window._tvLastBar[cacheKey].time) || 0)
+            );
+            const mt5Dispatcher = createAdaptiveRealtimeDispatcher((barToSend) => {
+                if (!window._tvMaxChartTime) window._tvMaxChartTime = {};
+                const bt = Number(barToSend && barToSend.time || 0);
+                if (bt > 0) {
+                    window._tvMaxChartTime[unifiedKey] = Math.max(Number(window._tvMaxChartTime[unifiedKey] || 0), bt);
+                    window._tvMaxChartTime[cacheKey] = Math.max(Number(window._tvMaxChartTime[cacheKey] || 0), bt);
+                }
+                onRealtimeCallback(barToSend);
+            }, getChartFloorTime);
 
             const getResolutionMs = (res) => {
                 const r = String(res).toUpperCase();
@@ -2397,7 +2437,7 @@ const Datafeed = {
             // Retrieve or recover authoritative lastBar for this subscription
             if (!window._tvLastBar) window._tvLastBar = {};
             let lastBar = window._tvLastBar[unifiedKey] || window._tvLastBar[cacheKey];
-            if (lastBar && lastBar.time > (Date.now() + 300000)) {
+            if (lastBar && lastBar.time > (Date.now() + MAX_BROKER_FUTURE_MS)) {
                 lastBar = null;
                 delete window._tvLastBar[unifiedKey];
                 delete window._tvLastBar[cacheKey];
@@ -2408,7 +2448,7 @@ const Datafeed = {
                         const bList = window._barsCache[k];
                         if (bList && bList.length > 0) {
                             const cand = bList[bList.length - 1];
-                            if (cand && cand.time <= (Date.now() + 300000)) {
+                            if (cand && cand.time <= (Date.now() + MAX_BROKER_FUTURE_MS)) {
                                 lastBar = { ...cand };
                                 break;
                             }
@@ -2422,6 +2462,7 @@ const Datafeed = {
             }
 
             let isBackfillingGap = false;
+            let lastGapAttemptSig = '';
             const mt5Cb = async (tick) => {
                 if (!tick) return;
                 // Only process ticks for this exact symbol
@@ -2452,7 +2493,7 @@ const Datafeed = {
                 // Always dynamically retrieve the authoritative lastBar from global cache
                 if (!window._tvLastBar) window._tvLastBar = {};
                 let lastBar = window._tvLastBar[unifiedKey] || window._tvLastBar[cacheKey];
-                if (lastBar && lastBar.time > (Date.now() + 300000)) {
+                if (lastBar && lastBar.time > (Date.now() + MAX_BROKER_FUTURE_MS)) {
                     lastBar = null;
                     delete window._tvLastBar[unifiedKey];
                     delete window._tvLastBar[cacheKey];
@@ -2463,7 +2504,7 @@ const Datafeed = {
                             const bList = window._barsCache[k];
                             if (bList && bList.length > 0) {
                                 const cand = bList[bList.length - 1];
-                                if (cand && cand.time <= (Date.now() + 300000)) {
+                                if (cand && cand.time <= (Date.now() + MAX_BROKER_FUTURE_MS)) {
                                     lastBar = { ...cand };
                                     window._tvLastBar[unifiedKey] = lastBar;
                                     window._tvLastBar[cacheKey] = lastBar;
@@ -2551,11 +2592,15 @@ const Datafeed = {
                     // while client was sleeping, network disconnected, or bridge was restarting.
                     // Fetch and replay missed candles sequentially to guarantee zero holes on chart.
                     const hasGap = (targetBarTime - lastBar.time) > (tfMs * 1.5);
-                    if (hasGap) {
+                    const gapSig = `${lastBar.time}:${targetBarTime}`;
+                    if (hasGap && lastGapAttemptSig !== gapSig) {
                         if (isBackfillingGap) return;
                         isBackfillingGap = true;
+                        lastGapAttemptSig = gapSig;
                         let abortLiveJumpForReset = false;
                         try {
+                            const floorBeforeGap = getChartFloorTime();
+                            const minReplayTime = Math.max(lastBar.time, floorBeforeGap);
                             const gapDelta = targetBarTime - lastBar.time;
                             const pendingTailStitch = Boolean(window._tvPendingTailStitch && (window._tvPendingTailStitch[unifiedKey] || window._tvPendingTailStitch[cacheKey]));
                             if (gapDelta > (5000 * tfMs)) {
@@ -2575,14 +2620,14 @@ const Datafeed = {
                                 abortLiveJumpForReset = true;
                             } else if (window.MT5API && typeof window.MT5API.fetchBars === 'function') {
                                 const missedCount = Math.min(5000, Math.ceil(gapDelta / tfMs) + 10);
-                                const gapFromSec = Math.floor(lastBar.time / 1000) + 1;
+                                const gapFromSec = Math.floor(minReplayTime / 1000) + 1;
                                 const gapToSec = Math.ceil(targetBarTime / 1000) + 60;
                                 console.log(`[datafeed] ⚡ Self-healing candle gap detected for ${cleanSym} (${Math.round(gapDelta / tfMs)} missed bars). Backfilling sequentially...`);
 
                                 const gapBars = await window.MT5API.fetchBars(cleanSym, resolution, gapFromSec, gapToSec, missedCount, accId);
                                 if (Array.isArray(gapBars) && gapBars.length > 0) {
                                     const validGapBars = gapBars
-                                        .filter(b => b.time > lastBar.time && b.time < targetBarTime && !isNaN(b.close))
+                                        .filter(b => b.time > minReplayTime && b.time < targetBarTime && !isNaN(b.close))
                                         .sort((a, b) => a.time - b.time);
                                     for (const gb of validGapBars) {
                                         mt5Dispatcher.dispatch(gb, true);
