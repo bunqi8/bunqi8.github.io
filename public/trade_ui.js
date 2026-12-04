@@ -2880,10 +2880,10 @@
                     const lineData = this.nativeLines ? this.nativeLines.get(p.ticket) : null;
                     const effTp = (lineData && lineData.pendingTpCancel)
                         ? 0
-                        : ((lineData && lineData.pendingTpPrice > 0) ? Number(lineData.pendingTpPrice) : Number(p.tp || 0));
+                        : ((lineData && lineData.pendingTpPrice > 0) ? Number(lineData.pendingTpPrice) : this._getEffectiveTargetPrice(p, 'tp'));
                     const effSl = (lineData && lineData.pendingSlCancel)
                         ? 0
-                        : ((lineData && lineData.pendingSlPrice > 0) ? Number(lineData.pendingSlPrice) : Number(p.sl || 0));
+                        : ((lineData && lineData.pendingSlPrice > 0) ? Number(lineData.pendingSlPrice) : this._getEffectiveTargetPrice(p, 'sl'));
 
                     const isPBuy = String(p.type || 'BUY').toUpperCase() === 'BUY';
                     const pNow = Number(p.current_price || 0) || nowPrice;
@@ -3670,10 +3670,18 @@
             let accentColor = side === 'BUY' ? '#2962ff' : '#f23645';
             let bodyHtml = '';
 
-            if (kind === 'tp' || kind === 'sl') {
-                const targetPrice = kind === 'tp'
-                    ? (data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0))
-                    : (data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0));
+            if (kind === 'tp' || kind === 'sl' || kind === 'dyn') {
+                let targetPrice = 0;
+                if (kind === 'tp') {
+                    targetPrice = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : this._getEffectiveTargetPrice(pos, 'tp');
+                } else if (kind === 'sl') {
+                    targetPrice = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : this._getEffectiveTargetPrice(pos, 'sl');
+                } else {
+                    const dynRule = this._getDynamicSlRuleForPos(pos);
+                    targetPrice = data.pendingDynSlPrice > 0
+                        ? Number(data.pendingDynSlPrice)
+                        : Number((dynRule && dynRule.trigger_price) || 0);
+                }
                 if (!(targetPrice > 0)) {
                     this._hideLineHoverProjection();
                     return;
@@ -3681,7 +3689,8 @@
                 const { balance, currencySym, totalPnl, projBal, posCount } = this._computeAccountProjectionAtPrice(pos, targetPrice);
                 const pct = balance > 0 ? (totalPnl / balance) * 100 : 0;
                 const pctStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-                accentColor = kind === 'tp' ? '#089981' : '#f23645';
+                const sMode = (kind === 'tp' || kind === 'sl') ? this._getTargetStealthMode(pos, kind) : 'none';
+                accentColor = kind === 'dyn' ? '#8b5cf6' : (kind === 'tp' ? (sMode === 'hidden' ? '#0d9488' : '#089981') : '#f23645');
                 const balColor = totalPnl >= 0 ? '#089981' : '#f23645';
                 const pctSpan = balance > 0
                     ? `<span style="color:${balColor};font-weight:700;">${pctStr}</span>`
@@ -3689,9 +3698,13 @@
                 const countTag = posCount > 1
                     ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
                     : '';
+                const stealthBadge = sMode === 'hidden'
+                    ? `<span title="Stealth hidden on server" style="color:#0d9488;font-weight:700;">🥷</span>`
+                    : (sMode === 'armed' ? `<span title="Stealth armed on MT5" style="color:#0ea5e9;font-weight:700;">🛡️</span>` : '');
 
                 bodyHtml = `
                     <span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pos.ticket}</span>
+                    ${stealthBadge ? `${stealthBadge}` : ''}
                     <span style="color:${mutedColor};">&middot;</span>
                     <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
                     <span style="color:${mutedColor};">&middot;</span>
@@ -3709,8 +3722,8 @@
                     ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
                     : '';
 
-                const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : Number(pos.tp || 0);
-                const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : Number(pos.sl || 0);
+                const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : this._getEffectiveTargetPrice(pos, 'tp');
+                const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : this._getEffectiveTargetPrice(pos, 'sl');
                 const parts = [
                     `<span style="font-variant-numeric:tabular-nums;">Now${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(nowBal, currencySym)}</strong>${pctNowSpan}</span>`
                 ];
@@ -3901,6 +3914,10 @@
                         hoveredQtyTarget = { kind: 'sl', data, pos: data.pos, lineObj: data.slLine };
                         break;
                     }
+                    if (dynSlHit.inQty) {
+                        hoveredQtyTarget = { kind: 'dyn', data, pos: data.pos, lineObj: data.dynSlLine };
+                        break;
+                    }
                     if (posHit.inQty) {
                         hoveredQtyTarget = { kind: 'pos', data, pos: data.pos, lineObj: data.posLine };
                         break;
@@ -3945,17 +3962,33 @@
                     this._syncHoveredStealthLines(prevStealthTarget, foundStealthTarget, iframeDoc);
                 }
 
-                // Always hide while moving & require a brief hover pause (~380ms) over the quantity area before showing
-                this._hideLineHoverProjection();
-                this._hoveredLineTarget = hoveredQtyTarget;
-                if (hoveredQtyTarget) {
+                // Keep projection stable while cursor stays/jitters inside the same quantity cell; hide once cursor leaves
+                const prevHover = this._hoveredLineTarget;
+                const sameQtyHover = Boolean(
+                    hoveredQtyTarget &&
+                    prevHover &&
+                    prevHover.kind === hoveredQtyTarget.kind &&
+                    String(prevHover.pos ? prevHover.pos.ticket : '') === String(hoveredQtyTarget.pos ? hoveredQtyTarget.pos.ticket : '')
+                );
+                if (!hoveredQtyTarget) {
+                    this._hideLineHoverProjection();
+                    this._hoveredLineTarget = null;
+                } else if (sameQtyHover) {
+                    this._hoveredLineTarget = hoveredQtyTarget;
+                    const existingProjEl = document.getElementById('tv-line-hover-projection');
+                    if (existingProjEl && existingProjEl.style.display !== 'none') {
+                        this._renderLineHoverProjection(hoveredQtyTarget);
+                    }
+                } else {
+                    this._hideLineHoverProjection();
+                    this._hoveredLineTarget = hoveredQtyTarget;
                     const snap = hoveredQtyTarget;
                     this._hoverProjTimer = setTimeout(() => {
                         this._hoverProjTimer = null;
-                        if (this._hoveredLineTarget === snap && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
-                            this._renderLineHoverProjection(snap);
+                        if (this._hoveredLineTarget && this._hoveredLineTarget.kind === snap.kind && String(this._hoveredLineTarget.pos ? this._hoveredLineTarget.pos.ticket : '') === String(snap.pos ? snap.pos.ticket : '') && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
+                            this._renderLineHoverProjection(this._hoveredLineTarget);
                         }
-                    }, 380);
+                    }, 220);
                 }
 
                 if (this.nativeLines.size > 1) {
