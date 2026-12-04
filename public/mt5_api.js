@@ -6325,12 +6325,52 @@
             this.notifyStealthListeners();
         }
 
+        _pruneStealthEventsList(list) {
+            const nowMs = Date.now();
+            const ttlMs = 48 * 3600 * 1000;
+            const maxTotal = 100;
+            const maxPerTicket = 25;
+            const filtered = (Array.isArray(list) ? list : []).filter(ev => {
+                if (!ev || !ev.id) return false;
+                const tsMs = Number(ev.ts || 0) * 1000;
+                if (tsMs > 0 && (nowMs - tsMs) > ttlMs) return false;
+                return true;
+            });
+            const counts = new Map();
+            const keptRev = [];
+            for (let i = filtered.length - 1; i >= 0; i--) {
+                const ev = filtered[i];
+                const tk = String(ev.ticket || '');
+                const c = counts.get(tk) || 0;
+                if (c >= maxPerTicket) continue;
+                counts.set(tk, c + 1);
+                keptRev.push(ev);
+                if (keptRev.length >= maxTotal) break;
+            }
+            keptRev.reverse();
+            return keptRev;
+        }
+
+        _pruneStealthSeenSet(seenSet) {
+            const nowMs = Date.now();
+            const ttlMs = 48 * 3600 * 1000;
+            const valid = [];
+            (seenSet || []).forEach(id => {
+                const str = String(id || '');
+                if (!str) return;
+                const ms = parseInt(str.split('_')[0], 10);
+                if (Number.isFinite(ms) && ms > 1e11 && (nowMs - ms) > ttlMs) return;
+                valid.push(str);
+            });
+            return new Set(valid.slice(-150));
+        }
+
         _loadStealthEventHistory() {
             try {
                 const raw = localStorage.getItem(this._stealthEventsCacheKey || 'mt5_stealth_events_cache_v1');
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed)) return parsed.filter(e => e && e.id).slice(-250);
+                    if (Array.isArray(parsed)) return this._pruneStealthEventsList(parsed);
                 }
             } catch (_) {}
             return [];
@@ -6341,7 +6381,7 @@
                 const raw = localStorage.getItem(this._stealthSeenIdsKey || 'mt5_stealth_seen_ids_v1');
                 if (raw) {
                     const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed)) return new Set(parsed.slice(-300));
+                    if (Array.isArray(parsed)) return this._pruneStealthSeenSet(parsed);
                 }
             } catch (_) {}
             return new Set();
@@ -6349,8 +6389,10 @@
 
         _persistStealthEvents() {
             try {
-                localStorage.setItem(this._stealthEventsCacheKey || 'mt5_stealth_events_cache_v1', JSON.stringify((this.stealthEventHistory || []).slice(-250)));
-                localStorage.setItem(this._stealthSeenIdsKey || 'mt5_stealth_seen_ids_v1', JSON.stringify(Array.from(this.stealthEventsSeen || []).slice(-300)));
+                this.stealthEventHistory = this._pruneStealthEventsList(this.stealthEventHistory);
+                this.stealthEventsSeen = this._pruneStealthSeenSet(this.stealthEventsSeen);
+                localStorage.setItem(this._stealthEventsCacheKey || 'mt5_stealth_events_cache_v1', JSON.stringify(this.stealthEventHistory));
+                localStorage.setItem(this._stealthSeenIdsKey || 'mt5_stealth_seen_ids_v1', JSON.stringify(Array.from(this.stealthEventsSeen)));
             } catch (_) {}
         }
 
@@ -6359,6 +6401,8 @@
             if (!Array.isArray(this.stealthEventHistory)) this.stealthEventHistory = [];
             if (!this.stealthEventsSeen) this.stealthEventsSeen = new Set();
 
+            const nowMs = Date.now();
+            const ttlMs = 48 * 3600 * 1000;
             const byId = new Map();
             this.stealthEventHistory.forEach(e => {
                 if (e && e.id) byId.set(String(e.id), e);
@@ -6366,6 +6410,8 @@
             let changed = false;
             eventsList.forEach(ev => {
                 if (!ev || !ev.id) return;
+                const tsMs = Number(ev.ts || 0) * 1000;
+                if (tsMs > 0 && (nowMs - tsMs) > ttlMs) return;
                 const idStr = String(ev.id);
                 if (!byId.has(idStr)) {
                     byId.set(idStr, ev);
@@ -6382,12 +6428,10 @@
                 }
             });
             if (changed) {
-                this.stealthEventHistory = Array.from(byId.values())
-                    .sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0))
-                    .slice(-250);
-                if (this.stealthEventsSeen.size > 350) {
-                    this.stealthEventsSeen = new Set(Array.from(this.stealthEventsSeen).slice(-250));
-                }
+                const sorted = Array.from(byId.values())
+                    .sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+                this.stealthEventHistory = this._pruneStealthEventsList(sorted);
+                this.stealthEventsSeen = this._pruneStealthSeenSet(this.stealthEventsSeen);
                 this._persistStealthEvents();
             }
         }

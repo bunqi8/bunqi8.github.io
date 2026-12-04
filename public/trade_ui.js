@@ -214,27 +214,40 @@
             } catch (_) {}
         }
 
+        _pruneActivityLogs(list) {
+            const nowMs = Date.now();
+            const ttlMs = 48 * 3600 * 1000;
+            return (Array.isArray(list) ? list : [])
+                .filter(item => {
+                    if (!item) return false;
+                    if (item.ts && (nowMs - Number(item.ts)) > ttlMs) return false;
+                    return true;
+                })
+                .slice(0, 60);
+        }
+
         loadActivityLogs() {
             try {
                 const saved = localStorage.getItem('tv_trading_activity_logs');
-                if (saved) return JSON.parse(saved);
+                if (saved) return this._pruneActivityLogs(JSON.parse(saved));
             } catch (_) {}
             return [
-                { time: '2026-10-22 03:17:09', event: 'Order Filled', broker: 'Paper Trading', details: 'Buy 1 XAUUSD Market @ 4,139.590', status: 'Success' },
-                { time: '2026-10-22 02:25:38', event: 'Order Filled', broker: 'Paper Trading', details: 'Sell 1 XAUUSD Market @ 4,139.190', status: 'Success' }
+                { ts: Date.now(), time: '2026-10-22 03:17:09', event: 'Order Filled', broker: 'Paper Trading', details: 'Buy 1 XAUUSD Market @ 4,139.590', status: 'Success' },
+                { ts: Date.now(), time: '2026-10-22 02:25:38', event: 'Order Filled', broker: 'Paper Trading', details: 'Sell 1 XAUUSD Market @ 4,139.190', status: 'Success' }
             ];
         }
 
         saveActivityLogs() {
             try {
-                localStorage.setItem('tv_trading_activity_logs', JSON.stringify(this.activityLogs.slice(0, 100)));
+                this.activityLogs = this._pruneActivityLogs(this.activityLogs);
+                localStorage.setItem('tv_trading_activity_logs', JSON.stringify(this.activityLogs));
             } catch (_) {}
         }
 
         logActivity(event, details, broker = 'Paper Trading', status = 'Success') {
             const now = new Date();
             const timeStr = now.toISOString().replace('T', ' ').substring(0, 19);
-            this.activityLogs.unshift({ time: timeStr, event, broker, details, status });
+            this.activityLogs.unshift({ ts: now.getTime(), time: timeStr, event, broker, details, status });
             this.saveActivityLogs();
             if (this.isBottomPanelOpen && this.bottomActiveTab === 'activity') {
                 this.renderBottomTradingPanel();
