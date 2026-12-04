@@ -254,7 +254,41 @@
             const cleanSym = symbol.split(':').pop().toUpperCase();
             const ticket = this.state.nextTicket++;
 
-            if (orderType === 'market') {
+            if (orderType === 'exact_limit') {
+                const sideU = String(type || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+                const targetPx = Number(price) || 0.0;
+                const liveAsk = Number(window.TradeUI ? window.TradeUI.currentAsk : targetPx) || targetPx;
+                const liveBid = Number(window.TradeUI ? window.TradeUI.currentBid : targetPx) || targetPx;
+                const favorable = sideU === 'BUY' ? (liveAsk > 0 && liveAsk <= targetPx) : (liveBid > 0 && liveBid >= targetPx);
+                if (favorable) {
+                    const fillPx = sideU === 'BUY' ? liveAsk : liveBid;
+                    const pos = this.executeFill({
+                        ticket,
+                        symbol: cleanSym,
+                        type: sideU,
+                        lots: Number(lots),
+                        price: fillPx,
+                        sl: Number(sl) || 0.0,
+                        tp: Number(tp) || 0.0,
+                        comment: comment || 'Paper Exact Limit'
+                    });
+                    return { success: true, ticket: pos.ticket, fillPrice: fillPx, price: fillPx, pending: false, exact_limit: true };
+                }
+                const order = {
+                    ticket,
+                    symbol: cleanSym,
+                    type: `${sideU}_LIMIT`,
+                    lots: Number(lots),
+                    price: targetPx,
+                    sl: Number(sl) || 0.0,
+                    tp: Number(tp) || 0.0,
+                    time: new Date().toISOString(),
+                    comment: comment || 'Paper Exact Limit'
+                };
+                this.state.orders.push(order);
+                this.saveState();
+                return { success: true, ticket: order.ticket, price: targetPx, pending: true, exact_limit: true };
+            } else if (orderType === 'market') {
                 const fillPrice = price > 0 ? price : (type === 'BUY' ? (window.TradeUI ? window.TradeUI.currentAsk : 1.0) : (window.TradeUI ? window.TradeUI.currentBid : 1.0));
                 const pos = this.executeFill({
                     ticket,

@@ -5429,7 +5429,21 @@
             }
         }
 
-        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null, hideSl = null, hideTp = null, baseBufferPts = null }) {
+        _resolveEffectiveOrderType(type, orderType = 'market') {
+            let effectiveType = String(type || 'BUY').toUpperCase();
+            if (orderType === 'exact_limit' && !effectiveType.includes('EXACT_LIMIT')) {
+                return effectiveType.includes('BUY') ? 'BUY_EXACT_LIMIT' : 'SELL_EXACT_LIMIT';
+            }
+            if (orderType === 'limit' && !effectiveType.includes('LIMIT')) {
+                return effectiveType.includes('BUY') ? 'BUY_LIMIT' : 'SELL_LIMIT';
+            }
+            if (orderType === 'stop' && !effectiveType.includes('STOP')) {
+                return effectiveType.includes('BUY') ? 'BUY_STOP' : 'SELL_STOP';
+            }
+            return effectiveType;
+        }
+
+        async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null, hideSl = null, hideTp = null, baseBufferPts = null, exactLimit = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
                 if (targetAcc && this.isAccountPaused(targetAcc)) {
@@ -5440,12 +5454,10 @@
                     return { success: false, error: 'Bridge endpoint is not configured or offline for this account.' };
                 }
                 const cleanSym = (symbol || 'EURUSD').split(':').pop();
-                let effectiveType = type.toUpperCase();
-                if (orderType === 'limit') {
-                    effectiveType = effectiveType === 'BUY' ? 'BUY_LIMIT' : 'SELL_LIMIT';
-                } else if (orderType === 'stop') {
-                    effectiveType = effectiveType === 'BUY' ? 'BUY_STOP' : 'SELL_STOP';
-                }
+                const effectiveType = this._resolveEffectiveOrderType(type, orderType);
+                const isExactLimit = (exactLimit !== null && exactLimit !== undefined)
+                    ? Boolean(exactLimit)
+                    : (orderType === 'exact_limit' || effectiveType.includes('EXACT_LIMIT'));
                 const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
                 const effHideSl = (hideSl !== null && hideSl !== undefined) ? Boolean(hideSl) : (Boolean(this.globalStealthEnabled) && Number(sl) > 0);
                 const effHideTp = (hideTp !== null && hideTp !== undefined) ? Boolean(hideTp) : (Boolean(this.globalStealthEnabled) && Number(tp) > 0);
@@ -5465,7 +5477,8 @@
                         entry_timeframe: resolvedEntryTf || null,
                         hide_sl: effHideSl,
                         hide_tp: effHideTp,
-                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null
+                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null,
+                        exact_limit: isExactLimit
                     }, 15000);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined || wsRes.order !== undefined)) {
                         if (wsRes.success && wsRes.ticket && resolvedEntryTf) {
@@ -5509,7 +5522,8 @@
                         entry_timeframe: resolvedEntryTf || null,
                         hide_sl: effHideSl,
                         hide_tp: effHideTp,
-                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null
+                        base_buffer_pts: baseBufferPts != null ? Number(baseBufferPts) : null,
+                        exact_limit: isExactLimit
                     })
                 });
                 const data = await res.json();
@@ -6060,12 +6074,7 @@
                 }
 
                 const cleanSym = (symbol || 'EURUSD').split(':').pop();
-                let effectiveType = String(type || 'BUY').toUpperCase();
-                if (orderType === 'limit' && !effectiveType.includes('LIMIT')) {
-                    effectiveType = effectiveType === 'BUY' ? 'BUY_LIMIT' : 'SELL_LIMIT';
-                } else if (orderType === 'stop' && !effectiveType.includes('STOP')) {
-                    effectiveType = effectiveType === 'BUY' ? 'BUY_STOP' : 'SELL_STOP';
-                }
+                const effectiveType = this._resolveEffectiveOrderType(type, orderType);
                 const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
 
                 // Group deduped accounts by their optimal bridge endpoint

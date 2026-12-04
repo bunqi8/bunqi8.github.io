@@ -1278,6 +1278,137 @@
                     border-color: #2962ff !important;
                     color: #2962ff !important;
                 }
+                /* 4-BUTTON SPLIT EXACT-LIMIT QUOTE CARDS (when Instant Mode is OFF) */
+                .tv-legend-split-card {
+                    border-radius: 6px !important;
+                    width: 96px !important;
+                    height: 36px !important;
+                    padding: 1.5px 3px 2px !important;
+                    box-sizing: border-box !important;
+                    display: inline-flex !important;
+                    flex-direction: column !important;
+                    align-items: stretch !important;
+                    justify-content: space-between !important;
+                    user-select: none !important;
+                    -webkit-user-select: none !important;
+                    position: relative !important;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
+                    flex-shrink: 0 !important;
+                }
+                .tv-legend-split-card-sell-connected {
+                    background: #f23645 !important;
+                    border: none !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-card-sell-disconnected {
+                    background: #ffffff !important;
+                    border: 1px solid #f23645 !important;
+                    color: #f23645 !important;
+                }
+                .tv-legend-split-card-buy-connected {
+                    background: #2962ff !important;
+                    border: none !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-card-buy-disconnected {
+                    background: #ffffff !important;
+                    border: 1px solid #2962ff !important;
+                    color: #2962ff !important;
+                }
+                body.theme-dark .tv-legend-split-card-sell-disconnected,
+                [data-theme="dark"] .tv-legend-split-card-sell-disconnected,
+                body.theme-dark .tv-legend-split-card-buy-disconnected,
+                [data-theme="dark"] .tv-legend-split-card-buy-disconnected {
+                    background: #1e222d !important;
+                }
+                .tv-legend-split-price {
+                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
+                    font-size: 11.5px !important;
+                    font-weight: 600 !important;
+                    line-height: 15px !important;
+                    height: 15px !important;
+                    text-align: center !important;
+                    white-space: nowrap !important;
+                    pointer-events: none !important;
+                    display: block !important;
+                }
+                .tv-legend-split-actions {
+                    display: flex !important;
+                    align-items: center !important;
+                    gap: 2px !important;
+                    width: 100% !important;
+                    height: 16px !important;
+                }
+                .tv-legend-split-pill {
+                    flex: 1 1 50% !important;
+                    height: 16px !important;
+                    border-radius: 3.5px !important;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
+                    font-size: 9.5px !important;
+                    font-weight: 800 !important;
+                    letter-spacing: 0.35px !important;
+                    line-height: 1 !important;
+                    text-transform: uppercase !important;
+                    cursor: pointer !important;
+                    display: inline-flex !important;
+                    align-items: center !important;
+                    justify-content: center !important;
+                    padding: 0 !important;
+                    margin: 0 !important;
+                    outline: none !important;
+                    transition: filter 0.1s ease, transform 0.08s ease, background 0.1s ease !important;
+                }
+                .tv-legend-split-pill:active {
+                    transform: scale(0.95) !important;
+                }
+                .tv-legend-split-pill-sell-self {
+                    background: rgba(0, 0, 0, 0.22) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.22) !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-pill-sell-self:hover {
+                    background: rgba(0, 0, 0, 0.38) !important;
+                }
+                .tv-legend-split-pill-buy-cross {
+                    background: #2962ff !important;
+                    border: 1px solid rgba(255, 255, 255, 0.55) !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-pill-buy-cross:hover {
+                    background: #1a4fd6 !important;
+                }
+                .tv-legend-split-pill-buy-self {
+                    background: rgba(0, 0, 0, 0.22) !important;
+                    border: 1px solid rgba(255, 255, 255, 0.22) !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-pill-buy-self:hover {
+                    background: rgba(0, 0, 0, 0.38) !important;
+                }
+                .tv-legend-split-pill-sell-cross {
+                    background: #f23645 !important;
+                    border: 1px solid rgba(255, 255, 255, 0.55) !important;
+                    color: #ffffff !important;
+                }
+                .tv-legend-split-pill-sell-cross:hover {
+                    background: #d32332 !important;
+                }
+                .tv-legend-split-pill-sell-disc {
+                    background: rgba(242, 54, 69, 0.12) !important;
+                    border: 1px solid rgba(242, 54, 69, 0.45) !important;
+                    color: #f23645 !important;
+                }
+                .tv-legend-split-pill-sell-disc:hover {
+                    background: rgba(242, 54, 69, 0.22) !important;
+                }
+                .tv-legend-split-pill-buy-disc {
+                    background: rgba(41, 98, 255, 0.12) !important;
+                    border: 1px solid rgba(41, 98, 255, 0.45) !important;
+                    color: #2962ff !important;
+                }
+                .tv-legend-split-pill-buy-disc:hover {
+                    background: rgba(41, 98, 255, 0.22) !important;
+                }
             `;
             if (iframeDoc.head) iframeDoc.head.appendChild(style);
             else if (iframeDoc.body) iframeDoc.body.appendChild(style);
@@ -1509,8 +1640,8 @@
             const theme = this.getTheme();
             const spreadColor = theme.isDark ? '#d1d4dc' : '#131722';
 
-            widget.innerHTML = `
-                <!-- SELL BUTTON -->
+            const bidAskBlockHtml = isOneClick ? `
+                <!-- SELL BUTTON (2-Button Instant Market Mode) -->
                 <button id="tv-native-btn-sell" type="button" class="tv-legend-btn ${isBrokerConnected ? 'tv-legend-btn-sell-connected' : 'tv-legend-btn-sell-disconnected'}" title="Sell Market">
                     <span class="tv-legend-btn-content">
                         <span id="tv-native-bid-disp" class="tv-legend-price-text" style="color: ${sellTextColor};">${this.formatPipPriceHtml(this.currentBid)}</span>
@@ -1523,13 +1654,40 @@
                     <span id="tv-native-spread-disp" class="tv-legend-spread-text" style="color: ${spreadColor};">${spreadPoints}</span>
                 </div>
 
-                <!-- BUY BUTTON -->
+                <!-- BUY BUTTON (2-Button Instant Market Mode) -->
                 <button id="tv-native-btn-buy" type="button" class="tv-legend-btn ${isBrokerConnected ? 'tv-legend-btn-buy-connected' : 'tv-legend-btn-buy-disconnected'}" title="Buy Market">
                     <span class="tv-legend-btn-content">
                         <span id="tv-native-ask-disp" class="tv-legend-price-text" style="color: ${buyTextColor};">${this.formatPipPriceHtml(this.currentAsk)}</span>
                         <span class="tv-legend-title-text" style="color: ${buyTextColor};">BUY</span>
                     </span>
                 </button>
+            ` : `
+                <!-- BID SPLIT EXACT-LIMIT CARD (Sell @ Bid | Buy @ Bid) -->
+                <div id="tv-native-split-bid" class="tv-legend-split-card ${isBrokerConnected ? 'tv-legend-split-card-sell-connected' : 'tv-legend-split-card-sell-disconnected'}">
+                    <span id="tv-native-bid-disp" class="tv-legend-split-price" style="color: ${sellTextColor};">${this.formatPipPriceHtml(this.currentBid)}</span>
+                    <div class="tv-legend-split-actions">
+                        <button id="tv-native-btn-bid-sell" type="button" class="tv-legend-split-pill ${isBrokerConnected ? 'tv-legend-split-pill-sell-self' : 'tv-legend-split-pill-sell-disc'}" data-side="SELL" data-quote="bid">SELL</button>
+                        <button id="tv-native-btn-bid-buy" type="button" class="tv-legend-split-pill ${isBrokerConnected ? 'tv-legend-split-pill-buy-cross' : 'tv-legend-split-pill-buy-disc'}" data-side="BUY" data-quote="bid">BUY</button>
+                    </div>
+                </div>
+
+                <!-- SPREAD (Clean Centered Row Matching TradingView) -->
+                <div class="tv-legend-spread-wrap">
+                    <span id="tv-native-spread-disp" class="tv-legend-spread-text" style="color: ${spreadColor};">${spreadPoints}</span>
+                </div>
+
+                <!-- ASK SPLIT EXACT-LIMIT CARD (Buy @ Ask | Sell @ Ask) -->
+                <div id="tv-native-split-ask" class="tv-legend-split-card ${isBrokerConnected ? 'tv-legend-split-card-buy-connected' : 'tv-legend-split-card-buy-disconnected'}">
+                    <span id="tv-native-ask-disp" class="tv-legend-split-price" style="color: ${buyTextColor};">${this.formatPipPriceHtml(this.currentAsk)}</span>
+                    <div class="tv-legend-split-actions">
+                        <button id="tv-native-btn-ask-buy" type="button" class="tv-legend-split-pill ${isBrokerConnected ? 'tv-legend-split-pill-buy-self' : 'tv-legend-split-pill-buy-disc'}" data-side="BUY" data-quote="ask">BUY</button>
+                        <button id="tv-native-btn-ask-sell" type="button" class="tv-legend-split-pill ${isBrokerConnected ? 'tv-legend-split-pill-sell-cross' : 'tv-legend-split-pill-sell-disc'}" data-side="SELL" data-quote="ask">SELL</button>
+                    </div>
+                </div>
+            `;
+
+            widget.innerHTML = `
+                ${bidAskBlockHtml}
 
                 <!-- LOT SIZE STEPPER (Native MT5 min_lot / lot_step) -->
                 <div class="tv-legend-lot-wrap" title="Order Volume (Min ${volSpec.min_lot}, Step ${volSpec.lot_step})">
@@ -1541,7 +1699,7 @@
                 <!-- MINIMAL QUICK ACTIONS (Instant Toggle, Global Stealth Toggle & Order Ticket Toggle) -->
                 <div class="tv-legend-actions-wrap">
                     <!-- Instant Orders (1-Click) Toggle Button -->
-                    <button id="tv-native-btn-instant" type="button" class="tv-legend-icon-btn ${isOneClick ? 'tv-legend-icon-btn-active' : ''}" title="${isOneClick ? 'Instant Orders: ON (1-Click Trading)' : 'Instant Orders: OFF (Ticket Mode)'}">
+                    <button id="tv-native-btn-instant" type="button" class="tv-legend-icon-btn ${isOneClick ? 'tv-legend-icon-btn-active' : ''}" title="${isOneClick ? 'Instant Mode: ON (2-Button Market Execution)' : 'Instant Mode: OFF (4-Button Exact-Limit Split Mode)'}">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="${isOneClick ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2.2">
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                         </svg>
@@ -1647,6 +1805,31 @@
                     else this.openOrderTicket('BUY');
                 };
             }
+
+            const splitPills = widget.querySelectorAll('.tv-legend-split-pill');
+            splitPills.forEach(pill => {
+                const side = pill.getAttribute('data-side') === 'SELL' ? 'SELL' : 'BUY';
+                const quoteSource = pill.getAttribute('data-quote') === 'ask' ? 'ask' : 'bid';
+                pill.onmouseenter = () => {
+                    const livePx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+                    const pxLabel = livePx > 0 ? ` (${this.formatPrice(livePx)})` : '';
+                    const condLabel = side === 'BUY' ? 'fill <=' : 'fill >=';
+                    const quoteName = quoteSource === 'ask' ? 'Ask' : 'Bid';
+                    showTooltip(pill, `${side === 'BUY' ? 'Buy' : 'Sell'} ${this.lots} Exact Limit @ ${quoteName}${pxLabel}`, condLabel);
+                    this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
+                };
+                pill.onmouseleave = () => {
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                };
+                pill.onclick = (e) => {
+                    e.stopPropagation();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    if (!this._ensureLiveBrokerReady()) return;
+                    this.executeExactLimitOrder(side, quoteSource, pill);
+                };
+            });
 
             if (btnLotDec) {
                 btnLotDec.onclick = (e) => {
@@ -10283,15 +10466,24 @@
             const isBuy = side === 'BUY';
             const mode = String(spec.orderType || 'market').toLowerCase();
             const isMarket = mode === 'market';
-            const rawPx = isMarket
-                ? (isBuy ? Number(this.currentAsk) : Number(this.currentBid))
-                : (Number(spec.price || this.limitPrice) || (isBuy ? Number(this.currentAsk) : Number(this.currentBid)));
+            const isExactLimit = mode === 'exact_limit';
+            const quoteSource = spec.quoteSource === 'ask' ? 'ask' : (spec.quoteSource === 'bid' ? 'bid' : (isBuy ? 'ask' : 'bid'));
+            let rawPx = 0;
+            if (isExactLimit) {
+                rawPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+            } else if (isMarket) {
+                rawPx = isBuy ? Number(this.currentAsk) : Number(this.currentBid);
+            } else {
+                rawPx = Number(spec.price || this.limitPrice) || (isBuy ? Number(this.currentAsk) : Number(this.currentBid));
+            }
             if (!(rawPx > 0)) return null;
             const lots = Number(this.lots) || this._getSymbolVolumeSpec(this.currentSymbol).min_lot || 0.01;
             const formattedPx = this.formatPrice(rawPx);
-            const tag = isMarket
-                ? (this.settings.oneClickTrading ? 'MKT · 1-Click' : 'MKT Preview')
-                : `${mode.toUpperCase()} Preview`;
+            const tag = isExactLimit
+                ? `EXACT LMT @ ${quoteSource.toUpperCase()}`
+                : (isMarket
+                    ? (this.settings.oneClickTrading ? 'MKT · 1-Click' : 'MKT Preview')
+                    : `${mode.toUpperCase()} Preview`);
             return {
                 side,
                 isBuy,
@@ -14291,6 +14483,47 @@
         // ==========================================
         // 9. ORDER EXECUTION & PRICING HELPERS
         // ==========================================
+        _handleQuickOrderResponse(res, { side, lots, targetPrice, isExactLimit = false, quoteSource = null, targetBtn = null }) {
+            if (targetBtn) targetBtn.style.opacity = '1';
+            if (res && res.success) {
+                this.playExecutionSound();
+                const brokerName = window.TradingEngine.getActiveAdapter(this.currentSymbol).name;
+                const fillPx = res.price ? this.formatPrice(res.price) : this.formatPrice(targetPrice);
+                let msg = '';
+                if (res.total_accounts && res.total_accounts > 1) {
+                    const modeTag = isExactLimit ? 'Exact-Limit Multi-Copy' : 'Fleet Multi-Copy';
+                    msg = `✓ [${modeTag}] Placed/Filled on ${res.successful_orders}/${res.total_accounts} accounts`;
+                    if (res.skipped_orders > 0) {
+                        const skipReasons = (res.details || []).filter(d => d.skipped).map(d => `${d.nickname || d.account_id}: ${d.error || 'Skipped'}`).join('; ');
+                        msg += ` (${res.skipped_orders} skipped: ${skipReasons})`;
+                    }
+                } else if (isExactLimit) {
+                    const srcTag = quoteSource ? ` (${quoteSource.toUpperCase()})` : '';
+                    if (res.pending) {
+                        const kindLabel = res.is_synthetic ? `${side}_LIMIT Armed (Synth)` : `${side}_LIMIT`;
+                        msg = `✓ [${brokerName}] Exact Limit${srcTag} ${kindLabel} ${lots} ${this.currentSymbol} @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
+                    } else {
+                        msg = `✓ [${brokerName}] Exact Limit${srcTag} ${side} ${lots} ${this.currentSymbol} filled @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
+                    }
+                } else {
+                    msg = `✓ [${brokerName}] 1-Click ${side} ${lots} ${this.currentSymbol} filled @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
+                }
+                this.logActivity(isExactLimit ? 'Exact Limit' : '1-Click Fill', msg, brokerName);
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(msg, 'success');
+                }
+                this.syncNativeChartLines();
+                if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+            } else {
+                const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Connection or Margin Error');
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Order Rejected: ${errMsg}`, 'error');
+                } else {
+                    alert(`Order Notice: ${errMsg}`);
+                }
+            }
+        }
+
         executeInstantOrder(side) {
             if (!this._ensureLiveBrokerReady()) return;
             this.syncPricesWithChart();
@@ -14315,33 +14548,54 @@
                     tp: 0.0,
                     entryTimeframe: this._getActiveChartResolution()
                 }).then(res => {
-                    if (targetBtn) targetBtn.style.opacity = '1';
-                    if (res && res.success) {
-                        this.playExecutionSound();
-                        const brokerName = window.TradingEngine.getActiveAdapter(this.currentSymbol).name;
-                        const fillPx = res.price ? this.formatPrice(res.price) : this.formatPrice(price);
-                        let msg = `✓ [${brokerName}] 1-Click ${side} ${lots} ${this.currentSymbol} filled @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
-                        if (res.total_accounts && res.total_accounts > 1) {
-                            msg = `✓ [Fleet Multi-Copy] Filled on ${res.successful_orders}/${res.total_accounts} accounts`;
-                            if (res.skipped_orders > 0) {
-                                const skipReasons = (res.details || []).filter(d => d.skipped).map(d => `${d.nickname || d.account_id}: ${d.error || 'Skipped'}`).join('; ');
-                                msg += ` (${res.skipped_orders} skipped: ${skipReasons})`;
-                            }
-                        }
-                        this.logActivity('1-Click Fill', msg, brokerName);
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast(msg, 'success');
-                        }
-                        this.syncNativeChartLines();
-                        if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                    } else {
-                        const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Connection or Margin Error');
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast(`Order Rejected: ${errMsg}`, 'error');
-                        } else {
-                            alert(`Order Notice: ${errMsg}`);
-                        }
-                    }
+                    this._handleQuickOrderResponse(res, { side, lots, targetPrice: price, isExactLimit: false, targetBtn });
+                });
+            }
+        }
+
+        executeExactLimitOrder(side, quoteSource = 'ask', targetBtn = null) {
+            if (!this._ensureLiveBrokerReady()) return;
+            const sideU = String(side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+            const src = quoteSource === 'ask' ? 'ask' : 'bid';
+            // Capture the exact price displayed inside the clicked button before any async hop
+            let rawPressed = src === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+            if (!(rawPressed > 0)) {
+                this.syncPricesWithChart();
+                rawPressed = src === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+            }
+            const dec = this._getSymbolDecimals(this.currentSymbol);
+            const pressedPrice = this._roundTargetPrice(rawPressed, this.currentSymbol) || Number(rawPressed.toFixed(dec));
+            if (!(pressedPrice > 0)) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Waiting for live ${src.toUpperCase()} quote on ${this.currentSymbol}`, 'warning');
+                }
+                return;
+            }
+            const spec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
+            if (targetBtn) targetBtn.style.opacity = '0.65';
+
+            if (window.TradingEngine) {
+                window.TradingEngine.placeOrder({
+                    symbol: this.currentSymbol,
+                    type: sideU,
+                    orderType: 'exact_limit',
+                    exactLimit: true,
+                    lots: lots,
+                    price: pressedPrice,
+                    sl: 0.0,
+                    tp: 0.0,
+                    comment: `TV Exact@${src.toUpperCase()}`,
+                    entryTimeframe: this._getActiveChartResolution()
+                }).then(res => {
+                    this._handleQuickOrderResponse(res, {
+                        side: sideU,
+                        lots,
+                        targetPrice: pressedPrice,
+                        isExactLimit: true,
+                        quoteSource: src,
+                        targetBtn
+                    });
                 });
             }
         }
