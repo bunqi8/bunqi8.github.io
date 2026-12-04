@@ -130,6 +130,7 @@
             this.currentAsk = 22811.85;
             this.lastLiveCandlePrice = null;
             this.isMouseOverChart = false;
+            this._hoveredStealthTarget = null;
             this.positions = [];
             this.nativeLines = new Map(); // Official TradingView line tool adapters
             this.nativeOrderLines = new Map(); // Official TradingView pending order line tool adapters
@@ -1023,9 +1024,14 @@
                 iframeDoc.addEventListener('mouseleave', () => {
                     this.isMouseOverChart = false;
                     const hadHover = this._hoveredOrderTicket != null;
+                    const prevStealth = this._hoveredStealthTarget;
                     this._hoveredOrderTicket = null;
                     this._hoveredLineTarget = null;
+                    this._hoveredStealthTarget = null;
                     this._hideLineHoverProjection();
+                    if (prevStealth) {
+                        this._syncHoveredStealthLines(prevStealth, null, iframeDoc);
+                    }
                     if (hadHover && !this._mouseIsDownInChart && !this._isDraggingTargetLine && this.nativeLines && this.nativeLines.size > 1) {
                         this.syncNativeChartLines();
                     } else {
@@ -3783,8 +3789,13 @@
                     return;
                 }
                 if (!this.nativeLines || this.nativeLines.size === 0 || !this._isMainChartCanvasTarget(e.target)) {
+                    const prevStealth = this._hoveredStealthTarget;
                     this._hoveredLineTarget = null;
+                    this._hoveredStealthTarget = null;
                     this._hideLineHoverProjection();
+                    if (prevStealth) {
+                        this._syncHoveredStealthLines(prevStealth, null, iframeDoc);
+                    }
                     if (this._hoveredOrderTicket != null) {
                         this._hoveredOrderTicket = null;
                         if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && this.nativeLines && this.nativeLines.size > 1) {
@@ -3800,6 +3811,7 @@
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
                 let hoveredQtyTarget = null;
+                let foundStealthTarget = null;
 
                 // Pass 1: exact badge/pill hit (check currently hovered order first so overlapping badges stay stable)
                 const pass1Entries = Array.from(this.nativeLines.entries());
@@ -3825,9 +3837,18 @@
                     const slHit = hitBadge(data.slLine);
                     const dynSlHit = hitBadge(data.dynSlLine);
                     const posHit = hitBadge(data.posLine);
+                    const tpArmHit = hitBadge(data.tpArmLine);
+                    const slArmHit = hitBadge(data.slArmLine);
 
                     if (tpHit.inPill || slHit.inPill || dynSlHit.inPill || posHit.inPill) {
                         foundTicket = ticket;
+                    }
+                    if (!foundStealthTarget) {
+                        if (tpHit.inPill || tpArmHit.inPill) {
+                            if (this._resolveStealthTriggerLineInfo(data.pos, 'tp')) foundStealthTarget = { ticket, field: 'tp' };
+                        } else if (slHit.inPill || dynSlHit.inPill || slArmHit.inPill) {
+                            if (this._resolveStealthTriggerLineInfo(data.pos, 'sl')) foundStealthTarget = { ticket, field: 'sl' };
+                        }
                     }
                     if (tpHit.inQty) {
                         hoveredQtyTarget = { kind: 'tp', data, pos: data.pos, lineObj: data.tpLine };
@@ -3845,21 +3866,40 @@
                 }
 
                 // Pass 2: if not hovering over a pill, match hovering anywhere along a horizontal line
-                if (foundTicket === null && localX >= 0 && localX <= rect.width) {
+                if ((foundTicket === null || foundStealthTarget === null) && localX >= 0 && localX <= rect.width) {
                     let bestDist = 7;
                     for (const [ticket, data] of this.nativeLines.entries()) {
                         if (!data || data.destroyed) continue;
-                        for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine]) {
+                        for (const [role, adapter] of [['pos', data.posLine], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
                             if (!adapter) continue;
                             const m = this._getLineCanvasHitMetrics(adapter);
                             if (!m || !Number.isFinite(m.y)) continue;
                             const d = Math.abs(localY - m.y);
                             if (d < bestDist) {
                                 bestDist = d;
-                                foundTicket = ticket;
+                                if (foundTicket === null && (role === 'pos' || role === 'tp' || role === 'sl' || role === 'dyn')) {
+                                    foundTicket = ticket;
+                                }
+                                if ((role === 'tp' || role === 'tp_arm') && this._resolveStealthTriggerLineInfo(data.pos, 'tp')) {
+                                    foundStealthTarget = { ticket, field: 'tp' };
+                                } else if ((role === 'sl' || role === 'dyn' || role === 'sl_arm') && this._resolveStealthTriggerLineInfo(data.pos, 'sl')) {
+                                    foundStealthTarget = { ticket, field: 'sl' };
+                                } else if (role === 'pos') {
+                                    foundStealthTarget = null;
+                                }
                             }
                         }
                     }
+                }
+
+                const prevStealthTarget = this._hoveredStealthTarget;
+                const stealthChanged = (
+                    String(prevStealthTarget ? prevStealthTarget.ticket : '') !== String(foundStealthTarget ? foundStealthTarget.ticket : '') ||
+                    (prevStealthTarget ? prevStealthTarget.field : null) !== (foundStealthTarget ? foundStealthTarget.field : null)
+                );
+                if (stealthChanged) {
+                    this._hoveredStealthTarget = foundStealthTarget;
+                    this._syncHoveredStealthLines(prevStealthTarget, foundStealthTarget, iframeDoc);
                 }
 
                 // Always hide while moving & require a brief hover pause (~380ms) over the quantity area before showing
@@ -3886,6 +3926,8 @@
                     } else if (foundTicket != null) {
                         this._renderOrderGroupBracket(iframeDoc, foundTicket);
                     }
+                } else if (foundStealthTarget != null) {
+                    this._renderOrderGroupBracket(iframeDoc, foundStealthTarget.ticket);
                 }
             } catch (_) {}
         }
@@ -4130,7 +4172,9 @@
             const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
             const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
             if (oldTags) oldTags.style.display = 'none';
-            const bracketTicket = multi ? (dragActiveTicket ?? hoverTicket ?? focusedTicket ?? null) : null;
+            const bracketTicket = multi
+                ? (dragActiveTicket ?? hoverTicket ?? focusedTicket ?? null)
+                : (this._hoveredStealthTarget ? this._hoveredStealthTarget.ticket : null);
             this._renderOrderGroupBracket(iframeDoc, bracketTicket);
         }
 
@@ -4170,8 +4214,9 @@
                 if (!iframeDoc) return;
 
                 let rail = iframeDoc.getElementById('tv-order-group-bracket');
-                const data = (activeTicket != null && this.nativeLines.size > 1) ? this.nativeLines.get(activeTicket) : null;
-                if (!data || data.destroyed || (!data.tpLine && !data.slLine && !data.dynSlLine)) {
+                const stealthFocus = Boolean(this._hoveredStealthTarget && String(this._hoveredStealthTarget.ticket) === String(activeTicket));
+                const data = (activeTicket != null && (this.nativeLines.size > 1 || stealthFocus)) ? this.nativeLines.get(activeTicket) : null;
+                if (!data || data.destroyed || (!data.tpLine && !data.slLine && !data.dynSlLine && !data.tpArmLine && !data.slArmLine)) {
                     if (rail) rail.style.display = 'none';
                     return;
                 }
@@ -4180,15 +4225,30 @@
                 const tm = data.tpLine ? this._getLineCanvasHitMetrics(data.tpLine) : null;
                 const sm = data.slLine ? this._getLineCanvasHitMetrics(data.slLine) : null;
                 const dm = data.dynSlLine ? this._getLineCanvasHitMetrics(data.dynSlLine) : null;
-                const ys = [pm?.y, tm?.y, sm?.y, dm?.y].filter(y => Number.isFinite(y));
+                const tam = data.tpArmLine ? this._getLineCanvasHitMetrics(data.tpArmLine) : null;
+                const sam = data.slArmLine ? this._getLineCanvasHitMetrics(data.slArmLine) : null;
+
+                let ys = [];
+                let rightEdges = [];
+                if (this.nativeLines.size <= 1 && stealthFocus) {
+                    if (this._hoveredStealthTarget.field === 'tp') {
+                        ys = [tm?.y, tam?.y].filter(y => Number.isFinite(y));
+                        rightEdges = [tm?.cache?.right, tam?.cache?.right].filter(x => Number.isFinite(x));
+                    } else {
+                        ys = [sm?.y, dm?.y, sam?.y].filter(y => Number.isFinite(y));
+                        rightEdges = [sm?.cache?.right, dm?.cache?.right, sam?.cache?.right].filter(x => Number.isFinite(x));
+                    }
+                } else {
+                    ys = [pm?.y, tm?.y, sm?.y, dm?.y, tam?.y, sam?.y].filter(y => Number.isFinite(y));
+                    rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right, dm?.cache?.right].filter(x => Number.isFinite(x));
+                }
                 if (ys.length < 2) {
                     if (rail) rail.style.display = 'none';
                     return;
                 }
 
-                const canvas = this._getMainChartPaneCanvas(iframeDoc, pm || tm || sm || dm);
+                const canvas = this._getMainChartPaneCanvas(iframeDoc, pm || tm || sm || dm || tam || sam);
                 const cRect = canvas && typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : { top: 0, left: 0, width: 800, height: 500 };
-                const rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right, dm?.cache?.right].filter(x => Number.isFinite(x));
                 const anchorX = rightEdges.length > 0
                     ? Math.min(cRect.width - 14, Math.max(...rightEdges) + 8)
                     : Math.max(40, cRect.width - 80);
@@ -4204,11 +4264,24 @@
                 }
 
                 const groupColor = this._getOrderGroupColor(activeTicket);
-                const ticks = [
-                    pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: (data.pos?.type === 'BUY' ? '#2962ff' : '#f23645') } : null,
-                    tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
-                    sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null
-                ].filter(Boolean);
+                const ticks = (this.nativeLines.size <= 1 && stealthFocus)
+                    ? (this._hoveredStealthTarget.field === 'tp'
+                        ? [
+                            tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
+                            tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null
+                        ].filter(Boolean)
+                        : [
+                            sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null,
+                            dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
+                            sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
+                        ].filter(Boolean))
+                    : [
+                        pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: (data.pos?.type === 'BUY' ? '#2962ff' : '#f23645') } : null,
+                        tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
+                        tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null,
+                        sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null,
+                        sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
+                    ].filter(Boolean);
 
                 rail.style.cssText = `
                     position: fixed;
@@ -7882,6 +7955,50 @@
             };
         }
 
+        _shouldShowStealthTriggerLine(pos, data, field, pend = null) {
+            if (!pos) return false;
+            const tktStr = String(pos.ticket);
+            if (this._hoveredStealthTarget && String(this._hoveredStealthTarget.ticket) === tktStr && this._hoveredStealthTarget.field === field) {
+                return true;
+            }
+            if (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === tktStr) {
+                if (field === 'tp' && data && data.pendingTpPrice != null) return true;
+                if (field === 'sl' && data && (data.pendingSlPrice != null || data.pendingDynSlPrice != null)) return true;
+            }
+            const activePend = pend || (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === tktStr ? this._pendingTargetConfirm : null);
+            if (activePend && String(activePend.ticket) === tktStr && activePend.status !== 'done') {
+                if (activePend.actionType === 'edit_both') return true;
+                if (field === 'tp' && activePend.actionType === 'modify_target' && activePend.isTpEdit) return true;
+                if (field === 'sl' && ((activePend.actionType === 'modify_target' && !activePend.isTpEdit) || activePend.actionType === 'modify_dyn_sl')) return true;
+            }
+            return false;
+        }
+
+        _syncHoveredStealthLines(prevTarget, nextTarget, iframeDocOverride = null) {
+            try {
+                const chart = window.tvWidget ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart()) : null;
+                if (!chart || !this.nativeLines) return;
+                const pairs = [];
+                if (prevTarget && prevTarget.ticket != null) pairs.push(prevTarget);
+                if (nextTarget && nextTarget.ticket != null && (!prevTarget || String(prevTarget.ticket) !== String(nextTarget.ticket) || prevTarget.field !== nextTarget.field)) {
+                    pairs.push(nextTarget);
+                }
+                for (const pair of pairs) {
+                    const d = this.nativeLines.get(pair.ticket);
+                    if (!d || d.destroyed || !d.pos) continue;
+                    const pend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(d.pos.ticket))
+                        ? this._pendingTargetConfirm
+                        : null;
+                    this._syncStealthTriggerLine(chart, d.pos, d, pair.field, pend, this._lineEpoch);
+                }
+                const multi = this.nativeLines.size > 1;
+                const bracketTicket = multi
+                    ? (this._draggingTargetTicket ?? this._hoveredOrderTicket ?? this._focusedOrderTicket ?? null)
+                    : (nextTarget ? nextTarget.ticket : null);
+                this._renderOrderGroupBracket(iframeDocOverride, bracketTicket);
+            } catch (_) {}
+        }
+
         _syncStealthTriggerLine(chart, pos, data, field, pend, epoch) {
             const isTp = field === 'tp';
             const lineProp = isTp ? 'tpArmLine' : 'slArmLine';
@@ -7905,7 +8022,11 @@
             };
 
             const info = this._resolveStealthTriggerLineInfo(pos, field, pend);
-            const showLine = Boolean(info && info.price > 0 && this._shouldShowOrderTargets(pos, data, field, info.price));
+            const showLine = Boolean(
+                info && info.price > 0 &&
+                this._shouldShowStealthTriggerLine(pos, data, field, pend) &&
+                this._shouldShowOrderTargets(pos, data, field, info.price)
+            );
             if (!showLine) {
                 clearArmLine();
                 return;
@@ -7921,7 +8042,11 @@
                         ? this._pendingTargetConfirm
                         : null;
                     const latestInfo = this._resolveStealthTriggerLineInfo(latestPos, field, latestPend);
-                    const stillShow = Boolean(latestInfo && latestInfo.price > 0 && this._shouldShowOrderTargets(latestPos, data, field, latestInfo.price));
+                    const stillShow = Boolean(
+                        latestInfo && latestInfo.price > 0 &&
+                        this._shouldShowStealthTriggerLine(latestPos, data, field, latestPend) &&
+                        this._shouldShowOrderTargets(latestPos, data, field, latestInfo.price)
+                    );
                     if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !stillShow) {
                         try { line.remove(); } catch (_) {}
                         return;
@@ -7952,12 +8077,20 @@
             const isArmThreshold = info.mode === 'hidden';
             const pxStr = info.price.toFixed(info.decimals);
             const countdown = (info.remainingSec != null && info.remainingSec > 0) ? ` ${info.remainingSec}s` : '';
+            const rawTicket = String((pos && pos.ticket) || '');
+            const shortTicket = rawTicket.length > 5 ? `#${rawTicket.slice(-5)}` : (rawTicket ? `#${rawTicket}` : '');
+            const grpTheme = (this._getOrderGroupTheme && this.nativeLines && this.nativeLines.size > 1)
+                ? this._getOrderGroupTheme(pos.ticket)
+                : null;
+            const orderPrefix = grpTheme && grpTheme.dot && shortTicket
+                ? `${grpTheme.dot} ${shortTicket} · `
+                : (shortTicket ? `${shortTicket} · ` : '');
             const label = isArmThreshold
-                ? `${this._getOrderTicketTag(pos)}⚡ Arm ${info.legLabel} ${info.arrow} ${pxStr}`
-                : `${this._getOrderTicketTag(pos)}🥷 Re-Hide ${info.legLabel} ${info.arrow}${countdown} ${pxStr}`;
+                ? `${orderPrefix}⚡ Arm ${info.legLabel} ${info.arrow} ${pxStr}`
+                : `${orderPrefix}🥷 Re-Hide ${info.legLabel} ${info.arrow}${countdown} ${pxStr}`;
             const tip = isArmThreshold
-                ? `Stealth Arm Trigger: Cross ${info.arrow} ${pxStr} enables real ${info.legLabel} on MT5 (dynamic volatility buffer ±${info.armDist.toFixed(info.decimals)})`
-                : `Stealth Re-Hide Trigger: Retreat ${info.arrow} ${pxStr} for 4s hides ${info.legLabel} off MT5 (buffer ±${info.rehideDist.toFixed(info.decimals)})`;
+                ? `${shortTicket ? `${shortTicket} ` : ''}Stealth Arm Trigger: Cross ${info.arrow} ${pxStr} enables real ${info.legLabel} on MT5 (dynamic volatility buffer ±${info.armDist.toFixed(info.decimals)})`
+                : `${shortTicket ? `${shortTicket} ` : ''}Stealth Re-Hide Trigger: Retreat ${info.arrow} ${pxStr} for 4s hides ${info.legLabel} off MT5 (buffer ±${info.rehideDist.toFixed(info.decimals)})`;
             const accent = isArmThreshold
                 ? (isTp ? '#0ea5e9' : '#f59e0b')
                 : '#8b5cf6';
@@ -8123,6 +8256,7 @@
             this._draggingTargetTicket = null;
             this._hoveredOrderTicket = null;
             this._hoveredLineTarget = null;
+            this._hoveredStealthTarget = null;
             this._hideLineHoverProjection();
             this._hideRRGuides();
             this._refreshOrderGroupHighlight();
