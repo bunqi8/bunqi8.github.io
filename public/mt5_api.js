@@ -26,6 +26,10 @@
             this._intentionalCloseTickets = new Set();
             this._accountPositionsMap = new Map();
             this._notifiedOrderEvents = this._loadNotifiedOrderEvents();
+            this._stealthEventsCacheKey = 'mt5_stealth_events_cache_v1';
+            this._stealthSeenIdsKey = 'mt5_stealth_seen_ids_v1';
+            this.stealthEventHistory = this._loadStealthEventHistory();
+            this.stealthEventsSeen = this._loadStealthSeenIds();
 
             try {
                 const cachedAccs = localStorage.getItem('mt5_accounts_cache');
@@ -6316,20 +6320,118 @@
             this._persistStealthTargetsCache();
 
             if (Array.isArray(msg.events)) {
-                msg.events.forEach(ev => {
-                    if (!ev || !ev.id) return;
-                    if (this.stealthEventsSeen.has(ev.id)) return;
-                    this.stealthEventsSeen.add(ev.id);
-                    try {
-                        window.dispatchEvent(new CustomEvent('mt5_stealth_event', { detail: ev }));
-                    } catch (_) {}
-                });
-                if (this.stealthEventsSeen.size > 200) {
-                    const keep = Array.from(this.stealthEventsSeen).slice(-100);
-                    this.stealthEventsSeen = new Set(keep);
-                }
+                this._mergeStealthEvents(msg.events, true);
             }
             this.notifyStealthListeners();
+        }
+
+        _loadStealthEventHistory() {
+            try {
+                const raw = localStorage.getItem(this._stealthEventsCacheKey || 'mt5_stealth_events_cache_v1');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) return parsed.filter(e => e && e.id).slice(-250);
+                }
+            } catch (_) {}
+            return [];
+        }
+
+        _loadStealthSeenIds() {
+            try {
+                const raw = localStorage.getItem(this._stealthSeenIdsKey || 'mt5_stealth_seen_ids_v1');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) return new Set(parsed.slice(-300));
+                }
+            } catch (_) {}
+            return new Set();
+        }
+
+        _persistStealthEvents() {
+            try {
+                localStorage.setItem(this._stealthEventsCacheKey || 'mt5_stealth_events_cache_v1', JSON.stringify((this.stealthEventHistory || []).slice(-250)));
+                localStorage.setItem(this._stealthSeenIdsKey || 'mt5_stealth_seen_ids_v1', JSON.stringify(Array.from(this.stealthEventsSeen || []).slice(-300)));
+            } catch (_) {}
+        }
+
+        _mergeStealthEvents(eventsList, emitNew = false) {
+            if (!Array.isArray(eventsList) || eventsList.length === 0) return;
+            if (!Array.isArray(this.stealthEventHistory)) this.stealthEventHistory = [];
+            if (!this.stealthEventsSeen) this.stealthEventsSeen = new Set();
+
+            const byId = new Map();
+            this.stealthEventHistory.forEach(e => {
+                if (e && e.id) byId.set(String(e.id), e);
+            });
+            let changed = false;
+            eventsList.forEach(ev => {
+                if (!ev || !ev.id) return;
+                const idStr = String(ev.id);
+                if (!byId.has(idStr)) {
+                    byId.set(idStr, ev);
+                    changed = true;
+                }
+                if (!this.stealthEventsSeen.has(idStr)) {
+                    this.stealthEventsSeen.add(idStr);
+                    changed = true;
+                    if (emitNew) {
+                        try {
+                            window.dispatchEvent(new CustomEvent('mt5_stealth_event', { detail: ev }));
+                        } catch (_) {}
+                    }
+                }
+            });
+            if (changed) {
+                this.stealthEventHistory = Array.from(byId.values())
+                    .sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0))
+                    .slice(-250);
+                if (this.stealthEventsSeen.size > 350) {
+                    this.stealthEventsSeen = new Set(Array.from(this.stealthEventsSeen).slice(-250));
+                }
+                this._persistStealthEvents();
+            }
+        }
+
+        getStealthLogs(ticket = null) {
+            const list = Array.isArray(this.stealthEventHistory) ? this.stealthEventHistory : [];
+            if (ticket == null) return [...list];
+            return list.filter(e => String(e.ticket) === String(ticket));
+        }
+
+        async fetchStealthLogs({ ticket = null, accountId = null, limit = 120 } = {}) {
+            const targetAcc = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetAcc);
+            if (!ep) return { success: false, logs: this.getStealthLogs(ticket) };
+
+            const payload = { action: 'get_stealth_logs', limit };
+            if (accountId) payload.account_id = String(accountId);
+            if (ticket != null) payload.ticket = Number(ticket);
+
+            try {
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (sock && sock.readyState === WebSocket.OPEN) {
+                    const wsRes = await this.wsRequest(ep.id, payload, 4000);
+                    if (wsRes && wsRes.success && Array.isArray(wsRes.logs)) {
+                        this._mergeStealthEvents(wsRes.logs, false);
+                        return { ...wsRes, logs: this.getStealthLogs(ticket) };
+                    }
+                }
+            } catch (_) {}
+
+            if (!ep.url) return { success: false, logs: this.getStealthLogs(ticket) };
+            try {
+                const qs = new URLSearchParams();
+                if (accountId) qs.set('account_id', String(accountId));
+                if (ticket != null) qs.set('ticket', String(ticket));
+                qs.set('limit', String(limit || 120));
+                const res = await fetch(`${ep.url}/api/stealth_logs?${qs.toString()}`, { headers: this.getReqHeaders(ep) });
+                const data = await res.json();
+                if (data && data.success && Array.isArray(data.logs)) {
+                    this._mergeStealthEvents(data.logs, false);
+                    return { ...data, logs: this.getStealthLogs(ticket) };
+                }
+            } catch (_) {}
+            return { success: false, logs: this.getStealthLogs(ticket) };
         }
 
         async fetchStealthTargets(accountId = null) {

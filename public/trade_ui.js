@@ -314,9 +314,39 @@
                 window.addEventListener('mt5_stealth_event', (e) => {
                     const ev = e && e.detail;
                     if (!ev || !ev.message) return;
-                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
-                        const kind = ev.event === 'sl_gap_warning' ? 'error' : 'success';
-                        window.FyersAPI.showToast(`🥷 ${ev.message}`, kind);
+                    const evName = String(ev.event || '');
+                    const labelMap = {
+                        tp_armed: 'Stealth TP Armed',
+                        tp_rehidden: 'Stealth TP Disarmed',
+                        sl_armed: 'Stealth SL Armed',
+                        sl_rehidden: 'Stealth SL Disarmed',
+                        tp_hidden: 'Stealth TP Hidden',
+                        sl_hidden: 'Stealth SL Hidden',
+                        tp_gapped_closed: 'Stealth TP Closed',
+                        sl_gap_warning: 'Stealth SL Gap',
+                        sl_restored: 'Stealth SL Restored',
+                        tp_arm_failed: 'Stealth TP Arm Err',
+                        sl_arm_failed: 'Stealth SL Arm Err',
+                        rule_set: 'Stealth Rule',
+                        rule_removed: 'Stealth Rule',
+                        rule_closed: 'Stealth Closed',
+                    };
+                    const title = labelMap[evName] || 'Stealth Event';
+                    const isErr = evName.includes('fail') || evName.includes('gap_warning');
+                    const statusLabel = isErr ? 'Warning' : 'Success';
+                    const accObj = (window.MT5API && Array.isArray(window.MT5API.accounts))
+                        ? window.MT5API.accounts.find(a => String(a.id) === String(ev.account_id))
+                        : null;
+                    const brokerName = accObj ? (accObj.label || accObj.name || `MT5 ${accObj.login || ''}`.trim()) : 'MT5 Bridge';
+                    this.logActivity(title, `#${ev.ticket || ''} ${ev.symbol || ''} — ${ev.message}`.trim(), brokerName, statusLabel);
+
+                    const toastEvents = new Set([
+                        'tp_armed', 'tp_rehidden', 'sl_armed', 'sl_rehidden',
+                        'tp_gapped_closed', 'sl_gap_warning', 'sl_restored', 'tp_arm_failed', 'sl_arm_failed'
+                    ]);
+                    if (toastEvents.has(evName) && window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        const kind = isErr ? 'error' : 'success';
+                        window.FyersAPI.showToast(`🥷 #${ev.ticket || ''} ${ev.message}`, kind);
                     }
                     this._renderStealthGapBanner();
                 });
@@ -7561,7 +7591,8 @@
             // 0 = Solid (MT5 broker TP), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
             const desiredTpStyle = tpMode === 'hidden' ? 1 : (tpMode === 'armed' ? 2 : 0);
             const desiredTpColor = tpMode === 'hidden' ? '#0d9488' : '#089981';
-            const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist})` : '';
+            const volSrcHint = (sRule && sRule.vol_source) ? ` · ${sRule.vol_source}` : '';
+            const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist}${volSrcHint})` : '';
             const tpTip = tpMode === 'hidden'
                 ? `🥷 Stealth Hidden TP — NOT on MT5 broker yet${armHint} · Drag to move · Double-click to edit`
                 : (tpMode === 'armed'
@@ -7948,6 +7979,7 @@
                 targetPrice: targetPx,
                 armDist,
                 rehideDist,
+                volSource: (sRule && sRule.vol_source) ? String(sRule.vol_source) : 'hybrid',
                 arrow,
                 remainingSec,
                 decimals,
@@ -8089,8 +8121,8 @@
                 ? `${orderPrefix}⚡ Arm ${info.legLabel} ${info.arrow} ${pxStr}`
                 : `${orderPrefix}🥷 Re-Hide ${info.legLabel} ${info.arrow}${countdown} ${pxStr}`;
             const tip = isArmThreshold
-                ? `${shortTicket ? `${shortTicket} ` : ''}Stealth Arm Trigger: Cross ${info.arrow} ${pxStr} enables real ${info.legLabel} on MT5 (dynamic volatility buffer ±${info.armDist.toFixed(info.decimals)})`
-                : `${shortTicket ? `${shortTicket} ` : ''}Stealth Re-Hide Trigger: Retreat ${info.arrow} ${pxStr} for 4s hides ${info.legLabel} off MT5 (buffer ±${info.rehideDist.toFixed(info.decimals)})`;
+                ? `${shortTicket ? `${shortTicket} ` : ''}Stealth Arm Trigger: Cross ${info.arrow} ${pxStr} enables real ${info.legLabel} on MT5 (buffer ±${info.armDist.toFixed(info.decimals)} · ${info.volSource || 'hybrid'})`
+                : `${shortTicket ? `${shortTicket} ` : ''}Stealth Re-Hide Trigger: Retreat ${info.arrow} ${pxStr} for 4s hides ${info.legLabel} off MT5 (buffer ±${info.rehideDist.toFixed(info.decimals)} · ${info.volSource || 'hybrid'})`;
             const accent = isArmThreshold
                 ? (isTp ? '#0ea5e9' : '#f59e0b')
                 : '#8b5cf6';
@@ -8420,6 +8452,14 @@
                             </div>
                         </div>
 
+                        <div id="tv-prot-stealth-logs-wrap" style="margin-top: 2px; padding: 8px 10px; border: 1px solid rgba(13,148,136,0.35); border-radius: 6px; background: rgba(13,148,136,0.05);">
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px;">
+                                <span style="font-size: 11px; font-weight: 700; color: #0d9488;">🥷 Stealth Arm / Disarm History (#${pos.ticket})</span>
+                                <span id="tv-prot-stealth-vol" style="font-size: 10px; color: ${theme.textMuted};"></span>
+                            </div>
+                            <div id="tv-prot-stealth-logs" style="max-height: 110px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; font-size: 10.5px;"></div>
+                        </div>
+
                         <div style="display: flex; gap: 8px; margin-top: 4px;">
                             <button type="button" id="tv-prot-cancel" style="flex: 1; padding: 7px; background: transparent; border: 1px solid ${theme.border}; border-radius: 4px; color: ${theme.text}; font-weight: 600; cursor: pointer;">Cancel</button>
                             <button type="button" id="tv-prot-save" style="flex: 1.3; padding: 7px; background: #2962ff; border: none; border-radius: 4px; color: #fff; font-weight: 700; cursor: pointer;">Save Protection</button>
@@ -8520,6 +8560,46 @@
 
             modal.querySelector('#tv-prot-close').onclick = close;
             modal.querySelector('#tv-prot-cancel').onclick = close;
+
+            const renderModalStealthLogs = (logs) => {
+                const logsBox = modal.querySelector('#tv-prot-stealth-logs');
+                const volTag = modal.querySelector('#tv-prot-stealth-vol');
+                const wrap = modal.querySelector('#tv-prot-stealth-logs-wrap');
+                const sRuleCur = this._getStealthRuleForPos(pos);
+                if (volTag) {
+                    volTag.textContent = (sRuleCur && sRuleCur.arm_dist)
+                        ? `buf ±${sRuleCur.arm_dist} (${sRuleCur.vol_source || 'hybrid'})`
+                        : '';
+                }
+                const list = Array.isArray(logs) ? [...logs].reverse() : [];
+                if (wrap && !sRuleCur && list.length === 0) {
+                    wrap.style.display = 'none';
+                    return;
+                }
+                if (wrap) wrap.style.display = 'block';
+                if (!logsBox) return;
+                if (list.length === 0) {
+                    logsBox.innerHTML = `<span style="color:${theme.textMuted};">No arm/disarm transitions recorded yet for #${pos.ticket}.</span>`;
+                    return;
+                }
+                logsBox.innerHTML = list.slice(0, 30).map(ev => {
+                    const tsMs = Number(ev.ts || 0) * 1000;
+                    const tStr = tsMs > 0 ? new Date(tsMs).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--:--:--';
+                    const eName = String(ev.event || '');
+                    const col = eName.includes('armed') ? '#089981' : (eName.includes('rehidden') ? '#8b5cf6' : (eName.includes('fail') || eName.includes('gap') ? '#f23645' : theme.textMuted));
+                    return `<div style="display:flex;gap:6px;align-items:flex-start;line-height:1.3;border-bottom:1px solid ${theme.border};padding-bottom:2px;">
+                        <span style="color:${theme.textMuted};font-variant-numeric:tabular-nums;flex-shrink:0;">${tStr}</span>
+                        <span style="color:${col};font-weight:700;flex-shrink:0;">[${ev.leg || 'RULE'}]</span>
+                        <span style="color:${theme.text};word-break:break-word;">${ev.message || eName}</span>
+                    </div>`;
+                }).join('');
+            };
+            renderModalStealthLogs(window.MT5API && typeof window.MT5API.getStealthLogs === 'function' ? window.MT5API.getStealthLogs(pos.ticket) : []);
+            if (window.MT5API && typeof window.MT5API.fetchStealthLogs === 'function') {
+                window.MT5API.fetchStealthLogs({ ticket: pos.ticket, accountId: pos.account_id, limit: 80 })
+                    .then(res => { if (modal.style.display !== 'none') renderModalStealthLogs(res && res.logs); })
+                    .catch(() => {});
+            }
             modal.querySelector('#tv-prot-save').onclick = async () => {
                 const saveBtn = modal.querySelector('#tv-prot-save');
                 const newTp = parseFloat(modal.querySelector('#tv-prot-tp-in').value) || 0;
@@ -11488,35 +11568,81 @@
 
         // --- Activity Log Tab ---
         renderActivityLogTable(theme) {
+            const subTab = this._activitySubFilter === 'stealth' ? 'stealth' : 'journal';
+            const stealthLogs = (window.MT5API && typeof window.MT5API.getStealthLogs === 'function')
+                ? [...window.MT5API.getStealthLogs()].reverse()
+                : [];
             return `
                 <div style="padding: 12px 16px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                        <span style="font-size: 12px; font-weight: 700; color: ${theme.text};">Live Audit & Execution Journal (${this.activityLogs.length})</span>
-                        <button id="tv-btn-clear-logs" type="button" style="background: transparent; border: 1px solid ${theme.border}; border-radius: 4px; padding: 2px 8px; font-size: 10.5px; color: ${theme.textMuted}; cursor: pointer;">Clear Logs</button>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; flex-wrap: wrap;">
+                        <div style="display: inline-flex; align-items: center; gap: 6px;">
+                            <button type="button" class="tv-activity-sub-btn" data-sub="journal" style="background: ${subTab === 'journal' ? '#2962ff' : 'transparent'}; color: ${subTab === 'journal' ? '#fff' : theme.textMuted}; border: 1px solid ${subTab === 'journal' ? '#2962ff' : theme.border}; border-radius: 4px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;">Journal (${this.activityLogs.length})</button>
+                            <button type="button" class="tv-activity-sub-btn" data-sub="stealth" style="background: ${subTab === 'stealth' ? '#0d9488' : 'transparent'}; color: ${subTab === 'stealth' ? '#fff' : theme.textMuted}; border: 1px solid ${subTab === 'stealth' ? '#0d9488' : theme.border}; border-radius: 4px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer;">🥷 Stealth Arm / Disarm (${stealthLogs.length})</button>
+                        </div>
+                        <div style="display: inline-flex; align-items: center; gap: 6px;">
+                            ${subTab === 'stealth'
+                                ? `<button id="tv-btn-refresh-stealth-logs" type="button" style="background: transparent; border: 1px solid #0d9488; border-radius: 4px; padding: 2px 8px; font-size: 10.5px; font-weight: 600; color: #0d9488; cursor: pointer;">↻ Sync Server Logs</button>`
+                                : `<button id="tv-btn-clear-logs" type="button" style="background: transparent; border: 1px solid ${theme.border}; border-radius: 4px; padding: 2px 8px; font-size: 10.5px; color: ${theme.textMuted}; cursor: pointer;">Clear Logs</button>`}
+                        </div>
                     </div>
 
-                    <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 11.5px; white-space: nowrap;">
-                        <thead>
-                            <tr style="height: 30px; border-bottom: 1px solid ${theme.border}; color: ${theme.textMuted}; font-weight: 500;">
-                                <th style="width: 160px;">Time</th>
-                                <th style="width: 140px;">Event</th>
-                                <th style="width: 120px;">Broker</th>
-                                <th>Details</th>
-                                <th style="width: 90px; text-align: center;">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${this.activityLogs.map(l => `
-                                <tr style="height: 34px; border-bottom: 1px solid #f0f3fa;">
-                                    <td style="color: ${theme.textMuted};">${l.time}</td>
-                                    <td style="font-weight: 600; color: ${theme.text};">${l.event}</td>
-                                    <td><span style="background: #eef3ff; color: #2962ff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${l.broker}</span></td>
-                                    <td style="color: ${theme.text};">${l.details}</td>
-                                    <td style="text-align: center;"><span style="color: #089981; font-weight: 700; font-size: 11px;">${l.status}</span></td>
+                    ${subTab === 'stealth' ? `
+                        <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 11.5px; white-space: nowrap;">
+                            <thead>
+                                <tr style="height: 30px; border-bottom: 1px solid ${theme.border}; color: ${theme.textMuted}; font-weight: 500;">
+                                    <th style="width: 145px;">Time</th>
+                                    <th style="width: 95px;">Ticket</th>
+                                    <th style="width: 90px;">Symbol</th>
+                                    <th style="width: 120px;">Transition</th>
+                                    <th style="width: 85px;">Vol Source</th>
+                                    <th>Details</th>
                                 </tr>
-                            `).join('')}
-                        </tbody>
-                    </table>
+                            </thead>
+                            <tbody>
+                                ${stealthLogs.length === 0 ? `
+                                    <tr><td colspan="6" style="padding: 16px; text-align: center; color: ${theme.textMuted};">No stealth arm/disarm logs loaded yet — click ↻ Sync Server Logs.</td></tr>
+                                ` : stealthLogs.map(ev => {
+                                    const tsMs = Number(ev.ts || 0) * 1000;
+                                    const tStr = tsMs > 0 ? new Date(tsMs).toLocaleString([], { month: 'short', day: '2-digit', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+                                    const eName = String(ev.event || '');
+                                    const badgeCol = eName.includes('armed') ? '#089981' : (eName.includes('rehidden') ? '#8b5cf6' : (eName.includes('fail') || eName.includes('gap') ? '#f23645' : '#0d9488'));
+                                    return `
+                                        <tr style="height: 32px; border-bottom: 1px solid ${theme.border};">
+                                            <td style="color: ${theme.textMuted}; font-variant-numeric: tabular-nums;">${tStr}</td>
+                                            <td style="font-weight: 700; color: ${theme.text}; font-variant-numeric: tabular-nums;">#${ev.ticket || ''}</td>
+                                            <td style="color: ${theme.text}; font-weight: 600;">${ev.symbol || ''}</td>
+                                            <td><span style="background: rgba(128,128,128,0.12); color: ${badgeCol}; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${eName}</span></td>
+                                            <td style="color: ${theme.textMuted}; font-size: 10.5px;">${ev.vol_source || '-'}</td>
+                                            <td style="color: ${theme.text}; white-space: normal;">${ev.message || ''}</td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    ` : `
+                        <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 11.5px; white-space: nowrap;">
+                            <thead>
+                                <tr style="height: 30px; border-bottom: 1px solid ${theme.border}; color: ${theme.textMuted}; font-weight: 500;">
+                                    <th style="width: 160px;">Time</th>
+                                    <th style="width: 140px;">Event</th>
+                                    <th style="width: 120px;">Broker</th>
+                                    <th>Details</th>
+                                    <th style="width: 90px; text-align: center;">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${this.activityLogs.map(l => `
+                                    <tr style="height: 34px; border-bottom: 1px solid #f0f3fa;">
+                                        <td style="color: ${theme.textMuted};">${l.time}</td>
+                                        <td style="font-weight: 600; color: ${theme.text};">${l.event}</td>
+                                        <td><span style="background: #eef3ff; color: #2962ff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${l.broker}</span></td>
+                                        <td style="color: ${theme.text};">${l.details}</td>
+                                        <td style="text-align: center;"><span style="color: ${l.status === 'Warning' ? '#f59e0b' : '#089981'}; font-weight: 700; font-size: 11px;">${l.status}</span></td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    `}
                 </div>
             `;
         }
@@ -11699,6 +11825,34 @@
                             this.logActivity('Account Reset', 'Reset Paper Trading to $100,000.00');
                             this.renderBottomTradingPanel();
                         }
+                    }
+                };
+            }
+
+            // Activity sub-tab toggle & Stealth server sync
+            panel.querySelectorAll('.tv-activity-sub-btn').forEach(btn => {
+                btn.onclick = () => {
+                    this._activitySubFilter = btn.getAttribute('data-sub') || 'journal';
+                    this.renderBottomTradingPanel();
+                    if (this._activitySubFilter === 'stealth' && window.MT5API && typeof window.MT5API.fetchStealthLogs === 'function') {
+                        window.MT5API.fetchStealthLogs({ limit: 150 }).then(() => {
+                            if (this.isBottomPanelOpen && this.bottomActiveTab === 'activity' && this._activitySubFilter === 'stealth') {
+                                this.renderBottomTradingPanel();
+                            }
+                        }).catch(() => {});
+                    }
+                };
+            });
+            const syncStealthLogsBtn = panel.querySelector('#tv-btn-refresh-stealth-logs');
+            if (syncStealthLogsBtn) {
+                syncStealthLogsBtn.onclick = () => {
+                    if (window.MT5API && typeof window.MT5API.fetchStealthLogs === 'function') {
+                        syncStealthLogsBtn.textContent = 'Syncing…';
+                        window.MT5API.fetchStealthLogs({ limit: 150 }).then(() => {
+                            this.renderBottomTradingPanel();
+                        }).catch(() => {
+                            this.renderBottomTradingPanel();
+                        });
                     }
                 };
             }
