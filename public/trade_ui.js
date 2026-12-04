@@ -2756,29 +2756,40 @@
                     try { if (data.line) data.line.remove(); } catch (_) {}
                     try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
                     try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                    try { if (data.dynSlLine) data.dynSlLine.remove(); } catch (_) {}
+                    try { if (data.projTpLine) data.projTpLine.remove(); } catch (_) {}
                     try { if (data.tpDecoyLine) data.tpDecoyLine.remove(); } catch (_) {}
                     try { if (data.slDecoyLine) data.slDecoyLine.remove(); } catch (_) {}
+                    try { if (data.dynSlDecoyLine) data.dynSlDecoyLine.remove(); } catch (_) {}
                     this.nativeOrderLines.delete(ticket);
                 }
             }
 
-            // Create/update pending order lines + inline TP/SL lines
+            // Create/update pending order lines + inline TP/SL/Dynamic SL lines
             for (const ord of symOrders) {
                 let data = this.nativeOrderLines.get(ord.ticket);
                 if (!data) {
                     data = {
+                        isPendingOrderData: true,
                         line: null,
                         tpLine: null,
                         slLine: null,
+                        dynSlLine: null,
+                        projTpLine: null,
                         tpDecoyLine: null,
                         slDecoyLine: null,
+                        dynSlDecoyLine: null,
                         ord: ord,
                         creating: false,
                         creatingTp: false,
                         creatingSl: false,
+                        creatingDynSl: false,
+                        creatingProjTp: false,
                         configured: false,
                         tpConfigured: false,
                         slConfigured: false,
+                        dynSlConfigured: false,
+                        projTpConfigured: false,
                         destroyed: false,
                         lastPrice: null,
                         lastLots: null,
@@ -2795,13 +2806,25 @@
                         lastSlLineStyle: null,
                         lastSlTooltip: null,
                         lastSlThemeDark: undefined,
+                        lastDynSl: null,
+                        lastDynSlText: null,
+                        lastDynSlLots: null,
+                        lastDynThemeDark: undefined,
+                        lastProjTp: null,
+                        lastProjTpText: null,
+                        lastProjTpLots: null,
+                        lastProjTpSameAsTrig: null,
+                        lastProjTpThemeDark: undefined,
                         pendingTpPrice: null,
                         pendingSlPrice: null,
+                        pendingDynSlPrice: null,
                         pendingTpCancel: false,
-                        pendingSlCancel: false
+                        pendingSlCancel: false,
+                        pendingDynSlCancel: false
                     };
                     this.nativeOrderLines.set(ord.ticket, data);
                 } else {
+                    data.isPendingOrderData = true;
                     data.ord = ord;
                 }
 
@@ -2896,6 +2919,97 @@
                     data.lastSlText = null;
                     data.lastSlLots = null;
                     data.lastSlThemeDark = undefined;
+                }
+
+                // Pending order Dynamic (Candle-Close) Stop Loss line
+                const ordPosLike = this._asPositionLikeForOrd(ord);
+                const ordDynRule = this._getDynamicSlRuleForPos(ordPosLike);
+                const ordLiveDynPrice = ordDynRule ? Number(ordDynRule.trigger_price || 0) : 0;
+                const candOrdDynSl = data.pendingDynSlCancel
+                    ? ordLiveDynPrice
+                    : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : ordLiveDynPrice);
+                if (candOrdDynSl > 0) {
+                    if (!data.dynSlLine && !data.creatingDynSl) {
+                        data.creatingDynSl = true;
+                        chart.createOrderLine().then(dynLine => {
+                            data.creatingDynSl = false;
+                            if (!dynLine) return;
+                            const latestOrd = data.ord || ord;
+                            const latestOrdLike = this._asPositionLikeForOrd(latestOrd);
+                            const latestDynRule = this._getDynamicSlRuleForPos(latestOrdLike);
+                            const latestLive = latestDynRule ? Number(latestDynRule.trigger_price || 0) : 0;
+                            const latestCandDyn = data.pendingDynSlCancel
+                                ? latestLive
+                                : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : latestLive);
+                            if (data.destroyed || epoch !== this._lineEpoch || this.nativeOrderLines.get(ord.ticket) !== data || !(latestCandDyn > 0)) {
+                                try { dynLine.remove(); } catch (_) {}
+                                return;
+                            }
+                            this._markLineNonPersistent(dynLine);
+                            data.dynSlLine = dynLine;
+                            this.applyDynSlOrderProperties(dynLine, latestOrdLike, data, latestDynRule);
+                        }).catch(() => { data.creatingDynSl = false; });
+                    } else if (data.dynSlLine) {
+                        this.applyDynSlOrderProperties(data.dynSlLine, ordPosLike, data, ordDynRule);
+                    }
+                } else if (data.dynSlLine) {
+                    try { data.dynSlLine.remove(); } catch (_) {}
+                    data.dynSlLine = null;
+                    data.dynSlConfigured = false;
+                    data.lastDynSl = null;
+                    data.lastDynSlText = null;
+                    data.lastDynSlLots = null;
+                    data.lastDynThemeDark = undefined;
+                }
+
+                // Pending order Projected Next-TP preview while configuring Dynamic SL
+                const activePendForOrd = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(ord.ticket))
+                    ? this._pendingTargetConfirm
+                    : null;
+                const ordProjInfo = this._resolveProjectedDynTp(ordPosLike, ordDynRule, activePendForOrd);
+                const candOrdProjTp = (ordProjInfo && ordProjInfo.mode === 'known_price' && ordProjInfo.price > 0) ? ordProjInfo.price : 0;
+                const isConfirmOrdDyn = Boolean(
+                    activePendForOrd &&
+                    activePendForOrd.status !== 'done' &&
+                    !activePendForOrd.isDelete &&
+                    Number(activePendForOrd.nextPrice || 0) > 0 &&
+                    (activePendForOrd.actionType === 'modify_dyn_sl' || activePendForOrd.slMode === 'dyn')
+                );
+                if (candOrdProjTp > 0 && isConfirmOrdDyn) {
+                    if (!data.projTpLine && !data.creatingProjTp) {
+                        data.creatingProjTp = true;
+                        chart.createOrderLine().then(projLine => {
+                            data.creatingProjTp = false;
+                            if (!projLine) return;
+                            const latestOrd = data.ord || ord;
+                            const latestOrdLike = this._asPositionLikeForOrd(latestOrd);
+                            const latestRule = this._getDynamicSlRuleForPos(latestOrdLike);
+                            const latestPend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(latestOrd.ticket))
+                                ? this._pendingTargetConfirm
+                                : null;
+                            const latestProj = this._resolveProjectedDynTp(latestOrdLike, latestRule, latestPend);
+                            const latestPx = (latestProj && latestProj.mode === 'known_price' && latestProj.price > 0) ? latestProj.price : 0;
+                            const stillConf = Boolean(latestPend && latestPend.status !== 'done' && !latestPend.isDelete && Number(latestPend.nextPrice || 0) > 0 && (latestPend.actionType === 'modify_dyn_sl' || latestPend.slMode === 'dyn'));
+                            if (data.destroyed || epoch !== this._lineEpoch || this.nativeOrderLines.get(ord.ticket) !== data || !(latestPx > 0 && stillConf)) {
+                                try { projLine.remove(); } catch (_) {}
+                                return;
+                            }
+                            this._markLineNonPersistent(projLine);
+                            data.projTpLine = projLine;
+                            this.applyProjTpOrderProperties(projLine, latestOrdLike, data, latestProj);
+                        }).catch(() => { data.creatingProjTp = false; });
+                    } else if (data.projTpLine) {
+                        this.applyProjTpOrderProperties(data.projTpLine, ordPosLike, data, ordProjInfo);
+                    }
+                } else if (data.projTpLine) {
+                    try { data.projTpLine.remove(); } catch (_) {}
+                    data.projTpLine = null;
+                    data.projTpConfigured = false;
+                    data.lastProjTp = null;
+                    data.lastProjTpText = null;
+                    data.lastProjTpLots = null;
+                    data.lastProjTpSameAsTrig = null;
+                    data.lastProjTpThemeDark = undefined;
                 }
             }
 
@@ -4990,6 +5104,12 @@
                         this._openPendingTargetPriceEditor(data, data.ord, 'sl', data.slLine);
                         return;
                     }
+                    if (hitsAdapter(data.dynSlLine)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._openPendingTargetPriceEditor(data, data.ord, 'dyn_sl', data.dynSlLine);
+                        return;
+                    }
                     if (hitsAdapter(data.line)) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -5988,10 +6108,26 @@
                             try { lineObj.setText(txt); } catch (_) {}
                         }
                     } else {
+                        const activePend = this._pendingTargetConfirm;
+                        const isEditingDynSafetyHard = Boolean(
+                            activePend &&
+                            String(activePend.ticket) === String(curOrd.ticket) &&
+                            (activePend.slMode === 'dyn' || activePend.actionType === 'modify_dyn_sl')
+                        );
                         data.pendingSlCancel = false;
                         data.pendingSlPrice = nextPrice;
                         data.lastSl = rawPrice;
-                        const txt = this._formatPendingTargetText(curOrd, 'sl', nextPrice, data);
+                        if (isEditingDynSafetyHard) {
+                            activePend.dynHardSl = nextPrice;
+                            activePend._hardSlUserEdited = true;
+                            activePend.statusText = '';
+                            const hIn = document.getElementById('tv-dyn-hardsl-input');
+                            if (hIn) hIn.value = nextPrice.toFixed(activePend.decimals || decimals);
+                        }
+                        const ordPosLikeDyn = this._asPositionLikeForOrd(curOrd);
+                        const txt = isEditingDynSafetyHard
+                            ? `${this._getOrderTicketTag(ordPosLikeDyn)}${activePend.dynStealth ? '🥷 Hid ' : ''}Safety SL ${(this._estimatePositionPnlAtPrice(ordPosLikeDyn, nextPrice) > 0.004 ? '+' : '-')}$${Math.abs(this._estimatePositionPnlAtPrice(ordPosLikeDyn, nextPrice)).toFixed(2)}`
+                            : this._formatPendingTargetText(curOrd, 'sl', nextPrice, data);
                         if (data.lastSlText !== txt) {
                             data.lastSlText = txt;
                             try { lineObj.setText(txt); } catch (_) {}
@@ -6012,10 +6148,17 @@
                         activePend._activePendField = targetType;
                     }
 
-                    const ordPosLike = this._asPositionLikeForOrd(curOrd, (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket))
-                        ? { price: activePend.nextPrice > 0 ? activePend.nextPrice : curOrd.price, lots: activePend.nextLots > 0 ? activePend.nextLots : curOrd.lots }
-                        : {});
-                    this._renderRRGuides(data, ordPosLike, targetType, nextPrice, { lineObj, clickable: false });
+                    const skipRrForDyn = Boolean(
+                        activePend &&
+                        String(activePend.ticket) === String(curOrd.ticket) &&
+                        (activePend.slMode === 'dyn' || activePend.actionType === 'modify_dyn_sl')
+                    );
+                    if (!skipRrForDyn) {
+                        const ordPosLike = this._asPositionLikeForOrd(curOrd, (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket))
+                            ? { price: activePend.nextPrice > 0 ? activePend.nextPrice : curOrd.price, lots: activePend.nextLots > 0 ? activePend.nextLots : curOrd.lots }
+                            : {});
+                        this._renderRRGuides(data, ordPosLike, targetType, nextPrice, { lineObj, clickable: false });
+                    }
                 }
             }
 
@@ -6028,16 +6171,23 @@
             this._hideLineHoverProjection();
         }
 
-        _openPendingTargetPriceEditor(data, fallbackOrd, targetType, lineObj) {
+        _openPendingTargetPriceEditor(data, fallbackOrd, targetType, lineObj, opts = {}) {
             const curOrd = (data && data.ord) ? data.ord : fallbackOrd;
             if (!curOrd || !data) return;
+            const curPosLike = this._asPositionLikeForOrd(curOrd);
+            const isDynEdit = targetType === 'dyn_sl';
             const isTpEdit = targetType === 'tp';
             const decimals = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
-            const prevPrice = isTpEdit ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0);
-            const currentVal = isTpEdit
-                ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
-                : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice);
-            const key = `${curOrd.ticket}:pend:${targetType}`;
+            const dynRule = this._getDynamicSlRuleForPos(curPosLike);
+            const prevPrice = isDynEdit
+                ? (dynRule ? Number(dynRule.trigger_price || 0) : 0)
+                : (isTpEdit ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0));
+            const currentVal = isDynEdit
+                ? (data.pendingDynSlPrice > 0 ? data.pendingDynSlPrice : (opts.seedTriggerPrice > 0 ? Number(opts.seedTriggerPrice) : prevPrice))
+                : (isTpEdit
+                    ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
+                    : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice));
+            const key = isDynEdit ? `${curOrd.ticket}:dyn_sl` : `${curOrd.ticket}:pend:${targetType}`;
 
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
@@ -6048,6 +6198,50 @@
             }
 
             const startPrice = currentVal > 0 ? currentVal : prevPrice;
+            const defTf = this._getDefaultDynamicSlTimeframe(curPosLike);
+            const initDynStealth = opts.seedStealth !== undefined
+                ? Boolean(opts.seedStealth)
+                : this._resolveInitialPendingStealth(curOrd, 'sl');
+            const existingHardSl = Number(curOrd.sl || 0);
+            const hardLocked = this._isCustomHardSlLocked(curPosLike);
+
+            if (isDynEdit) {
+                const resolvedHard = startPrice > 0
+                    ? this._resolveSafetyHardSlForDyn(curPosLike, startPrice, { _hardSlUserEdited: hardLocked })
+                    : existingHardSl;
+                this._pendingTargetConfirm = {
+                    actionType: 'modify_dyn_sl',
+                    key,
+                    ticket: curOrd.ticket,
+                    ord: curOrd,
+                    data,
+                    fallbackPos: curPosLike,
+                    lineObj: (data.dynSlLine && (!data.dynSlLine._line || !data.dynSlLine._line._removed)) ? data.dynSlLine : (lineObj || null),
+                    field: 'dyn_sl',
+                    isTpEdit: false,
+                    prevPrice,
+                    nextPrice: startPrice,
+                    mode: 'edit',
+                    status: 'idle',
+                    statusText: '',
+                    isDraft: !(prevPrice > 0),
+                    decimals,
+                    slMode: 'dyn',
+                    dynStealth: initDynStealth,
+                    dynTf: (dynRule && dynRule.timeframe) ? dynRule.timeframe : defTf.timeframe,
+                    dynTfSource: defTf.source,
+                    dynExitMode: (dynRule && dynRule.exit_mode) ? dynRule.exit_mode : 'market',
+                    dynExitPreset: (dynRule && dynRule.exit_preset) ? dynRule.exit_preset : 'last_candle_close',
+                    dynExitPrice: (dynRule && dynRule.exit_price) ? Number(dynRule.exit_price) : 0,
+                    dynWickTrail: dynRule ? (dynRule.wick_trail !== false) : true,
+                    dynHardSl: resolvedHard,
+                    _hardSlUserEdited: hardLocked
+                };
+                this._syncDynSlConfirmChartLines(this._pendingTargetConfirm);
+                this._renderTargetConfirmBar();
+                return;
+            }
+
             const initHide = this._resolveInitialPendingStealth(curOrd, targetType);
 
             this._pendingTargetConfirm = {
@@ -6056,7 +6250,7 @@
                 ticket: curOrd.ticket,
                 ord: curOrd,
                 data,
-                fallbackPos: this._asPositionLikeForOrd(curOrd),
+                fallbackPos: curPosLike,
                 lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
                 field: targetType,
                 isTpEdit,
@@ -6067,7 +6261,19 @@
                 status: 'idle',
                 statusText: '',
                 isDraft: !(prevPrice > 0),
-                decimals
+                decimals,
+                slMode: 'hard',
+                dynStealth: initDynStealth,
+                dynTf: (dynRule && dynRule.timeframe) ? dynRule.timeframe : defTf.timeframe,
+                dynTfSource: defTf.source,
+                dynExitMode: (dynRule && dynRule.exit_mode) ? dynRule.exit_mode : 'market',
+                dynExitPreset: (dynRule && dynRule.exit_preset) ? dynRule.exit_preset : 'last_candle_close',
+                dynExitPrice: (dynRule && dynRule.exit_price) ? Number(dynRule.exit_price) : 0,
+                dynWickTrail: dynRule ? (dynRule.wick_trail !== false) : true,
+                dynHardSl: (!isTpEdit && startPrice > 0)
+                    ? this._resolveSafetyHardSlForDyn(curPosLike, startPrice, null)
+                    : (existingHardSl > 0 ? existingHardSl : 0),
+                _hardSlUserEdited: !isTpEdit && hardLocked
             };
             this._renderTargetConfirmBar();
             this.syncNativeChartLines();
@@ -6085,9 +6291,32 @@
             const prevPrice = isTpEdit ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0);
             const rawNext = isTpEdit ? tp : sl;
             const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curOrd.symbol || this.currentSymbol);
+            const curPosLike = this._asPositionLikeForOrd(curOrd);
+
+            // If user is currently configuring Dynamic SL and drags the Safety Hard SL line, update dynHardSl in-place
+            const curPend = this._pendingTargetConfirm;
+            if (!isTpEdit && nextPrice > 0 && curPend && curPend.status === 'idle' &&
+                String(curPend.ticket) === String(curOrd.ticket) &&
+                (curPend.slMode === 'dyn' || curPend.actionType === 'modify_dyn_sl')) {
+                curPend.dynHardSl = nextPrice;
+                curPend._hardSlUserEdited = true;
+                curPend.statusText = '';
+                data.pendingSlCancel = false;
+                data.pendingSlPrice = nextPrice;
+                if (lineObj && !data.destroyed) {
+                    const pnl = this._estimatePositionPnlAtPrice(curPosLike, nextPrice);
+                    const sTxt = `${this._getOrderTicketTag(curPosLike)}${curPend.dynStealth ? '🥷 Hid ' : ''}Safety SL ${(pnl > 0.004 ? '+' : '-')}$${Math.abs(pnl).toFixed(2)}`;
+                    data.lastSl = nextPrice;
+                    data.lastSlText = sTxt;
+                    try { lineObj.setText(sTxt); } catch (_) {}
+                }
+                this._syncDynSlConfirmChartLines(curPend);
+                this._renderTargetConfirmBar();
+                return;
+            }
 
             // If full pending-order inline bar is open for this ticket, keep it open with synced TP/SL
-            const activePend = this._pendingTargetConfirm;
+            const activePend = curPend;
             if (nextPrice > 0 && activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket) && activePend.status === 'idle') {
                 if (isTpEdit) {
                     activePend.nextTp = nextPrice;
@@ -6171,6 +6400,11 @@
             }
 
             const initHide = this._resolveInitialPendingStealth(curOrd, field);
+            const defTf = this._getDefaultDynamicSlTimeframe(curPosLike);
+            const existingDynRule = this._getDynamicSlRuleForPos(curPosLike);
+            const existingHardSl = Number(curOrd.sl || 0);
+            const hardSlLocked = this._isCustomHardSlLocked(curPosLike);
+            const initDynStealth = this._resolveInitialPendingStealth(curOrd, 'sl');
 
             this._pendingTargetConfirm = {
                 actionType: 'modify_pending_target',
@@ -6178,7 +6412,7 @@
                 ticket: curOrd.ticket,
                 ord: curOrd,
                 data,
-                fallbackPos: this._asPositionLikeForOrd(curOrd),
+                fallbackPos: curPosLike,
                 lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
                 field,
                 isTpEdit,
@@ -6189,7 +6423,19 @@
                 status: 'idle',
                 statusText: '',
                 isDraft: Boolean(opts.isDraft && !(prevPrice > 0)),
-                decimals
+                decimals,
+                slMode: 'hard',
+                dynStealth: initDynStealth,
+                dynTf: (existingDynRule && existingDynRule.timeframe) ? existingDynRule.timeframe : defTf.timeframe,
+                dynTfSource: defTf.source,
+                dynExitMode: (existingDynRule && existingDynRule.exit_mode) ? existingDynRule.exit_mode : 'market',
+                dynExitPreset: (existingDynRule && existingDynRule.exit_preset) ? existingDynRule.exit_preset : 'last_candle_close',
+                dynExitPrice: (existingDynRule && existingDynRule.exit_price) ? Number(existingDynRule.exit_price) : 0,
+                dynWickTrail: existingDynRule ? (existingDynRule.wick_trail !== false) : true,
+                dynHardSl: (!isTpEdit && nextPrice > 0)
+                    ? this._resolveSafetyHardSlForDyn(curPosLike, nextPrice, null)
+                    : (existingHardSl > 0 ? existingHardSl : 0),
+                _hardSlUserEdited: !isTpEdit && hardSlLocked
             };
             this._renderTargetConfirmBar();
             this.syncNativeChartLines();
@@ -7232,7 +7478,8 @@
         }
 
         _queueDynSlConfirm(data, fallbackPos, nextRawPrice, lineObj = null) {
-            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            const isPendingOrd = Boolean(data && data.isPendingOrderData && data.ord);
+            const curPos = isPendingOrd ? this._asPositionLikeForOrd(data.ord) : ((data && data.pos) ? data.pos : fallbackPos);
             if (!curPos || !data) return;
             this._isDraggingTargetLine = false;
             this._draggingTargetTicket = null;
@@ -7282,11 +7529,17 @@
             const resolvedHardSl = isCancel
                 ? Number(curPos.sl || 0)
                 : this._resolveSafetyHardSlForDyn(curPos, nextPrice, prevPend ? { ...prevPend, _hardSlUserEdited: hardEdited } : { _hardSlUserEdited: hardEdited });
+            const resolvedDynStealth = prevPend && prevPend.dynStealth !== undefined
+                ? Boolean(prevPend.dynStealth)
+                : (isPendingOrd
+                    ? this._resolveInitialPendingStealth(data.ord, 'sl')
+                    : ((existingRule && existingRule.hide_sl) || this._isGlobalStealthEnabled()));
 
             this._pendingTargetConfirm = {
                 actionType: 'modify_dyn_sl',
                 key,
                 ticket: curPos.ticket,
+                ord: isPendingOrd ? data.ord : undefined,
                 data,
                 fallbackPos: curPos,
                 lineObj: (data.dynSlLine && (!data.dynSlLine._line || !data.dynSlLine._line._removed)) ? data.dynSlLine : (activeLine || null),
@@ -7300,6 +7553,7 @@
                 isDraft: !(prevPrice > 0),
                 decimals,
                 slMode: 'dyn',
+                dynStealth: resolvedDynStealth,
                 dynTf: prevPend ? prevPend.dynTf : ((existingRule && existingRule.timeframe) ? existingRule.timeframe : defTf.timeframe),
                 dynTfSource: defTf.source,
                 dynExitMode: resolvedExitMode,
@@ -7316,7 +7570,8 @@
         _syncDynSlConfirmChartLines(pending) {
             if (!pending || !pending.data || pending.data.destroyed) return;
             const { data, fallbackPos } = pending;
-            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            const isPendingOrd = Boolean(data && data.isPendingOrderData && data.ord);
+            const curPos = isPendingOrd ? this._asPositionLikeForOrd(data.ord) : ((data && data.pos) ? data.pos : fallbackPos);
             if (!curPos) return;
             const isDyn = Boolean(pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn');
             const existingRule = this._getDynamicSlRuleForPos(curPos);
@@ -7347,7 +7602,7 @@
             } else if (isDyn && pending.nextPrice === 0) {
                 this._removeTargetDecoyLine(data, 'sl');
                 this._removeTargetDecoyLine(data, 'dyn_sl');
-            } else if (!isDyn && pending.actionType === 'modify_target') {
+            } else if (!isDyn && (pending.actionType === 'modify_target' || pending.actionType === 'modify_pending_target')) {
                 this._removeTargetDecoyLine(data, 'dyn_sl');
                 data.pendingDynSlCancel = false;
                 data.pendingDynSlPrice = null;
@@ -7490,12 +7745,16 @@
             const isPendTargetEdit = pending.actionType === 'modify_pending_target';
             const isEditBoth = pending.actionType === 'edit_both' || isPendOrderEdit;
             const isDynLineEdit = pending.actionType === 'modify_dyn_sl';
-            const isSlToggleable = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !pending.isTpEdit && pending.nextPrice > 0 && pending.actionType === 'modify_target');
+            const isSlToggleable = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !pending.isTpEdit && pending.nextPrice > 0 && (pending.actionType === 'modify_target' || isPendTargetEdit));
             const isDynActive = Boolean((isDynLineEdit && pending.nextPrice > 0) || (isSlToggleable && pending.slMode === 'dyn'));
-            const curOrd = isPendTargetEdit || isPendOrderEdit ? ((pending.data && pending.data.ord) ? pending.data.ord : pending.ord) : null;
-            const curPos = isPendTargetEdit || isPendOrderEdit
+            const curOrd = isPendTargetEdit || isPendOrderEdit || (pending.data && pending.data.isPendingOrderData && pending.data.ord)
+                ? ((pending.data && pending.data.ord) ? pending.data.ord : pending.ord)
+                : null;
+            const curPos = (pending.data && pending.data.isPendingOrderData && curOrd)
                 ? this._asPositionLikeForOrd(curOrd)
-                : ((pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos);
+                : (isPendTargetEdit || isPendOrderEdit
+                    ? this._asPositionLikeForOrd(curOrd)
+                    : ((pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos));
 
             const badgeColor = isClosePos
                 ? '#f23645'
@@ -7754,7 +8013,8 @@
                     <button id="tv-pend-inline-hide-tp" type="button" title="${hideTpOn ? '🥷 Stealth ON: TP hidden until fill/arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideTpOn ? '1' : '0.38'};filter:${hideTpOn ? 'none' : 'grayscale(1)'};">🥷</button>
                     <button id="tv-pend-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or re-drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="height:15px;padding:0 4px;margin:0 2px 0 5px;border:1px solid ${slInit ? 'transparent' : 'rgba(242,54,69,0.55)'};border-radius:2px;background:${slInit ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${slInit ? 'SL' : '+SL'}</button>
                     <input id="tv-pend-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:62px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden until fill/arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
+                    <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden until fill/arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:4px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
+                    <button id="tv-pend-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL for this pending order (arms on fill)" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
                     ${errHint}
                 `;
                 renderActionPair({
@@ -7776,6 +8036,7 @@
                 const slInput = bar.querySelector('#tv-pend-inline-sl');
                 const btnHideTp = bar.querySelector('#tv-pend-inline-hide-tp');
                 const btnHideSl = bar.querySelector('#tv-pend-inline-hide-sl');
+                const btnPendDyn = bar.querySelector('#tv-pend-inline-dyn');
                 const btnApply = queryBoth('#tv-target-confirm-apply');
                 const btnCancel = queryBoth('#tv-target-confirm-cancel');
 
@@ -7872,6 +8133,19 @@
                 };
                 if (btnTpSeed) btnTpSeed.onclick = () => seedPendingLegLine('tp');
                 if (btnSlSeed) btnSlSeed.onclick = () => seedPendingLegLine('sl');
+                if (btnPendDyn) {
+                    btnPendDyn.onclick = () => {
+                        syncInputsToPending();
+                        const seedTrig = (pending.nextSl > 0)
+                            ? pending.nextSl
+                            : this._computeQuickSeedPendingTargetPrice(curOrd, 'sl', pending.nextPrice, pending.nextTp, pending.lineObj || (pending.data && pending.data.line));
+                        const seedStealth = Boolean(pending.hideSl);
+                        const d = pending.data;
+                        const o = (d && d.ord) ? d.ord : curOrd;
+                        this._dismissTargetConfirmBar({ revert: false });
+                        this._openPendingTargetPriceEditor(d, o, 'dyn_sl', d && d.dynSlLine, { seedTriggerPrice: seedTrig, seedStealth });
+                    };
+                }
                 if (btnApply) btnApply.onclick = () => this._applyPendingOrderInlineConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
 
@@ -8105,6 +8379,11 @@
                             if (!isCustom || !(pending.dynHardSl > 0)) {
                                 pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
                             }
+                            if (pending.hideTarget !== undefined) {
+                                pending.dynStealth = Boolean(pending.hideTarget);
+                            }
+                        } else if (pending.dynStealth !== undefined) {
+                            pending.hideTarget = Boolean(pending.dynStealth);
                         }
                         this._syncDynSlConfirmChartLines(pending);
                         this._renderTargetConfirmBar();
@@ -8343,7 +8622,7 @@
                 : '';
 
             const isRemovingDynSl = Boolean(isDynLineEdit && pending.nextPrice === 0);
-            const isRemovingHardSl = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynLineEdit && !pending.isTpEdit && pending.nextPrice === 0 && pending.actionType === 'modify_target');
+            const isRemovingHardSl = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynLineEdit && !pending.isTpEdit && pending.nextPrice === 0 && (pending.actionType === 'modify_target' || isPendTargetEdit));
             const curHardSlVal = Number((curPos && curPos.sl) || 0);
             const curDynRuleVal = this._getDynamicSlRuleForPos(curPos);
             const hasCounterpartSl = Boolean((isRemovingDynSl && curHardSlVal > 0) || (isRemovingHardSl && curDynRuleVal));
@@ -8446,7 +8725,8 @@
             if (!pending || pending.status === 'sending') return;
             pending._lastConfirmKind = 'remove_both';
             const { data, fallbackPos } = pending;
-            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            const isPendingOrd = Boolean(data && data.isPendingOrderData && data.ord);
+            const curPos = isPendingOrd ? this._asPositionLikeForOrd(data.ord) : ((data && data.pos) ? data.pos : fallbackPos);
             if (!curPos || !window.TradingEngine) return;
 
             if (this._confirmAutoHideTimer) {
@@ -8483,6 +8763,13 @@
                 }
                 this.logActivity('Dynamic SL', `Ticket #${curPos.ticket} Removed (with Hard SL)`);
                 if (Number(curPos.sl || 0) > 0) {
+                    if (isPendingOrd) {
+                        pending.isTpEdit = false;
+                        pending.nextPrice = 0;
+                        pending.ord = data.ord;
+                        await this._executeModifyPendingTarget(pending);
+                        return;
+                    }
                     const ok = await this._modifyPositionTarget(data, curPos, { sl: 0 }, data ? data.slLine : null, pending);
                     if (!ok) return;
                 } else {
@@ -8528,12 +8815,12 @@
                 this._applyPendingOrderInlineConfirm();
                 return;
             }
-            if (pending.actionType === 'modify_pending_target') {
-                this._executeModifyPendingTarget(pending);
-                return;
-            }
             if (pending.actionType === 'modify_dyn_sl' || (!pending.isTpEdit && pending.slMode === 'dyn')) {
                 this._executeDynSlConfirm(pending);
+                return;
+            }
+            if (pending.actionType === 'modify_pending_target') {
+                this._executeModifyPendingTarget(pending);
                 return;
             }
 
@@ -8579,7 +8866,8 @@
         async _executeDynSlConfirm(pending) {
             if (!pending) return;
             const { data, fallbackPos, nextPrice, prevPrice, actionType } = pending;
-            const curPos = (data && data.pos) ? data.pos : fallbackPos;
+            const isPendingOrd = Boolean(data && data.isPendingOrderData && data.ord);
+            const curPos = isPendingOrd ? this._asPositionLikeForOrd(data.ord) : ((data && data.pos) ? data.pos : fallbackPos);
             if (!curPos || !window.TradingEngine) return;
 
             const isDelete = nextPrice === 0 && actionType === 'modify_dyn_sl';
@@ -8648,6 +8936,10 @@
 
                 if (res && res.hard_sl_applied && Number(res.hard_sl_applied) > 0) {
                     curPos.sl = Number(res.hard_sl_applied);
+                    if (isPendingOrd && data && data.ord) {
+                        data.ord.sl = Number(res.hard_sl_applied);
+                        data.ord.hide_sl = Boolean(pending.dynStealth);
+                    }
                     this._lastServerSlByTicket.set(String(curPos.ticket), curPos.sl);
                 }
                 if (!isDelete && pending._hardSlUserEdited && Number(pending.dynHardSl) > 0) {
@@ -8659,9 +8951,11 @@
                     data.pendingSlPrice = null;
                     data.pendingSlCancel = false;
                     this._removeTargetDecoyLine(data);
-                    if (actionType === 'modify_target') {
+                    if (actionType === 'modify_target' || actionType === 'modify_pending_target') {
                         if (Number(curPos.sl) > 0 && data.slLine) {
-                            const origTxt = this._formatSlText(curPos, Number(curPos.sl));
+                            const origTxt = isPendingOrd
+                                ? this._formatPendingTargetText(data.ord, 'sl', Number(curPos.sl), data)
+                                : this._formatSlText(curPos, Number(curPos.sl));
                             data.lastSl = Number(curPos.sl);
                             data.lastSlText = origTxt;
                             try {
@@ -8754,12 +9048,20 @@
                     data.lastPrice = Number(curOrd.price);
                     try { data.line.setPrice(Number(curOrd.price)); } catch (_) {}
                 }
+                if (hadDynPreview && data.dynSlLine) {
+                    const rule = this._getDynamicSlRuleForPos(curOrd);
+                    if (!(rule && Number(rule.trigger_price) > 0)) {
+                        try { data.dynSlLine.remove(); } catch (_) {}
+                        data.dynSlLine = null;
+                        data.dynSlConfigured = false;
+                    }
+                }
                 this.syncNativeChartLines();
                 return;
             }
 
             if (revert && !data.destroyed) {
-                const curPos = data.pos || fallbackPos;
+                const curPos = (data.isPendingOrderData && data.ord) ? this._asPositionLikeForOrd(data.ord) : (data.pos || fallbackPos);
                 if (hadDynPreview) {
                     const rule = this._getDynamicSlRuleForPos(curPos);
                     const liveDyn = rule ? Number(rule.trigger_price || 0) : 0;
@@ -9268,8 +9570,11 @@
 
         applyDynSlOrderProperties(dynLine, pos, data, rule = null) {
             if (!dynLine) return;
-            data.pos = pos;
-            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const isPendingOrd = Boolean(data && data.isPendingOrderData);
+            if (!isPendingOrd) data.pos = pos;
+            const getCurSubject = () => (data.isPendingOrderData && data.ord) ? this._asPositionLikeForOrd(data.ord) : (data.pos || pos);
+            const curSubj = getCurSubject();
+            const isBuy = String(curSubj.type || 'BUY').toUpperCase() === 'BUY';
             const liveDynPrice = rule
                 ? (rule.state === 'awaiting_exit_price' && Number(rule.resolved_exit_price) > 0
                     ? Number(rule.resolved_exit_price)
@@ -9278,7 +9583,7 @@
             const dynPrice = data.pendingDynSlCancel
                 ? liveDynPrice
                 : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : liveDynPrice);
-            const dynText = data.pendingDynSlCancel ? 'Dyn SL Remove?' : this._formatDynSlText(pos, rule, dynPrice);
+            const dynText = data.pendingDynSlCancel ? 'Dyn SL Remove?' : this._formatDynSlText(curSubj, rule, dynPrice);
 
             if (!data.dynSlConfigured) {
                 data.dynSlConfigured = true;
@@ -9292,17 +9597,16 @@
                     .setCancellable(true)
                     .setEditable(true)
                     .onMoving(() => {
-                        this._onTargetLineMoving(data, data.pos || pos, 'dyn_sl', dynLine);
+                        this._onTargetLineMoving(data, getCurSubject(), 'dyn_sl', dynLine);
                     })
                     .onMove(() => {
                         const newPrice = dynLine.getPrice();
                         if (newPrice && newPrice > 0) {
-                            this._queueDynSlConfirm(data, data.pos || pos, newPrice, dynLine);
+                            this._queueDynSlConfirm(data, getCurSubject(), newPrice, dynLine);
                         }
                     })
                     .onCancel(() => {
-                        const curPos = data.pos || pos;
-                        this._queueDynSlConfirm(data, curPos, 0, dynLine);
+                        this._queueDynSlConfirm(data, getCurSubject(), 0, dynLine);
                     });
             }
 
@@ -9342,7 +9646,7 @@
 
         applyProjTpOrderProperties(projLine, pos, data, projInfo) {
             if (!projLine || !projInfo) return;
-            data.pos = pos;
+            if (!data.isPendingOrderData) data.pos = pos;
             const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
             const projPrice = Number(projInfo.price || 0);
             const pnl = projPrice > 0 ? this._estimatePositionPnlAtPrice(pos, projPrice) : 0;
@@ -9751,9 +10055,20 @@
             const targetPrice = isTp
                 ? (data.pendingTpCancel ? effLiveTarget : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effLiveTarget))
                 : (data.pendingSlCancel ? effLiveTarget : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effLiveTarget));
+            const isEditingDynSafety = Boolean(
+                !isTp &&
+                this._pendingTargetConfirm &&
+                String(this._pendingTargetConfirm.ticket) === String(ord.ticket) &&
+                (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl')
+            );
+            const ordPosLike = isEditingDynSafety ? this._asPositionLikeForOrd(ord) : null;
+            const dynSafetyPnl = isEditingDynSafety ? this._estimatePositionPnlAtPrice(ordPosLike, targetPrice) : 0;
+            const safetyStealthTag = (isEditingDynSafety && this._pendingTargetConfirm.dynStealth) ? '🥷 Hid ' : '';
             const targetText = (isTp ? data.pendingTpCancel : data.pendingSlCancel)
                 ? (isTp ? 'TP Remove?' : 'SL Remove?')
-                : this._formatPendingTargetText(ord, field, targetPrice, data);
+                : (isEditingDynSafety
+                    ? `${this._getOrderTicketTag(ordPosLike)}${safetyStealthTag}Safety SL ${(dynSafetyPnl > 0.004 ? '+' : '-')}$${Math.abs(dynSafetyPnl).toFixed(2)}`
+                    : this._formatPendingTargetText(ord, field, targetPrice, data));
 
             const cfgKey = isTp ? 'tpConfigured' : 'slConfigured';
             const lastStyleKey = isTp ? 'lastTpLineStyle' : 'lastSlLineStyle';
@@ -9916,8 +10231,11 @@
                     collectAdapter(data.line);
                     collectAdapter(data.tpLine);
                     collectAdapter(data.slLine);
+                    collectAdapter(data.dynSlLine);
+                    collectAdapter(data.projTpLine);
                     collectAdapter(data.tpDecoyLine);
                     collectAdapter(data.slDecoyLine);
+                    collectAdapter(data.dynSlDecoyLine);
                 }
                 if (this._hoverPreview && this._hoverPreview.line) {
                     collectAdapter(this._hoverPreview.line);
@@ -10082,8 +10400,11 @@
                 try { if (data.line) data.line.remove(); } catch (_) {}
                 try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
                 try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                try { if (data.dynSlLine) data.dynSlLine.remove(); } catch (_) {}
+                try { if (data.projTpLine) data.projTpLine.remove(); } catch (_) {}
                 try { if (data.tpDecoyLine) data.tpDecoyLine.remove(); } catch (_) {}
                 try { if (data.slDecoyLine) data.slDecoyLine.remove(); } catch (_) {}
+                try { if (data.dynSlDecoyLine) data.dynSlDecoyLine.remove(); } catch (_) {}
             }
             this.nativeOrderLines.clear();
             this.purgeOrphanedTradingLines();
