@@ -3369,6 +3369,25 @@
             if (this._draftPendingOrder) {
                 const dSym = (this._draftPendingOrder.symbol || '').split(':').pop().toUpperCase().trim();
                 if (dSym === currentSym) {
+                    if (this._draftPendingOrder.draftMarketLock) {
+                        const isBuyD = String(this._draftPendingOrder.type || 'BUY').toUpperCase() !== 'SELL';
+                        const refPx = isBuyD
+                            ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0))
+                            : (Number(this.currentBid || 0) || Number(this.currentAsk || 0));
+                        if (refPx > 0) {
+                            const dDec = this._getSymbolDecimals(currentSym);
+                            const liveMktPx = this._roundTargetPrice(refPx, currentSym) || Number(refPx.toFixed(dDec));
+                            this._draftPendingOrder.price = liveMktPx;
+                            this._draftPendingOrder.orderType = 'market';
+                            this._draftPendingOrder.mt5_type = `${isBuyD ? 'BUY' : 'SELL'}_MARKET`;
+                            const activePend = this._pendingTargetConfirm;
+                            if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === '__DRAFT__') {
+                                activePend.nextPrice = liveMktPx;
+                                const pxEl = document.getElementById('tv-pend-inline-price');
+                                if (pxEl && document.activeElement !== pxEl) pxEl.value = liveMktPx.toFixed(dDec);
+                            }
+                        }
+                    }
                     symOrders.push(this._draftPendingOrder);
                 }
             }
@@ -8762,8 +8781,8 @@
                 const draftIsMkt = Boolean(draftInfo && draftInfo.isMarketNow);
                 const draftModeBadge = draftInfo
                     ? (draftIsMkt
-                        ? `<button id="tv-pend-draft-exec-badge" type="button" title="⚡ EXECUTES IMMEDIATELY AT MARKET NOW! Click to offset back to Pending Limit" style="display:inline-flex;align-items:center;height:15px;padding:0 6px;margin-right:4px;border-radius:2px;background:#f59e0b;border:1px solid #b45309;color:#111827;font-size:9.5px;font-weight:900;letter-spacing:0.25px;cursor:pointer;">⚡ MARKET NOW</button>`
-                        : `<button id="tv-pend-draft-exec-badge" type="button" title="Pending ${draftInfo.isStop ? 'STOP' : 'LIMIT'} (waits for price). Click to snap to Market Now" style="display:inline-flex;align-items:center;height:15px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${dividerColor};background:${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)'};color:${mutedColor};font-size:9.5px;font-weight:800;cursor:pointer;">${draftInfo.isStop ? 'STOP' : 'LIMIT'}</button>`)
+                        ? `<button id="tv-pend-draft-exec-badge" type="button" title="⚡ Sticky Market Mode (tracks live ${isDraftBuy ? 'Ask' : 'Bid'}). Drag line away or click to switch to Pending Limit" style="display:inline-flex;align-items:center;height:15px;padding:0 6px;margin-right:4px;border-radius:2px;background:#f59e0b;border:1px solid #b45309;color:#111827;font-size:9.5px;font-weight:900;letter-spacing:0.25px;cursor:pointer;">⚡ MARKET NOW</button><button id="tv-pend-draft-to-pend" type="button" title="Switch back to Pending Limit order" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;border:1px solid ${dividerColor};background:transparent;color:${mutedColor};font-size:9px;font-weight:700;cursor:pointer;">Limit</button>`
+                        : `<span id="tv-pend-draft-exec-badge" title="Pending ${draftInfo.isStop ? 'STOP' : 'LIMIT'} (waits at entry price)" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:3px;border-radius:2px;border:1px solid ${dividerColor};background:${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)'};color:${mutedColor};font-size:9.5px;font-weight:800;">${draftInfo.isStop ? 'STOP' : 'LIMIT'}</span><button id="tv-pend-draft-snap-mkt" type="button" title="Switch Draft to live Market execution (tracks current ${isDraftBuy ? 'Ask' : 'Bid'})" style="display:inline-flex;align-items:center;height:15px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid #d97706;background:rgba(245,158,11,0.18);color:${isDark ? '#fbbf24' : '#b45309'};font-size:9.5px;font-weight:900;cursor:pointer;">⚡ Mkt</button>`)
                     : '';
                 const draftFlipBtnHtml = isDraftMode
                     ? `<button id="tv-pend-draft-flip" type="button" title="Click to switch BUY / SELL" style="height:15px;padding:0 5px;margin:0 4px;border:none;border-radius:2px;background:${isDraftBuy ? '#2962ff' : '#f23645'};color:#fff;font-size:9.5px;font-weight:800;cursor:pointer;">DRAFT ${isDraftBuy ? 'BUY' : 'SELL'} ⇄</button>${draftModeBadge}`
@@ -8809,6 +8828,17 @@
                     btnDraftFlip.onclick = () => {
                         syncInputsToPending();
                         const nextSide = String(this._draftPendingOrder.type || 'BUY').toUpperCase().includes('BUY') ? 'SELL' : 'BUY';
+                        if (this._draftPendingOrder.draftMarketLock) {
+                            this.syncPricesWithChart();
+                            const refSide = nextSide === 'BUY'
+                                ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0))
+                                : (Number(this.currentBid || 0) || Number(this.currentAsk || 0));
+                            if (refSide > 0) {
+                                const snapped = this._roundTargetPrice(refSide, sym) || Number(refSide.toFixed(pending.decimals));
+                                pending.nextPrice = snapped;
+                                this._draftPendingOrder.price = snapped;
+                            }
+                        }
                         const kind = this._resolveDraftOrderKind(nextSide, pending.nextPrice || this._draftPendingOrder.price, pending.lineObj || (pending.data && pending.data.line));
                         this._draftPendingOrder.type = nextSide;
                         this._draftPendingOrder.orderType = kind.isMarketNow ? 'market' : (kind.isStop ? 'stop' : 'limit');
@@ -8822,32 +8852,45 @@
                         this._renderTargetConfirmBar();
                     };
                 }
+                const setDraftMarketLock = (wantMkt) => {
+                    if (!this._draftPendingOrder) return;
+                    syncInputsToPending();
+                    this.syncPricesWithChart();
+                    const isBuyD = String(this._draftPendingOrder.type || 'BUY').toUpperCase() !== 'SELL';
+                    let targetPx = 0;
+                    if (wantMkt) {
+                        const ref = isBuyD
+                            ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0))
+                            : (Number(this.currentBid || 0) || Number(this.currentAsk || 0));
+                        targetPx = this._roundTargetPrice(ref, sym) || Number(ref.toFixed(pending.decimals));
+                        this._draftPendingOrder.draftMarketLock = true;
+                    } else {
+                        this._draftPendingOrder.draftMarketLock = false;
+                        targetPx = this._computeInitialDraftPrice(this._draftPendingOrder.type);
+                    }
+                    if (targetPx > 0) {
+                        pending.nextPrice = targetPx;
+                        const nextKind = this._resolveDraftOrderKind(this._draftPendingOrder.type, targetPx, pending.lineObj || (pending.data && pending.data.line), { ignoreLock: !wantMkt });
+                        this._draftPendingOrder.price = targetPx;
+                        this._draftPendingOrder.orderType = nextKind.isMarketNow ? 'market' : (nextKind.isStop ? 'stop' : 'limit');
+                        this._draftPendingOrder.mt5_type = nextKind.kindLabel;
+                        if (pending.data && pending.data.line) {
+                            pending.data.lastPrice = targetPx;
+                            try { pending.data.line.setPrice(targetPx); } catch (_) {}
+                        }
+                        this.syncNativeChartLines();
+                        this._renderTargetConfirmBar();
+                    }
+                };
+                const btnDraftSnapMkt = bar.querySelector('#tv-pend-draft-snap-mkt');
+                if (btnDraftSnapMkt) btnDraftSnapMkt.onclick = () => setDraftMarketLock(true);
+                const btnDraftToPend = bar.querySelector('#tv-pend-draft-to-pend');
+                if (btnDraftToPend) btnDraftToPend.onclick = () => setDraftMarketLock(false);
                 const btnDraftModeToggle = bar.querySelector('#tv-pend-draft-exec-badge');
                 if (btnDraftModeToggle && this._draftPendingOrder) {
                     btnDraftModeToggle.onclick = () => {
-                        syncInputsToPending();
-                        this.syncPricesWithChart();
                         const curKind = this._resolveDraftOrderKind(this._draftPendingOrder.type, pending.nextPrice || this._draftPendingOrder.price, pending.lineObj || (pending.data && pending.data.line));
-                        let targetPx = 0;
-                        if (curKind.isMarketNow) {
-                            targetPx = this._computeInitialDraftPrice(this._draftPendingOrder.type);
-                        } else {
-                            const ref = curKind.isBuy ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0)) : (Number(this.currentBid || 0) || Number(this.currentAsk || 0));
-                            targetPx = this._roundTargetPrice(ref, sym) || Number(ref.toFixed(pending.decimals));
-                        }
-                        if (targetPx > 0) {
-                            pending.nextPrice = targetPx;
-                            const nextKind = this._resolveDraftOrderKind(this._draftPendingOrder.type, targetPx, pending.lineObj || (pending.data && pending.data.line));
-                            this._draftPendingOrder.price = targetPx;
-                            this._draftPendingOrder.orderType = nextKind.isMarketNow ? 'market' : (nextKind.isStop ? 'stop' : 'limit');
-                            this._draftPendingOrder.mt5_type = nextKind.kindLabel;
-                            if (pending.data && pending.data.line) {
-                                pending.data.lastPrice = targetPx;
-                                try { pending.data.line.setPrice(targetPx); } catch (_) {}
-                            }
-                            this.syncNativeChartLines();
-                            this._renderTargetConfirmBar();
-                        }
+                        setDraftMarketLock(!curKind.isMarketNow);
                     };
                 }
 
@@ -8890,7 +8933,10 @@
                     if (curOrd && curOrd.isDraft && this._draftPendingOrder) {
                         if (pending.nextLots > 0) this._draftPendingOrder.lots = pending.nextLots;
                         if (pending.nextPrice > 0) {
-                            const dk = this._resolveDraftOrderKind(this._draftPendingOrder.type, pending.nextPrice, pending.lineObj || (pending.data && pending.data.line));
+                            const dk = this._resolveDraftOrderKind(this._draftPendingOrder.type, pending.nextPrice, pending.lineObj || (pending.data && pending.data.line), { ignoreLock: pending._activePendField === 'price' });
+                            if (pending._activePendField === 'price') {
+                                this._draftPendingOrder.draftMarketLock = Boolean(dk.isMarketNow);
+                            }
                             this._draftPendingOrder.price = pending.nextPrice;
                             this._draftPendingOrder.orderType = dk.isMarketNow ? 'market' : (dk.isStop ? 'stop' : 'limit');
                             this._draftPendingOrder.mt5_type = dk.kindLabel;
@@ -10911,20 +10957,24 @@
                 if (badgeEl) {
                     if (mktNow) {
                         badgeEl.textContent = '⚡ MARKET NOW';
-                        badgeEl.title = '⚡ EXECUTES IMMEDIATELY AT MARKET NOW! Click to offset back to Pending Limit';
+                        badgeEl.title = '⚡ Sticky Market Mode (follows live price). Drag away or click to switch to Pending Limit';
                         badgeEl.style.background = '#f59e0b';
                         badgeEl.style.border = '1px solid #b45309';
                         badgeEl.style.color = '#111827';
                         badgeEl.style.fontWeight = '900';
                     } else {
                         badgeEl.textContent = kindObj.isStop ? 'STOP' : 'LIMIT';
-                        badgeEl.title = `Pending ${kindObj.isStop ? 'STOP' : 'LIMIT'} (waits for price). Click to snap to Market Now`;
+                        badgeEl.title = `Pending ${kindObj.isStop ? 'STOP' : 'LIMIT'} (waits at entry price)`;
                         badgeEl.style.background = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)';
                         badgeEl.style.border = `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)'}`;
                         badgeEl.style.color = isDark ? '#787b86' : '#6a6d78';
                         badgeEl.style.fontWeight = '800';
                     }
                 }
+                const snapBtnEl = document.getElementById('tv-pend-draft-snap-mkt');
+                if (snapBtnEl) snapBtnEl.style.display = mktNow ? 'none' : 'inline-flex';
+                const toPendBtnEl = document.getElementById('tv-pend-draft-to-pend');
+                if (toPendBtnEl) toPendBtnEl.style.display = mktNow ? 'inline-flex' : 'none';
                 if (applyBtn && (!this._pendingTargetConfirm || this._pendingTargetConfirm.status !== 'error')) {
                     const iconCheckSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
                     applyBtn.style.background = mktNow ? '#d97706' : sideCol;
@@ -10941,10 +10991,25 @@
                 const curOrd = data.ord || ord;
                 const newPrice = line.getPrice();
                 if (!(newPrice > 0)) return;
+                data._isDraftDragging = !commitMove;
                 const isDarkDrag = Boolean(this.getTheme && this.getTheme().isDark);
                 const d = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
-                const p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(d));
-                const nextKind = this._resolveDraftOrderKind(curOrd.type, p, line);
+                let p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(d));
+                const rawKind = this._resolveDraftOrderKind(curOrd.type, p, line, { ignoreLock: true });
+                const prevLocked = Boolean(curOrd.draftMarketLock);
+                if (!rawKind.isMarketNow) {
+                    curOrd.draftMarketLock = false;
+                } else if (commitMove) {
+                    curOrd.draftMarketLock = true;
+                    const refLive = rawKind.isBuy
+                        ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0))
+                        : (Number(this.currentBid || 0) || Number(this.currentAsk || 0));
+                    if (refLive > 0) {
+                        p = this._roundTargetPrice(refLive, curOrd.symbol || this.currentSymbol) || Number(refLive.toFixed(d));
+                        try { line.setPrice(p); } catch (_) {}
+                    }
+                }
+                const nextKind = rawKind;
                 curOrd.price = p;
                 curOrd.orderType = nextKind.isMarketNow ? 'market' : (nextKind.isStop ? 'stop' : 'limit');
                 curOrd.mt5_type = nextKind.kindLabel;
@@ -10959,7 +11024,15 @@
                     data.lastDraftStyleKey = styleKey;
                     styleDraftChartLine(nextKind);
                 }
-                updateDraftExecIndicator(nextKind);
+                if (commitMove && prevLocked !== Boolean(curOrd.draftMarketLock)) {
+                    const activePendNow = this._pendingTargetConfirm;
+                    if (activePendNow && activePendNow.actionType === 'edit_pending_order' && String(activePendNow.ticket) === String(curOrd.ticket)) {
+                        activePendNow.nextPrice = p;
+                        this._renderTargetConfirmBar();
+                    }
+                } else {
+                    updateDraftExecIndicator(nextKind);
+                }
                 const activePend = this._pendingTargetConfirm;
                 if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
                     activePend.nextPrice = p;
@@ -11054,7 +11127,13 @@
                 this._pendingTargetConfirm.actionType === 'edit_pending_order' &&
                 String(this._pendingTargetConfirm.ticket) === String(ord.ticket)
             );
-            if (!isEditingPendPx && data.lastPrice !== ordPrice) {
+            const allowDraftLiveTrack = Boolean(
+                ord.isDraft &&
+                ord.draftMarketLock &&
+                !data._isDraftDragging &&
+                document.activeElement !== document.getElementById('tv-pend-inline-price')
+            );
+            if ((!isEditingPendPx || allowDraftLiveTrack) && data.lastPrice !== ordPrice) {
                 data.lastPrice = ordPrice;
                 line.setPrice(ordPrice);
             }
@@ -11410,7 +11489,7 @@
             this._hoverPreview = null;
         }
 
-        _resolveDraftOrderKind(side, price, lineObj = null) {
+        _resolveDraftOrderKind(side, price, lineObj = null, opts = {}) {
             const isBuy = String(side || 'BUY').toUpperCase() !== 'SELL';
             const ask = Number(this.currentAsk || 0);
             const bid = Number(this.currentBid || 0);
@@ -11419,6 +11498,7 @@
             const point = Math.pow(10, -dec);
             const spread = (ask > 0 && bid > 0 && ask > bid) ? (ask - bid) : 0;
             const ref = isBuy ? (ask || bid) : (bid || ask);
+            const lockedToMkt = Boolean(!opts.ignoreLock && this._draftPendingOrder && this._draftPendingOrder.draftMarketLock);
             let mktTol = Math.max(point * 15, spread * 1.15, ref > 0 ? ref * 0.00025 : 0, 1e-8);
             try {
                 const ctxLine = lineObj || (this._pendingTargetConfirm && this._pendingTargetConfirm.lineObj);
@@ -11437,7 +11517,7 @@
             } catch (_) {}
             const atAskNow = isBuy && ask > 0 && Math.abs(p - ask) <= mktTol;
             const atBidNow = !isBuy && bid > 0 && Math.abs(p - bid) <= mktTol;
-            const isMarketNow = Boolean(atAskNow || atBidNow);
+            const isMarketNow = Boolean(lockedToMkt || atAskNow || atBidNow);
             let isStop = false;
             if (!isMarketNow) {
                 if (isBuy && ask > 0 && p > ask) isStop = true;
@@ -11502,6 +11582,7 @@
                 isDraft: true,
                 symbol: this.currentSymbol,
                 type: sideU,
+                draftMarketLock: Boolean(kind.isMarketNow),
                 orderType: kind.isMarketNow ? 'market' : (kind.isStop ? 'stop' : 'limit'),
                 mt5_type: kind.kindLabel,
                 lots,
