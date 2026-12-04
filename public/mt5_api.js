@@ -5266,6 +5266,40 @@
             return this.positions || [];
         }
 
+        async _fetchOrderWithGistRetry(ep, path, fetchOpts = {}, allowRetry = true) {
+            if (!ep || !ep.url) throw new Error('Bridge URL offline');
+            const cleanBase = String(ep.url).replace(/\/+$/, '');
+            const runFetch = (baseUrl) => fetch(`${baseUrl}${path}`, {
+                ...fetchOpts,
+                headers: {
+                    ...this.getReqHeaders(ep),
+                    ...(fetchOpts.headers || {})
+                }
+            });
+            try {
+                const res = await runFetch(cleanBase);
+                if (allowRetry && (res.status === 502 || res.status === 503 || res.status === 504)) {
+                    const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
+                    const nextBase = String((sync && sync.url) || ep.url || '').replace(/\/+$/, '');
+                    if (nextBase) {
+                        this.ensureWebSocket();
+                        return await runFetch(nextBase);
+                    }
+                }
+                return res;
+            } catch (err) {
+                if (allowRetry) {
+                    const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
+                    const nextBase = String((sync && sync.url) || ep.url || '').replace(/\/+$/, '');
+                    if (nextBase) {
+                        this.ensureWebSocket();
+                        return await runFetch(nextBase);
+                    }
+                }
+                throw err;
+            }
+        }
+
         async placeOrder({ symbol, type, orderType = 'market', price = 0.0, lots, sl = 0.0, tp = 0.0, comment = "TV Order", accountId = null, entryTimeframe = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
@@ -5321,9 +5355,8 @@
                 if (!ep.url) {
                     return { success: false, error: 'Bridge URL not configured' };
                 }
-                const res = await fetch(`${ep.url}/api/orders/place`, {
+                const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/place', {
                     method: 'POST',
-                    headers: this.getReqHeaders(ep),
                     body: JSON.stringify({
                         account_id: targetAcc,
                         symbol: cleanSym,
@@ -5432,9 +5465,8 @@
 
                 // 2. HTTP REST fallback (only when WebSocket is unavailable or timed out)
                 if (!ep.url) return { success: false, error: 'Bridge URL offline', transport: 'none', wsReason: wsFallbackReason };
-                const res = await fetch(`${ep.url}/api/orders/modify`, {
+                const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/modify', {
                     method: 'POST',
-                    headers: this.getReqHeaders(ep),
                     body: JSON.stringify({
                         account_id: targetAcc,
                         ticket: Number(ticket),
@@ -5533,9 +5565,8 @@
 
                 // 2. HTTP REST fallback
                 if (!ep.url) return { success: false, error: 'Bridge URL offline', transport: 'none', wsReason: wsFallbackReason };
-                const res = await fetch(`${ep.url}/api/orders/close`, {
+                const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/close', {
                     method: 'POST',
-                    headers: this.getReqHeaders(ep),
                     body: JSON.stringify({
                         account_id: targetAcc,
                         ticket: Number(ticket),
@@ -5908,9 +5939,8 @@
                     }
                 }
                 if (!result && ep.url) {
-                    const res = await fetch(`${ep.url}/api/dynamic_sl`, {
+                    const res = await this._fetchOrderWithGistRetry(ep, '/api/dynamic_sl', {
                         method: 'POST',
-                        headers: this.getReqHeaders(ep),
                         body: JSON.stringify(payload)
                     });
                     let data = null;
@@ -5972,9 +6002,8 @@
                     }
                 }
                 if (!result && ep.url) {
-                    const res = await fetch(`${ep.url}/api/dynamic_sl/${encodeURIComponent(targetAcc)}/${Number(ticket)}`, {
-                        method: 'DELETE',
-                        headers: this.getReqHeaders(ep)
+                    const res = await this._fetchOrderWithGistRetry(ep, `/api/dynamic_sl/${encodeURIComponent(targetAcc)}/${Number(ticket)}`, {
+                        method: 'DELETE'
                     });
                     let data = null;
                     try { data = await res.json(); } catch (_) {}

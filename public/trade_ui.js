@@ -4920,6 +4920,7 @@
                     ? 'Closing via WebSocket…'
                     : 'Connecting WebSocket & closing…';
             }
+            pending._lastForceMarketConfirm = Boolean(typeof opts !== 'undefined' && opts && opts.forceMarketConfirm);
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
@@ -4958,13 +4959,8 @@
                 const msg = String((err && err.message) || err);
                 if (this._pendingTargetConfirm === pending) {
                     pending.status = 'error';
-                    pending.statusText = msg;
+                    pending.statusText = msg || 'Close failed';
                     this._renderTargetConfirmBar();
-                    this._confirmAutoHideTimer = setTimeout(() => {
-                        if (this._pendingTargetConfirm === pending) {
-                            this._dismissTargetConfirmBar({ revert: false });
-                        }
-                    }, 4800);
                 } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                     window.FyersAPI.showToast(`Close position failed: ${msg}`, 'error');
                 }
@@ -5008,13 +5004,10 @@
                 const msg = String((err && err.message) || err);
                 if (this._pendingTargetConfirm === pending) {
                     pending.status = 'error';
-                    pending.statusText = msg;
+                    pending.statusText = msg || 'Cancel failed';
                     this._renderTargetConfirmBar();
-                    this._confirmAutoHideTimer = setTimeout(() => {
-                        if (this._pendingTargetConfirm === pending) {
-                            this._dismissTargetConfirmBar({ revert: false });
-                        }
-                    }, 4800);
+                } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                    window.FyersAPI.showToast(`Cancel order failed: ${msg}`, 'error');
                 }
             }
         }
@@ -5222,6 +5215,7 @@
                     ? 'Sending via WebSocket…'
                     : 'Connecting WebSocket & updating…';
             }
+            pending._lastForceMarketConfirm = Boolean(typeof opts !== 'undefined' && opts && opts.forceMarketConfirm);
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
@@ -5269,13 +5263,8 @@
                     const msg = String((err && err.message) || err);
                     if (this._pendingTargetConfirm === pending) {
                         pending.status = 'error';
-                        pending.statusText = msg.includes('AutoTrading disabled') ? 'Algo Trading is OFF on MT5.' : msg;
+                        pending.statusText = msg.includes('AutoTrading disabled') ? 'Algo Trading is OFF on MT5.' : (msg || 'SL/TP update failed');
                         this._renderTargetConfirmBar();
-                        this._confirmAutoHideTimer = setTimeout(() => {
-                            if (this._pendingTargetConfirm === pending) {
-                                this._dismissTargetConfirmBar({ revert: false });
-                            }
-                        }, 4800);
                     }
                 }
             })();
@@ -5805,7 +5794,7 @@
             const textColor = isDark ? '#d1d4dc' : '#131722';
             const mutedColor = isDark ? '#787b86' : '#6a6d78';
             const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)';
-            const barHeight = (isDynActive && pending.mode === 'confirm' && !isSending && !isDone && !isErr) ? 24 : 21;
+            const barHeight = (isDynActive && pending.mode === 'confirm' && !isSending && !isDone) ? 24 : 21;
 
             const baseCss = `
                 position: fixed;
@@ -5837,6 +5826,7 @@
             const iconTrashSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
             const iconUndoSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>`;
             const iconEditSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+            const iconRetrySvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 
             const ticketTag = pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '';
 
@@ -5859,14 +5849,23 @@
             };
 
             const targetKindLabel = isEditBoth ? 'SL / TP' : (pending.isTpEdit ? 'TP' : 'SL');
+            const errTitleSafe = String(pending.statusText || 'Execution failed').replace(/"/g, '&quot;');
+            const inlineErrBadge = isErr
+                ? `<span title="${errTitleSafe}" style="display:inline-flex;align-items:center;padding:0 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;color:#f23645;font-size:10px;font-weight:700;">! ${pending.statusText || 'Failed'}</span>`
+                : '';
             const renderActionPair = ({ confirmBg, confirmSvg, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price` }) => {
                 const editBtnHtml = showEdit
                     ? `<button id="tv-target-confirm-edit" type="button" title="${editTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>`
                     : '';
+                const effBg = isErr ? '#f23645' : confirmBg;
+                const effTitle = isErr ? `Retry with current values (${errTitleSafe})` : confirmTitle;
+                const effContent = isErr
+                    ? `${iconRetrySvg}<span style="margin-left:3px;font-size:10px;font-weight:800;">Retry</span>`
+                    : confirmSvg;
                 actionsEl.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
                     ${editBtnHtml}
-                    <button id="tv-target-confirm-apply" type="button" title="${confirmTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${confirmBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${confirmSvg}</button>
+                    <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
                 `;
             };
 
@@ -5899,20 +5898,6 @@
                     <span style="padding:0 7px;height:100%;display:inline-flex;align-items:center;border-right:1px solid ${dividerColor};color:#089981;font-weight:700;font-size:10.5px;">${shortDone}</span>
                     <button id="tv-target-confirm-cancel" type="button" title="Dismiss" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
                     ${compactPriceHtml() || `<span style="padding:0 7px;">${ticketTag}</span>`}
-                `;
-                const btnClose = queryBoth('#tv-target-confirm-cancel');
-                if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
-                this._positionTargetConfirmBar(bar, pending);
-                this._startConfirmAnchorTracker();
-                return;
-            }
-
-            if (isErr) {
-                actionsEl.style.display = 'none';
-                this._hideRRGuides();
-                bar.innerHTML = `
-                    <button id="tv-target-confirm-cancel" type="button" title="Dismiss" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;display:inline-flex;align-items:center;justify-content:center;">&#10005;</button>
-                    <span style="padding:0 7px;font-weight:600;color:#f23645;max-width:260px;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;">! ${pending.statusText || 'Rejected'}</span>
                 `;
                 const btnClose = queryBoth('#tv-target-confirm-cancel');
                 if (btnClose) btnClose.onclick = () => this._dismissTargetConfirmBar({ revert: false });
@@ -6118,6 +6103,7 @@
             if (isClosePos || isCancelOrder) {
                 bar.innerHTML = `
                     <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${textColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>
+                    ${inlineErrBadge}
                 `;
                 renderActionPair({
                     confirmBg: '#f23645',
@@ -6140,6 +6126,7 @@
                 const returnEditMode = isEditBoth ? 'edit_both' : 'edit';
                 bar.innerHTML = `
                     <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${isDark ? '#fbbf24' : '#b45309'};">&#9888; ${ticketTag}<span>${summary} (Mkt Exec)</span></span>
+                    ${inlineErrBadge}
                 `;
                 renderActionPair({
                     confirmBg: '#d97706',
@@ -6233,7 +6220,7 @@
                     ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
                     : '';
                 const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
-                const dynErrHtml = pending.statusText ? `<span style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;">${pending.statusText}</span>` : '';
+                const dynErrHtml = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
                 return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select><select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${lastCloseHintHtml}${hardSlReqHtml}${dynErrHtml}`;
             })();
 
@@ -6242,6 +6229,7 @@
                 ${slModeChipHtml}
                 ${removeBothChipHtml}
                 ${dynControlsHtml}
+                ${!isDynActive ? inlineErrBadge : ''}
                 ${marketHintTag}
             `;
             const confirmBtnTitle = isDestructive
@@ -6362,12 +6350,26 @@
             if (btnEdit) {
                 btnEdit.onclick = () => {
                     pending.mode = 'edit';
+                    pending.status = 'idle';
                     pending._editFocusField = 'price';
                     pending.statusText = '';
                     this._renderTargetConfirmBar();
                 };
             }
-            if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
+            if (btnApply) {
+                btnApply.onclick = () => {
+                    if (pending.status === 'sending') return;
+                    if (pending.status === 'error') {
+                        pending.status = 'idle';
+                        pending.statusText = '';
+                    }
+                    if (pending._lastConfirmKind === 'remove_both') {
+                        this._executeRemoveBothSls(pending);
+                    } else {
+                        this._confirmPendingTarget({ forceMarketConfirm: Boolean(pending._lastForceMarketConfirm) });
+                    }
+                };
+            }
             if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
             const btnRemoveBoth = bar.querySelector('#tv-remove-both-sl-btn');
             if (btnRemoveBoth) {
@@ -6377,6 +6379,7 @@
 
         async _executeRemoveBothSls(pending) {
             if (!pending || pending.status === 'sending') return;
+            pending._lastConfirmKind = 'remove_both';
             const { data, fallbackPos } = pending;
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos || !window.TradingEngine) return;
@@ -6436,6 +6439,12 @@
         _confirmPendingTarget(opts = {}) {
             const pending = this._pendingTargetConfirm;
             if (!pending || pending.status === 'sending') return;
+            pending._lastConfirmKind = 'standard';
+            pending._lastForceMarketConfirm = Boolean(opts.forceMarketConfirm);
+            if (pending.status === 'error') {
+                pending.status = 'idle';
+                pending.statusText = '';
+            }
 
             if (this._confirmAutoHideTimer) {
                 clearTimeout(this._confirmAutoHideTimer);
@@ -6484,6 +6493,7 @@
                     ? 'Sending via WebSocket…'
                     : 'Connecting WebSocket & updating…';
             }
+            pending._lastForceMarketConfirm = Boolean(typeof opts !== 'undefined' && opts && opts.forceMarketConfirm);
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
@@ -6832,60 +6842,59 @@
                 }
                 return true;
             } catch (err) {
-                // Keep authoritative server values (prevSl / prevTp) and revert any preview lines cleanly
+                // Keep authoritative server values (prevSl / prevTp) on curPos,
+                // while preserving the user's draft preview & decoy if an interactive retry bar is open.
                 curPos.sl = prevSl;
                 curPos.tp = prevTp;
-                this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
-                if (isTpEdit) {
-                    data.pendingTpPrice = null;
-                    data.pendingTpCancel = false;
-                    data.lastTp = prevTp > 0 ? prevTp : null;
-                    data.lastTpText = prevTp > 0 ? this._formatTpText(curPos, prevTp) : null;
-                    if (prevPrice > 0) {
-                        if (lineObj && !data.destroyed) {
-                            try {
-                                lineObj.setPrice(prevPrice);
-                                lineObj.setText(data.lastTpText);
-                            } catch (_) {}
+                const keepDraftForRetry = Boolean(activePending && this._pendingTargetConfirm === activePending);
+                if (!keepDraftForRetry) {
+                    this._removeTargetDecoyLine(data, isTpEdit ? 'tp' : 'sl');
+                    if (isTpEdit) {
+                        data.pendingTpPrice = null;
+                        data.pendingTpCancel = false;
+                        data.lastTp = prevTp > 0 ? prevTp : null;
+                        data.lastTpText = prevTp > 0 ? this._formatTpText(curPos, prevTp) : null;
+                        if (prevPrice > 0) {
+                            if (lineObj && !data.destroyed) {
+                                try {
+                                    lineObj.setPrice(prevPrice);
+                                    lineObj.setText(data.lastTpText);
+                                } catch (_) {}
+                            }
+                        } else if (data.tpLine && !data.destroyed) {
+                            try { data.tpLine.remove(); } catch (_) {}
+                            data.tpLine = null;
+                            data.tpConfigured = false;
                         }
-                    } else if (data.tpLine && !data.destroyed) {
-                        try { data.tpLine.remove(); } catch (_) {}
-                        data.tpLine = null;
-                        data.tpConfigured = false;
-                    }
-                } else {
-                    data.pendingSlPrice = null;
-                    data.pendingSlCancel = false;
-                    data.lastSl = prevSl > 0 ? prevSl : null;
-                    data.lastSlText = prevSl > 0 ? this._formatSlText(curPos, prevSl) : null;
-                    if (prevPrice > 0) {
-                        if (lineObj && !data.destroyed) {
-                            try {
-                                lineObj.setPrice(prevPrice);
-                                lineObj.setText(data.lastSlText);
-                            } catch (_) {}
+                    } else {
+                        data.pendingSlPrice = null;
+                        data.pendingSlCancel = false;
+                        data.lastSl = prevSl > 0 ? prevSl : null;
+                        data.lastSlText = prevSl > 0 ? this._formatSlText(curPos, prevSl) : null;
+                        if (prevPrice > 0) {
+                            if (lineObj && !data.destroyed) {
+                                try {
+                                    lineObj.setPrice(prevPrice);
+                                    lineObj.setText(data.lastSlText);
+                                } catch (_) {}
+                            }
+                        } else if (data.slLine && !data.destroyed) {
+                            try { data.slLine.remove(); } catch (_) {}
+                            data.slLine = null;
+                            data.slConfigured = false;
                         }
-                    } else if (data.slLine && !data.destroyed) {
-                        try { data.slLine.remove(); } catch (_) {}
-                        data.slLine = null;
-                        data.slConfigured = false;
                     }
                 }
                 this.syncNativeChartLines();
                 const msg = String((err && err.message) || err);
                 const friendly = msg.includes('AutoTrading disabled')
                     ? 'Algo Trading is OFF on MT5. Enable AutoTrading first.'
-                    : msg;
+                    : (msg || 'Broker rejected SL/TP modification');
                 console.warn('[TradeUI] SL/TP line modification failed:', err);
-                if (activePending && this._pendingTargetConfirm === activePending) {
+                if (keepDraftForRetry) {
                     activePending.status = 'error';
                     activePending.statusText = friendly;
                     this._renderTargetConfirmBar();
-                    this._confirmAutoHideTimer = setTimeout(() => {
-                        if (this._pendingTargetConfirm === activePending) {
-                            this._dismissTargetConfirmBar({ revert: false });
-                        }
-                    }, 4800);
                 } else if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                     window.FyersAPI.showToast(`SL/TP update failed: ${friendly}`, 'error');
                 }
@@ -7614,6 +7623,7 @@
                     saveBtn.disabled = true;
                     saveBtn.textContent = 'Updating...';
                 }
+                let didSave = false;
                 try {
                     if (window.TradingEngine) {
                         const tpChanged = Math.abs(newTp - Number(pos.tp || 0)) > 1e-9;
@@ -7671,6 +7681,7 @@
                             window.FyersAPI.showToast(`✓ Protection updated`, 'success');
                         }
                     }
+                    didSave = true;
                     close();
                 } catch (err) {
                     if (dynErrEl) {
@@ -7683,7 +7694,7 @@
                 } finally {
                     if (saveBtn) {
                         saveBtn.disabled = false;
-                        saveBtn.textContent = 'Save Protection';
+                        saveBtn.textContent = didSave ? 'Save Protection' : 'Retry Save';
                     }
                 }
             };
