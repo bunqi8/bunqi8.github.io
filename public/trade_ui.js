@@ -8416,25 +8416,26 @@
                     // Always dock actions immediately left of native badge ([Info] [Apply | Edit | Undo] [Native])
                     const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW + 1));
                     const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
-                    actionsEl.style.top = `${dockedTop}px`;
-                    actionsEl.style.left = `${actLeft}px`;
-                    actionsEl.style.height = hPx;
-                    actionsEl.style.bottom = 'auto';
-                    actionsEl.style.transform = 'none';
-                    actionsEl.style.borderRadius = '0';
-                    actionsEl.style.borderRight = 'none';
-                    actionsEl.style.borderLeft = `1px solid ${actBorderC}`;
-                    actionsEl.style.flexDirection = 'row-reverse';
+                    const setIf = (el, prop, val) => { if (el.style[prop] !== val) el.style[prop] = val; };
+                    setIf(actionsEl, 'top', `${dockedTop}px`);
+                    setIf(actionsEl, 'left', `${actLeft}px`);
+                    setIf(actionsEl, 'height', hPx);
+                    setIf(actionsEl, 'bottom', 'auto');
+                    setIf(actionsEl, 'transform', 'none');
+                    setIf(actionsEl, 'borderRadius', '0px');
+                    setIf(actionsEl, 'borderRight', 'none');
+                    setIf(actionsEl, 'borderLeft', `1px solid ${actBorderC}`);
+                    setIf(actionsEl, 'flexDirection', 'row-reverse');
 
-                    bar.style.top = `${dockedTop}px`;
-                    bar.style.left = `${infoLeft}px`;
-                    bar.style.height = hPx;
-                    bar.style.bottom = 'auto';
-                    bar.style.transform = 'none';
-                    bar.style.borderRadius = '3px 0 0 3px';
-                    bar.style.borderRight = 'none';
-                    bar.style.borderLeft = `1px solid ${borderC}`;
-                    bar.style.flexDirection = 'row';
+                    setIf(bar, 'top', `${dockedTop}px`);
+                    setIf(bar, 'left', `${infoLeft}px`);
+                    setIf(bar, 'height', hPx);
+                    setIf(bar, 'bottom', 'auto');
+                    setIf(bar, 'transform', 'none');
+                    setIf(bar, 'borderRadius', '3px 0px 0px 3px');
+                    setIf(bar, 'borderRight', 'none');
+                    setIf(bar, 'borderLeft', `1px solid ${borderC}`);
+                    setIf(bar, 'flexDirection', 'row');
                     return;
                 }
 
@@ -8548,7 +8549,10 @@
                 ? '#089981'
                 : (isErr ? '#f23645' : (isMktConfirm ? '#d97706' : badgeColor));
 
-            if (bar.dataset) bar.dataset.borderColor = activeBorderColor;
+            if (bar.dataset) {
+                bar.dataset.borderColor = activeBorderColor;
+                bar.dataset.draftIndKey = '';
+            }
             if (actionsEl.dataset) actionsEl.dataset.borderColor = activeBorderColor;
             const bgColor = isMktConfirm
                 ? (isDark ? '#2b1e08' : '#fffbeb')
@@ -8569,8 +8573,8 @@
                 height: ${barHeight}px;
                 padding: 0;
                 background: ${bgColor};
-                border: ${isMktConfirm ? '2px' : '1px'} solid ${activeBorderColor};
-                box-shadow: ${isMktConfirm ? '0 2px 10px rgba(217,119,6,0.35)' : 'none'};
+                border: 1px solid ${activeBorderColor};
+                box-shadow: ${isMktConfirm ? `0 0 0 1px ${activeBorderColor}, 0 2px 10px rgba(217,119,6,0.35)` : 'none'};
                 color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                 font-size: 11px;
@@ -8780,9 +8784,7 @@
                 const draftInfo = isDraftMode ? (draftInfoEarly || this._resolveDraftOrderKind(curOrd.type, pending.nextPrice || curOrd.price, pending.lineObj || (pending.data && pending.data.line))) : null;
                 const draftIsMkt = Boolean(draftInfo && draftInfo.isMarketNow);
                 const draftModeBadge = draftInfo
-                    ? (draftIsMkt
-                        ? `<button id="tv-pend-draft-exec-badge" type="button" title="⚡ Sticky Market Mode (tracks live ${isDraftBuy ? 'Ask' : 'Bid'}). Drag line away or click to switch to Pending Limit" style="display:inline-flex;align-items:center;height:15px;padding:0 6px;margin-right:4px;border-radius:2px;background:#f59e0b;border:1px solid #b45309;color:#111827;font-size:9.5px;font-weight:900;letter-spacing:0.25px;cursor:pointer;">⚡ MARKET NOW</button><button id="tv-pend-draft-to-pend" type="button" title="Switch back to Pending Limit order" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;border:1px solid ${dividerColor};background:transparent;color:${mutedColor};font-size:9px;font-weight:700;cursor:pointer;">Limit</button>`
-                        : `<span id="tv-pend-draft-exec-badge" title="Pending ${draftInfo.isStop ? 'STOP' : 'LIMIT'} (waits at entry price)" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:3px;border-radius:2px;border:1px solid ${dividerColor};background:${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)'};color:${mutedColor};font-size:9.5px;font-weight:800;">${draftInfo.isStop ? 'STOP' : 'LIMIT'}</span><button id="tv-pend-draft-snap-mkt" type="button" title="Switch Draft to live Market execution (tracks current ${isDraftBuy ? 'Ask' : 'Bid'})" style="display:inline-flex;align-items:center;height:15px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid #d97706;background:rgba(245,158,11,0.18);color:${isDark ? '#fbbf24' : '#b45309'};font-size:9.5px;font-weight:900;cursor:pointer;">⚡ Mkt</button>`)
+                    ? `<button id="tv-pend-draft-exec-badge" type="button" title="${draftIsMkt ? `⚡ Sticky Market Mode (follows live ${isDraftBuy ? 'Ask' : 'Bid'}). Click to switch to Pending Limit` : `Pending ${draftInfo.isStop ? 'STOP' : 'LIMIT'} (waits at entry price). Click to snap to Market Now`}" style="display:inline-flex;align-items:center;height:15px;padding:0 ${draftIsMkt ? '6' : '4'}px;margin-right:3px;border-radius:2px;background:${draftIsMkt ? '#f59e0b' : (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)')};border:1px solid ${draftIsMkt ? '#b45309' : dividerColor};color:${draftIsMkt ? '#111827' : mutedColor};font-size:9.5px;font-weight:${draftIsMkt ? '900' : '800'};letter-spacing:${draftIsMkt ? '0.25px' : '0'};cursor:pointer;">${draftIsMkt ? '⚡ MARKET NOW' : (draftInfo.isStop ? 'STOP' : 'LIMIT')}</button><button id="tv-pend-draft-snap-mkt" type="button" title="Switch Draft to live Market execution (follows current ${isDraftBuy ? 'Ask' : 'Bid'})" style="display:${draftIsMkt ? 'none' : 'inline-flex'};align-items:center;height:15px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid #d97706;background:rgba(245,158,11,0.18);color:${isDark ? '#fbbf24' : '#b45309'};font-size:9.5px;font-weight:900;cursor:pointer;">⚡ Mkt</button><button id="tv-pend-draft-to-pend" type="button" title="Switch back to Pending Limit order" style="display:${draftIsMkt ? 'inline-flex' : 'none'};align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;border:1px solid ${dividerColor};background:transparent;color:${mutedColor};font-size:9px;font-weight:700;cursor:pointer;">Limit</button>`
                     : '';
                 const draftFlipBtnHtml = isDraftMode
                     ? `<button id="tv-pend-draft-flip" type="button" title="Click to switch BUY / SELL" style="height:15px;padding:0 5px;margin:0 4px;border:none;border-radius:2px;background:${isDraftBuy ? '#2962ff' : '#f23645'};color:#fff;font-size:9.5px;font-weight:800;cursor:pointer;">DRAFT ${isDraftBuy ? 'BUY' : 'SELL'} ⇄</button>${draftModeBadge}`
@@ -8800,7 +8802,7 @@
                     <button id="tv-pend-inline-lot-dec" type="button" title="Decrease volume (-${volSpec.lot_step})" style="width:14px;height:15px;border:1px solid ${dividerColor};border-radius:2px 0 0 2px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">&minus;</button>
                     <input id="tv-pend-inline-lots" type="number" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" inputmode="decimal" value="${lotsInit}" style="width:44px;height:15px;border-top:1px solid #2962ff;border-bottom:1px solid #2962ff;border-left:none;border-right:none;border-radius:0;padding:0 3px;font-size:11px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     <button id="tv-pend-inline-lot-inc" type="button" title="Increase volume (+${volSpec.lot_step})" style="width:14px;height:15px;margin-right:5px;border:1px solid ${dividerColor};border-radius:0 2px 2px 0;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">+</button>
-                    <span style="padding-right:2px;font-size:10px;font-weight:700;color:${pxBorderCol};">${draftIsMkt ? 'Mkt' : 'Px'}</span>
+                    <span id="tv-pend-inline-px-lbl" style="padding-right:2px;font-size:10px;font-weight:700;color:${pxBorderCol};">${draftIsMkt ? 'Mkt' : 'Px'}</span>
                     <input id="tv-pend-inline-price" type="number" step="any" inputmode="decimal" value="${pxInit}" placeholder="Entry" style="width:64px;height:15px;margin-right:5px;border:1px solid ${pxBorderCol};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${pxBgCol};color:${textColor};" />
                     <button id="tv-pend-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or re-drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="height:15px;padding:0 4px;margin-right:2px;border:1px solid ${tpInit ? 'transparent' : 'rgba(8,153,129,0.55)'};border-radius:2px;background:${tpInit ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${tpInit ? 'TP' : '+TP'}</button>
                     <input id="tv-pend-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:62px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
@@ -8856,6 +8858,7 @@
                     if (!this._draftPendingOrder) return;
                     syncInputsToPending();
                     this.syncPricesWithChart();
+                    const anchorLine = pending.lineObj || (pending.data && pending.data.line);
                     const isBuyD = String(this._draftPendingOrder.type || 'BUY').toUpperCase() !== 'SELL';
                     let targetPx = 0;
                     if (wantMkt) {
@@ -8866,16 +8869,17 @@
                         this._draftPendingOrder.draftMarketLock = true;
                     } else {
                         this._draftPendingOrder.draftMarketLock = false;
-                        targetPx = this._computeInitialDraftPrice(this._draftPendingOrder.type);
+                        targetPx = this._computeInitialDraftPrice(this._draftPendingOrder.type, anchorLine);
                     }
                     if (targetPx > 0) {
                         pending.nextPrice = targetPx;
-                        const nextKind = this._resolveDraftOrderKind(this._draftPendingOrder.type, targetPx, pending.lineObj || (pending.data && pending.data.line), { ignoreLock: !wantMkt });
+                        const nextKind = this._resolveDraftOrderKind(this._draftPendingOrder.type, targetPx, anchorLine, { ignoreLock: !wantMkt });
                         this._draftPendingOrder.price = targetPx;
                         this._draftPendingOrder.orderType = nextKind.isMarketNow ? 'market' : (nextKind.isStop ? 'stop' : 'limit');
                         this._draftPendingOrder.mt5_type = nextKind.kindLabel;
                         if (pending.data && pending.data.line) {
                             pending.data.lastPrice = targetPx;
+                            pending.data.lastDraftStyleKey = '';
                             try { pending.data.line.setPrice(targetPx); } catch (_) {}
                         }
                         this.syncNativeChartLines();
@@ -10916,39 +10920,59 @@
                     line.setDirection(kindObj.isBuy ? 'buy' : 'sell');
                     line.setLineStyle(mktNow ? 0 : 1); // Solid thick line for Market, dashed for Pending
                     line.setLineWidth(mktNow ? 2 : 1);
-                    this._styleOrderLine(line, lineCol, 1);
+                    this._styleOrderTargetLine(line, lineCol, 1);
                     if (mktNow) {
                         if (typeof line.setBodyBackgroundColor === 'function') line.setBodyBackgroundColor(isDark ? '#451a03' : '#fef3c7');
                         if (typeof line.setBodyTextColor === 'function') line.setBodyTextColor(isDark ? '#fcd34d' : '#92400e');
                         if (typeof line.setQuantityTextColor === 'function') line.setQuantityTextColor('#ffffff');
                     }
+                    this._forceLineRedraw(line);
                 } catch (_) {}
             };
 
             const updateDraftExecIndicator = (kindObj) => {
                 if (!kindObj) return;
                 const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+                const isErr = Boolean(this._pendingTargetConfirm && this._pendingTargetConfirm.status === 'error');
+                const mktNow = Boolean(kindObj.isMarketNow);
                 const barEl = document.getElementById('tv-target-confirm-bar');
+                const indKey = `${kindObj.side}:${mktNow ? 1 : 0}:${kindObj.isStop ? 1 : 0}:${isDark ? 1 : 0}:${isErr ? 1 : 0}`;
+                if (barEl && barEl.dataset && barEl.dataset.draftIndKey === indKey) {
+                    return;
+                }
+                if (barEl && barEl.dataset) barEl.dataset.draftIndKey = indKey;
+
                 const actEl = document.getElementById('tv-target-confirm-actions');
                 const badgeEl = document.getElementById('tv-pend-draft-exec-badge');
                 const applyBtn = document.getElementById('tv-target-confirm-apply');
                 const pxEl = document.getElementById('tv-pend-inline-price');
+                const pxLblEl = document.getElementById('tv-pend-inline-px-lbl');
+                const snapBtnEl = document.getElementById('tv-pend-draft-snap-mkt');
+                const toPendBtnEl = document.getElementById('tv-pend-draft-to-pend');
                 const sideCol = kindObj.isBuy ? '#2962ff' : '#f23645';
-                const mktNow = Boolean(kindObj.isMarketNow);
-                const borderCol = mktNow ? '#d97706' : sideCol;
+                const borderCol = isErr ? '#f23645' : (mktNow ? '#d97706' : sideCol);
                 const barBg = mktNow ? (isDark ? '#2b1e08' : '#fffbeb') : (isDark ? '#1e222d' : '#ffffff');
+                const glowShadow = mktNow ? `0 0 0 1px ${borderCol}, 0 2px 10px rgba(217,119,6,0.35)` : 'none';
 
                 if (barEl) {
-                    barEl.style.border = `${mktNow ? '2px' : '1px'} solid ${borderCol}`;
+                    barEl.style.borderTopColor = borderCol;
+                    barEl.style.borderBottomColor = borderCol;
+                    barEl.style.borderLeftColor = borderCol;
                     barEl.style.background = barBg;
-                    barEl.style.boxShadow = mktNow ? '0 2px 10px rgba(217,119,6,0.35)' : 'none';
+                    barEl.style.boxShadow = glowShadow;
                     if (barEl.dataset) barEl.dataset.borderColor = borderCol;
                 }
                 if (actEl) {
-                    actEl.style.border = `${mktNow ? '2px' : '1px'} solid ${borderCol}`;
+                    actEl.style.borderTopColor = borderCol;
+                    actEl.style.borderBottomColor = borderCol;
+                    actEl.style.borderLeftColor = borderCol;
                     actEl.style.background = barBg;
-                    actEl.style.boxShadow = mktNow ? '0 2px 10px rgba(217,119,6,0.35)' : 'none';
+                    actEl.style.boxShadow = glowShadow;
                     if (actEl.dataset) actEl.dataset.borderColor = borderCol;
+                }
+                if (pxLblEl) {
+                    pxLblEl.textContent = mktNow ? 'Mkt' : 'Px';
+                    pxLblEl.style.color = mktNow ? '#d97706' : '#2962ff';
                 }
                 if (pxEl) {
                     pxEl.style.borderColor = mktNow ? '#d97706' : '#2962ff';
@@ -10957,25 +10981,27 @@
                 if (badgeEl) {
                     if (mktNow) {
                         badgeEl.textContent = '⚡ MARKET NOW';
-                        badgeEl.title = '⚡ Sticky Market Mode (follows live price). Drag away or click to switch to Pending Limit';
+                        badgeEl.title = `⚡ Sticky Market Mode (follows live ${kindObj.isBuy ? 'Ask' : 'Bid'}). Click to switch to Pending Limit`;
+                        badgeEl.style.padding = '0 6px';
                         badgeEl.style.background = '#f59e0b';
                         badgeEl.style.border = '1px solid #b45309';
                         badgeEl.style.color = '#111827';
                         badgeEl.style.fontWeight = '900';
+                        badgeEl.style.letterSpacing = '0.25px';
                     } else {
                         badgeEl.textContent = kindObj.isStop ? 'STOP' : 'LIMIT';
-                        badgeEl.title = `Pending ${kindObj.isStop ? 'STOP' : 'LIMIT'} (waits at entry price)`;
+                        badgeEl.title = `Pending ${kindObj.isStop ? 'STOP' : 'LIMIT'} (waits at entry price). Click to snap to Market Now`;
+                        badgeEl.style.padding = '0 4px';
                         badgeEl.style.background = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.06)';
                         badgeEl.style.border = `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)'}`;
                         badgeEl.style.color = isDark ? '#787b86' : '#6a6d78';
                         badgeEl.style.fontWeight = '800';
+                        badgeEl.style.letterSpacing = '0';
                     }
                 }
-                const snapBtnEl = document.getElementById('tv-pend-draft-snap-mkt');
                 if (snapBtnEl) snapBtnEl.style.display = mktNow ? 'none' : 'inline-flex';
-                const toPendBtnEl = document.getElementById('tv-pend-draft-to-pend');
                 if (toPendBtnEl) toPendBtnEl.style.display = mktNow ? 'inline-flex' : 'none';
-                if (applyBtn && (!this._pendingTargetConfirm || this._pendingTargetConfirm.status !== 'error')) {
+                if (applyBtn && !isErr) {
                     const iconCheckSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
                     applyBtn.style.background = mktNow ? '#d97706' : sideCol;
                     applyBtn.title = mktNow
@@ -11542,7 +11568,7 @@
             };
         }
 
-        _computeInitialDraftPrice(side) {
+        _computeInitialDraftPrice(side, lineObj = null) {
             this.syncPricesWithChart();
             const isBuy = String(side || 'BUY').toUpperCase() !== 'SELL';
             const ask = Number(this.currentAsk || 0);
@@ -11550,7 +11576,26 @@
             const ref = isBuy ? (ask || bid) : (bid || ask);
             if (!(ref > 0)) return 0;
             const spread = (ask > 0 && bid > 0 && ask > bid) ? (ask - bid) : (ref * 0.0002);
-            const offset = Math.max(spread * 2.5, ref * 0.0008);
+            let offset = Math.max(spread * 3.5, ref * 0.002);
+            try {
+                const ctxLine = lineObj || (this._pendingTargetConfirm && this._pendingTargetConfirm.lineObj);
+                const ctx = ctxLine ? this._getLinePaneContext(ctxLine) : null;
+                if (ctx && ctx.ps && typeof ctx.ps.priceToCoordinate === 'function' && typeof ctx.ps.coordinateToPrice === 'function' && ctx.firstVal != null) {
+                    const yRef = Number(ctx.ps.priceToCoordinate(ref, ctx.firstVal));
+                    if (Number.isFinite(yRef)) {
+                        const targetY = isBuy
+                            ? Math.min((ctx.paneHeight || 300) - 24, yRef + 28)
+                            : Math.max(24, yRef - 28);
+                        const pxAtY = Number(ctx.ps.coordinateToPrice(targetY, ctx.firstVal));
+                        if (Number.isFinite(pxAtY) && pxAtY > 0) {
+                            const visOffset = isBuy ? (ref - pxAtY) : (pxAtY - ref);
+                            if (visOffset > 0) {
+                                offset = Math.max(offset, visOffset);
+                            }
+                        }
+                    }
+                }
+            } catch (_) {}
             const raw = isBuy ? (ref - offset) : (ref + offset);
             const dec = this._getSymbolDecimals(this.currentSymbol);
             return this._roundTargetPrice(raw, this.currentSymbol) || Number(raw.toFixed(dec));
