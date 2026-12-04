@@ -255,6 +255,8 @@
         _isWindowFocusedAndVisible() {
             if (typeof document === 'undefined') return true;
             if (document.hidden || document.visibilityState === 'hidden') return false;
+            const ae = document.activeElement;
+            if (ae && ae.tagName === 'IFRAME') return true;
             if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
             return true;
         }
@@ -281,7 +283,7 @@
             });
 
             const markUnfocused = () => {
-                if (!this.unfocusedSince) {
+                if (!this._isWindowFocusedAndVisible() && !this.unfocusedSince) {
                     this.unfocusedSince = Date.now();
                 }
                 if (this._mounted && this.isPopoverOpen) this.render();
@@ -292,11 +294,13 @@
                 const now = Date.now();
                 const awayMs = this.unfocusedSince ? (now - this.unfocusedSince) : 0;
                 this.unfocusedSince = 0;
-                const wakeMs = Math.max(5000, Number(this.refreshConfig.wakeThresholdSec || 20) * 1000);
+                const wakeMs = Math.max(20000, Number(this.refreshConfig.wakeThresholdSec || 20) * 1000);
+                const cooldownMs = 30000;
                 const sinceLastCheck = now - (this.lastCheckedAt || 0);
-                if (awayMs >= wakeMs || sinceLastCheck >= wakeMs) {
-                    // Instant refresh after returning from unfocused/minimized state
-                    this.refresh({ checkRemote: true, force: true });
+                const sinceLastRemote = now - (this.lastRemoteCheckedAt || 0);
+                // Only wake-refresh if genuinely unfocused for >= wakeMs AND past minimum 30s cooldown
+                if (awayMs >= wakeMs && sinceLastCheck >= cooldownMs && Number(this.refreshConfig.focusedSec) !== 0) {
+                    this.refresh({ checkRemote: sinceLastRemote >= cooldownMs, force: true });
                 } else if (this._mounted && this.isPopoverOpen) {
                     this.render();
                 }
@@ -306,7 +310,9 @@
                 if (document.hidden) markUnfocused();
                 else onReturnFocus();
             });
-            window.addEventListener('blur', markUnfocused);
+            window.addEventListener('blur', () => {
+                setTimeout(markUnfocused, 60);
+            });
             window.addEventListener('focus', onReturnFocus);
 
             // Adaptive scheduler: uses Focused cadence when active & focused, slower Background cadence when unfocused/minimized
