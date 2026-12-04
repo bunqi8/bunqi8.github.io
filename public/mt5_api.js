@@ -5507,9 +5507,18 @@
                             const finalSl = wsRes.broker_sl !== undefined ? Number(wsRes.broker_sl) : (wsRes.sl !== undefined ? Number(wsRes.sl) : safeSl);
                             const finalTp = wsRes.broker_tp !== undefined ? Number(wsRes.broker_tp) : (wsRes.tp !== undefined ? Number(wsRes.tp) : safeTp);
                             if (wsRes.success) {
+                                if ((hideSl === true || hideTp === true) && wsRes.rule === undefined && !wsRes.stealth_supported) {
+                                    return {
+                                        success: false,
+                                        error: 'Bridge server does not have Stealth mode running yet — pull & restart mt5-bridge-server.'
+                                    };
+                                }
                                 applyLocalPatch(finalSl, finalTp);
                                 if (wsRes.rule !== undefined) {
                                     this._applySingleStealthUpdate(targetAcc, ticket, wsRes.rule);
+                                }
+                                if (hideSl === true || hideTp === true) {
+                                    this.fetchStealthTargets(targetAcc).catch(() => {});
                                 }
                             }
                             return {
@@ -5555,10 +5564,22 @@
                         latencyMs: Date.now() - startedAt
                     };
                 }
-                const finalSl = data.sl !== undefined ? Number(data.sl) : safeSl;
-                const finalTp = data.tp !== undefined ? Number(data.tp) : safeTp;
+                const finalSl = data.broker_sl !== undefined ? Number(data.broker_sl) : (data.sl !== undefined ? Number(data.sl) : safeSl);
+                const finalTp = data.broker_tp !== undefined ? Number(data.broker_tp) : (data.tp !== undefined ? Number(data.tp) : safeTp);
                 if (data.success) {
+                    if ((hideSl === true || hideTp === true) && data.rule === undefined && !data.stealth_supported) {
+                        return {
+                            success: false,
+                            error: 'Bridge server does not have Stealth mode running yet — pull & restart mt5-bridge-server.'
+                        };
+                    }
                     applyLocalPatch(finalSl, finalTp);
+                    if (data.rule !== undefined) {
+                        this._applySingleStealthUpdate(targetAcc, ticket, data.rule);
+                    }
+                    if (hideSl === true || hideTp === true) {
+                        this.fetchStealthTargets(targetAcc).catch(() => {});
+                    }
                     this.fetchPositions(targetAcc).catch(() => {});
                 }
                 return {

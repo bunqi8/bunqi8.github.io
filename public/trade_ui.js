@@ -5262,13 +5262,15 @@
             const isTpEdit = targetType === 'tp';
             const decimals = this._getSymbolDecimals(curPos.symbol);
             const dynRule = isDynEdit ? this._getDynamicSlRuleForPos(curPos) : null;
+            const existingStealth = this._getStealthRuleForPos(curPos);
+            const globalStealth = this._isGlobalStealthEnabled();
             const prevPrice = isDynEdit
                 ? (dynRule
                     ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
                         ? Number(dynRule.resolved_exit_price)
                         : Number(dynRule.trigger_price || 0))
                     : 0)
-                : (isTpEdit ? Number(curPos.tp || 0) : Number(curPos.sl || 0));
+                : this._getEffectiveTargetPrice(curPos, targetType);
             const currentVal = isDynEdit
                 ? (data.pendingDynSlPrice > 0 ? data.pendingDynSlPrice : prevPrice)
                 : (isTpEdit
@@ -5285,12 +5287,17 @@
             }
 
             const startPrice = currentVal > 0 ? currentVal : prevPrice;
+            const defTf = this._getDefaultDynamicSlTimeframe(curPos);
+            const dynRuleAll = dynRule || this._getDynamicSlRuleForPos(curPos);
+            const initDynStealth = existingStealth
+                ? Boolean(existingStealth.hide_sl || existingStealth.hide_tp)
+                : globalStealth;
+            const existingHardSl = this._getEffectiveTargetPrice(curPos, 'sl');
+            const hardLocked = this._isCustomHardSlLocked(curPos);
             if (isDynEdit) {
-                const defTf = this._getDefaultDynamicSlTimeframe(curPos);
-                const hardLocked = this._isCustomHardSlLocked(curPos);
                 const resolvedHard = startPrice > 0
                     ? this._resolveSafetyHardSlForDyn(curPos, startPrice, { _hardSlUserEdited: hardLocked })
-                    : Number(curPos.sl || 0);
+                    : existingHardSl;
                 this._pendingTargetConfirm = {
                     actionType: 'modify_dyn_sl',
                     key,
@@ -5308,6 +5315,7 @@
                     isDraft: !(prevPrice > 0),
                     decimals,
                     slMode: 'dyn',
+                    dynStealth: initDynStealth,
                     dynTf: (dynRule && dynRule.timeframe) ? dynRule.timeframe : defTf.timeframe,
                     dynTfSource: defTf.source,
                     dynExitMode: (dynRule && dynRule.exit_mode) ? dynRule.exit_mode : 'market',
@@ -5322,6 +5330,9 @@
                 return;
             }
 
+            const initHideTarget = existingStealth
+                ? Boolean(isTpEdit ? existingStealth.hide_tp : existingStealth.hide_sl)
+                : globalStealth;
             this._pendingTargetConfirm = {
                 actionType: 'modify_target',
                 key,
@@ -5333,11 +5344,24 @@
                 isTpEdit,
                 prevPrice,
                 nextPrice: startPrice,
+                hideTarget: initHideTarget,
                 mode: 'edit',
                 status: 'idle',
                 statusText: '',
                 isDraft: !(prevPrice > 0),
-                decimals
+                decimals,
+                slMode: 'hard',
+                dynStealth: initDynStealth,
+                dynTf: (dynRuleAll && dynRuleAll.timeframe) ? dynRuleAll.timeframe : defTf.timeframe,
+                dynTfSource: defTf.source,
+                dynExitMode: (dynRuleAll && dynRuleAll.exit_mode) ? dynRuleAll.exit_mode : 'market',
+                dynExitPreset: (dynRuleAll && dynRuleAll.exit_preset) ? dynRuleAll.exit_preset : 'last_candle_close',
+                dynExitPrice: (dynRuleAll && dynRuleAll.exit_price) ? Number(dynRuleAll.exit_price) : 0,
+                dynWickTrail: dynRuleAll ? (dynRuleAll.wick_trail !== false) : true,
+                dynHardSl: (!isTpEdit && startPrice > 0)
+                    ? this._resolveSafetyHardSlForDyn(curPos, startPrice, null)
+                    : (existingHardSl > 0 ? existingHardSl : 0),
+                _hardSlUserEdited: !isTpEdit && hardLocked
             };
 
             this._renderTargetConfirmBar();
@@ -6445,6 +6469,58 @@
                 }
             };
 
+            const slModeChipHtml = (isSlToggleable && (pending.mode === 'edit' || pending.nextPrice > 0))
+                ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
+                : '';
+
+            const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && (pending.mode === 'edit' || pending.nextPrice > 0) && pending.actionType === 'modify_target');
+            const isHideLegOn = Boolean(pending.hideTarget);
+            const stealthChipHtml = isStealthEligible
+                ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isHideLegOn ? '#0d9488' : dividerColor};background:${isHideLegOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isHideLegOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;gap:2px;">${isHideLegOn ? '🥷 Hide' : 'MT5'}</button>`
+                : '';
+
+            const bindLegModeAndStealth = (editPriceInp = null) => {
+                const syncTypedPrice = () => {
+                    if (!editPriceInp) return;
+                    const v = Number(String(editPriceInp.value || '').trim());
+                    if (Number.isFinite(v) && v >= 0) {
+                        pending.nextPrice = v === 0 ? 0 : this._roundTargetPrice(v, curPos && curPos.symbol);
+                    }
+                };
+                const btnStealth = bar.querySelector('#tv-stealth-leg-toggle');
+                if (btnStealth) {
+                    btnStealth.onclick = () => {
+                        syncTypedPrice();
+                        pending.hideTarget = !pending.hideTarget;
+                        const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
+                        if (activeLine && pending.data && !pending.data.destroyed && pending.nextPrice > 0) {
+                            const txt = pending.isTpEdit ? this._formatTpText(curPos, pending.nextPrice) : this._formatSlText(curPos, pending.nextPrice);
+                            try {
+                                activeLine.setText(txt);
+                                activeLine.setLineStyle(pending.hideTarget ? 1 : 0);
+                            } catch (_) {}
+                        }
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                const btnMode = bar.querySelector('#tv-sl-mode-toggle');
+                if (btnMode) {
+                    btnMode.onclick = () => {
+                        syncTypedPrice();
+                        pending.slMode = (pending.slMode === 'dyn') ? 'hard' : 'dyn';
+                        pending.statusText = '';
+                        if (pending.slMode === 'dyn') {
+                            const isCustom = Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos));
+                            if (!isCustom || !(pending.dynHardSl > 0)) {
+                                pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
+                            }
+                        }
+                        this._syncDynSlConfirmChartLines(pending);
+                        this._renderTargetConfirmBar();
+                    };
+                }
+            };
+
             if (pending.mode === 'edit') {
                 const activeEditPrice = pending.nextPrice > 0 ? pending.nextPrice : (pending.prevPrice > 0 ? pending.prevPrice : 0);
                 const initVal = activeEditPrice > 0 ? activeEditPrice.toFixed(pending.decimals) : '';
@@ -6461,6 +6537,8 @@
                     <span style="padding-left:6px;">${ticketTag}</span>
                     <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="${isDynActive ? 'Trigger px' : '0 = clear'}" style="width:74px;height:15px;margin:0 4px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${rrInputHtml}
+                    ${stealthChipHtml}
+                    ${!isDynActive ? slModeChipHtml : ''}
                     ${dynEditControlsHtml}
                     ${errHint}
                 `;
@@ -6478,6 +6556,7 @@
                 const btnCancel = queryBoth('#tv-target-confirm-cancel');
                 if (btnApply) btnApply.onclick = () => this._applyNumericEditorConfirm();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
+                bindLegModeAndStealth(input);
                 const applyPreviewPrice = (rounded) => {
                     if (!(rounded > 0) || !pending.data || pending.data.destroyed) return;
                     pending.nextPrice = rounded;
@@ -6670,16 +6749,6 @@
                 ? `<span style="padding-right:7px;color:${isDark ? '#fbbf24' : '#b45309'};font-weight:700;font-size:10px;">!Mkt</span>`
                 : '';
 
-            const slModeChipHtml = (isSlToggleable && pending.nextPrice > 0)
-                ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
-                : '';
-
-            const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && pending.nextPrice > 0 && pending.actionType === 'modify_target');
-            const isHideLegOn = Boolean(pending.hideTarget);
-            const stealthChipHtml = isStealthEligible
-                ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isHideLegOn ? '#0d9488' : dividerColor};background:${isHideLegOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isHideLegOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;gap:2px;">🥷${isHideLegOn ? 'Hide' : 'MT5'}</button>`
-                : '';
-
             const isRemovingDynSl = Boolean(isDynLineEdit && pending.nextPrice === 0);
             const isRemovingHardSl = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynLineEdit && !pending.isTpEdit && pending.nextPrice === 0 && pending.actionType === 'modify_target');
             const curHardSlVal = Number((curPos && curPos.sl) || 0);
@@ -6728,34 +6797,7 @@
                 this._hideRRGuides();
             }
 
-            const btnStealthLeg = bar.querySelector('#tv-stealth-leg-toggle');
-            if (btnStealthLeg) {
-                btnStealthLeg.onclick = () => {
-                    pending.hideTarget = !pending.hideTarget;
-                    const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
-                    if (activeLine && pending.data && !pending.data.destroyed && pending.nextPrice > 0) {
-                        const txt = pending.isTpEdit ? this._formatTpText(curPos, pending.nextPrice) : this._formatSlText(curPos, pending.nextPrice);
-                        try { activeLine.setText(txt); } catch (_) {}
-                    }
-                    this._renderTargetConfirmBar();
-                };
-            }
-
-            const btnSlMode = bar.querySelector('#tv-sl-mode-toggle');
-            if (btnSlMode) {
-                btnSlMode.onclick = () => {
-                    pending.slMode = (pending.slMode === 'dyn') ? 'hard' : 'dyn';
-                    pending.statusText = '';
-                    if (pending.slMode === 'dyn') {
-                        const isCustom = Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos));
-                        if (!isCustom || !(pending.dynHardSl > 0)) {
-                            pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
-                        }
-                    }
-                    this._syncDynSlConfirmChartLines(pending);
-                    this._renderTargetConfirmBar();
-                };
-            }
+            bindLegModeAndStealth();
             bindDynControls(() => this._confirmPendingTarget());
 
             const btnRr = bar.querySelector('#tv-target-confirm-rr');
