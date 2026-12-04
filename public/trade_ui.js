@@ -6985,7 +6985,7 @@
             if (!isDelete) {
                 const dynExitMode = pending.dynExitMode || 'market';
                 if (dynExitMode === 'specific_price') {
-                    const reqHardSl = Number(pending.dynHardSl || curPos.sl || 0);
+                    const reqHardSl = Number(pending.dynHardSl || this._getEffectiveTargetPrice(curPos, 'sl') || 0);
                     if (!(reqHardSl > 0)) {
                         pending.status = 'idle';
                         pending.statusText = 'Set Safety Hard SL';
@@ -7010,7 +7010,7 @@
                 if (isDelete) {
                     res = await window.TradingEngine.deleteDynamicSlRule(curPos.ticket, curPos.account_id, curPos.symbol);
                 } else {
-                    const rawSafeSl = Number(pending.dynHardSl || curPos.sl || 0);
+                    const rawSafeSl = Number(pending.dynHardSl || this._getEffectiveTargetPrice(curPos, 'sl') || 0);
                     const roundedHardSl = rawSafeSl > 0
                         ? this._roundTargetPrice(rawSafeSl, curPos.symbol)
                         : 0;
@@ -7159,7 +7159,7 @@
                         data.lastDynSlText = null;
                         data.lastDynSlLots = null;
                     }
-                    const liveSl = Number(curPos.sl || 0);
+                    const liveSl = this._getEffectiveTargetPrice(curPos, 'sl');
                     if (liveSl > 0 && data.slLine) {
                         const txt = this._formatSlText(curPos, liveSl);
                         data.lastSl = liveSl;
