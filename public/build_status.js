@@ -336,7 +336,7 @@
                 if (!this._isWindowFocusedAndVisible()) return;
                 if (Number(this.refreshConfig.focusedSec) <= 0) return;
                 const st = this.computeFrontendState();
-                if (st && (st.kind === 'deploying' || st.kind === 'pending_pages')) {
+                if (st && (st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer')) {
                     this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 15000 });
                 }
             }, 15000);
@@ -615,16 +615,40 @@
             const remoteShort = (remote && remote.short_sha) || '';
 
             const hasLiveUpdate = Boolean(loadedSha && liveSha && loadedSha !== liveSha);
+            const hasNewerBeyondLive = Boolean(remoteSha && liveSha && remoteSha !== liveSha);
             const wfDeploying = Boolean(wf && ['queued', 'in_progress', 'waiting', 'pending'].includes(wf.status));
             const wfFailed = Boolean(wf && wf.status === 'completed' && wf.conclusion && wf.conclusion !== 'success');
 
+            if (hasLiveUpdate && hasNewerBeyondLive && !wfFailed) {
+                if (wfDeploying) {
+                    return {
+                        kind: 'deploying_newer',
+                        dot: '#f59e0b',
+                        border: 'rgba(245, 158, 11, 0.75)',
+                        badgeText: `Deploying ${remoteShort} (${liveShort} live)`,
+                        headline: `Deploying newer commit ${remoteShort} (Run #${wf.run_number || ''}) · ${liveShort} is live, tab is on ${loadedShort}`,
+                        severity: 'warn'
+                    };
+                }
+                return {
+                    kind: 'pending_newer',
+                    dot: '#f59e0b',
+                    border: 'rgba(245, 158, 11, 0.65)',
+                    badgeText: `Updating → ${remoteShort} (${liveShort} live)`,
+                    headline: `Pages CDN at ${liveShort}, awaiting ${remoteShort} (tab is on ${loadedShort})`,
+                    severity: 'warn'
+                };
+            }
             if (hasLiveUpdate) {
+                const extraNote = (hasNewerBeyondLive && wfFailed)
+                    ? ` (latest ${remoteShort} deploy ${wf.conclusion || 'failed'})`
+                    : '';
                 return {
                     kind: 'reload_needed',
                     dot: '#3b82f6',
                     border: 'rgba(59, 130, 246, 0.75)',
                     badgeText: `Update ${liveShort} Live · Reload`,
-                    headline: `New commit ${liveShort} is live on GitHub Pages (this tab is on ${loadedShort})`,
+                    headline: `New commit ${liveShort} is live on GitHub Pages (this tab is on ${loadedShort})${extraNote}`,
                     severity: 'update'
                 };
             }
@@ -764,7 +788,7 @@
             const wf = this.latestWorkflowRun || {};
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
             const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
-            const isAlertState = Boolean(st.kind === 'reload_needed' || st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploy_failed');
+            const isAlertState = Boolean(st.kind === 'reload_needed' || st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer' || st.kind === 'deploy_failed');
             const expanded = Boolean(this.isHovered || this.isPinned || this.isPopoverOpen || isAlertState);
             const compactSha = (loaded.short_sha || 'dev');
             const compactAge = formatAge(loaded.committed_at || loaded.deployed_at);
@@ -773,18 +797,19 @@
                 ? `<span style="color:rgba(255,255,255,0.22);">|</span><span title="MT5 Bridge Commit on ${escapeHtml(be.host || 'bridge')}" style="color:#a7f3d0;font-weight:600;">BE ${escapeHtml(beShort)}${beAge ? ` · ${escapeHtml(beAge)}` : ''}</span>`
                 : '';
 
+            const isProgressKind = Boolean(st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer');
             this.pill.style.borderColor = st.border;
             this.pill.style.padding = expanded ? '2px 10px' : '2px 8px';
             this.pill.style.height = expanded ? '22px' : '20px';
             this.pill.style.gap = expanded ? '7px' : '5px';
             this.pill.style.animation = st.kind === 'reload_needed'
                 ? 'tvCommitPulseBlue 1.6s infinite'
-                : ((st.kind === 'deploying' || st.kind === 'pending_pages') ? 'tvCommitPulseAmber 1.8s infinite' : 'none');
+                : (isProgressKind ? 'tvCommitPulseAmber 1.8s infinite' : 'none');
             this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover for full details, Click for history)`;
             this.pill.innerHTML = expanded
                 ? `
                     <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (st.kind === 'deploying' ? '⏳ ' : '')}FE ${escapeHtml(st.badgeText)}</span>
+                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (isProgressKind ? '⏳ ' : '')}FE ${escapeHtml(st.badgeText)}</span>
                     ${beTag}
                     ${!isAlertState ? `<button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to compact)' : 'Auto mode (Click to pin full)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>` : ''}
                   `
@@ -831,6 +856,19 @@
                     <button id="tv-commit-banner-reload" type="button" style="background:#ffffff;color:#1d4ed8;border:none;border-radius:5px;padding:4px 10px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap;">⚡ Reload Now</button>
                     <button id="tv-commit-banner-details" type="button" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Details</button>
                     <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                `;
+            } else if (st.kind === 'deploying_newer' || st.kind === 'pending_newer') {
+                b.style.background = 'linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(146, 64, 14, 0.95))';
+                b.style.border = '1px solid #fbbf24';
+                b.style.animation = 'tvCommitPulseAmber 1.8s infinite';
+                const runTag = wf.run_number ? `Run #${escapeHtml(wf.run_number)}` : 'Pages CDN';
+                const actionVerb = st.kind === 'deploying_newer' ? 'Building latest' : 'Awaiting CDN for';
+                b.innerHTML = `
+                    <span style="font-size:14px;flex-shrink:0;">⏳</span>
+                    <span style="font-weight:700;line-height:1.3;">${actionVerb} <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · <code>${escapeHtml(live.short_sha || '')}</code> is live, tab on <code>${escapeHtml(loaded.short_sha || '')}</code></span>
+                    <button id="tv-commit-banner-check" type="button" style="background:#fef3c7;color:#78350f;border:none;border-radius:5px;padding:4px 9px;font-weight:800;font-size:11px;cursor:pointer;white-space:nowrap;">⏳ Wait / Check</button>
+                    <button id="tv-commit-banner-reload" type="button" title="Reload intermediate build ${escapeHtml(live.short_sha || '')} now" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Reload ${escapeHtml(live.short_sha || '')}</button>
+                    <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
                 `;
             } else if (st.kind === 'deploying' || st.kind === 'pending_pages') {
                 b.style.background = 'linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(146, 64, 14, 0.95))';
