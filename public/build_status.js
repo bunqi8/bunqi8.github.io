@@ -116,22 +116,22 @@
             const pill = document.createElement('div');
             pill.id = 'tv-commit-pill';
             pill.style.cssText = [
-                'position:fixed',
-                'bottom:8px',
-                'right:12px',
-                'z-index:99998',
+                'position:relative',
+                'pointer-events:auto',
                 'background:rgba(19, 23, 34, 0.9)',
                 'border:1px solid rgba(255, 255, 255, 0.14)',
-                'border-radius:20px',
-                'padding:4px 7px',
-                'display:flex',
+                'border-radius:14px',
+                'height:20px',
+                'box-sizing:border-box',
+                'padding:2px 7px',
+                'display:inline-flex',
                 'align-items:center',
                 'gap:5px',
                 'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,monospace',
                 'font-size:11px',
                 'color:#e5e7eb',
                 'backdrop-filter:blur(6px)',
-                'box-shadow:0 4px 12px rgba(0,0,0,0.32)',
+                'box-shadow:0 2px 8px rgba(0,0,0,0.28)',
                 'cursor:pointer',
                 'user-select:none',
                 'transition:border-color 0.2s ease, transform 0.15s ease'
@@ -161,15 +161,23 @@
                 }
                 this.togglePopover();
             });
-            document.body.appendChild(pill);
+            let dock = document.getElementById('tv-bottom-status-dock');
+            if (!dock) {
+                dock = document.createElement('div');
+                dock.id = 'tv-bottom-status-dock';
+                dock.style.cssText = 'position:fixed;bottom:5px;left:50%;transform:translateX(-50%);z-index:99998;display:inline-flex;align-items:center;gap:6px;pointer-events:none;';
+                document.body.appendChild(dock);
+            }
+            dock.insertBefore(pill, dock.firstChild);
             this.pill = pill;
 
             const pop = document.createElement('div');
             pop.id = 'tv-commit-popover';
             pop.style.cssText = [
                 'position:fixed',
-                'bottom:42px',
-                'right:12px',
+                'bottom:36px',
+                'left:50%',
+                'transform:translateX(-50%)',
                 'width:400px',
                 'max-width:calc(100vw - 24px)',
                 'max-height:calc(100vh - 64px)',
@@ -213,18 +221,7 @@
         }
 
         syncPosition() {
-            if (!this.pill) return;
-            const hud = document.getElementById('tv-fr-hud-pill');
-            let rightPx = 12;
-            if (hud && hud.offsetWidth > 0) {
-                const hudRect = hud.getBoundingClientRect();
-                const distFromRight = Math.max(12, Math.round(window.innerWidth - hudRect.left + 8));
-                rightPx = distFromRight;
-            }
-            this.pill.style.right = `${rightPx}px`;
-            if (this.popover) {
-                this.popover.style.right = `${Math.max(12, Math.min(rightPx, window.innerWidth - 402))}px`;
-            }
+            // Centered cleanly in #tv-bottom-status-dock between left/right TradingView bottom buttons
         }
 
         togglePopover() {
@@ -425,7 +422,8 @@
                 : '';
 
             this.pill.style.borderColor = st.border;
-            this.pill.style.padding = expanded ? '4px 10px' : '4px 7px';
+            this.pill.style.padding = expanded ? '2px 10px' : '2px 7px';
+            this.pill.style.height = expanded ? '22px' : '20px';
             this.pill.style.gap = expanded ? '7px' : '4px';
             this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover to expand, Click for details)`;
             this.pill.innerHTML = expanded

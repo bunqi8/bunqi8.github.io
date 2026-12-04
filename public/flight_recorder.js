@@ -974,22 +974,22 @@
                 try { return localStorage.getItem('tv_fr_hud_pinned') === '1'; } catch (_) { return false; }
             })();
             this.hudPill.style.cssText = `
-                position: fixed;
-                bottom: 8px;
-                right: 12px;
-                z-index: 99998;
+                position: relative;
+                pointer-events: auto;
                 background: rgba(19, 23, 34, 0.88);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 20px;
-                padding: 4px 7px;
-                display: flex;
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 14px;
+                height: 20px;
+                box-sizing: border-box;
+                padding: 2px 7px;
+                display: inline-flex;
                 align-items: center;
-                gap: 6px;
+                gap: 5px;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
                 font-size: 11px;
                 color: #d1d5db;
                 backdrop-filter: blur(6px);
-                box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+                box-shadow: 0 2px 8px rgba(0,0,0,0.28);
                 cursor: pointer;
                 user-select: none;
                 transition: border-color 0.2s ease, transform 0.15s ease;
@@ -1024,8 +1024,9 @@
                     pinBtn.style.color = this.hudPinned ? '#60a5fa' : '#9ca3af';
                     pinBtn.title = this.hudPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)';
                 }
-                this.hudPill.style.padding = expanded ? '4px 10px' : '4px 7px';
-                this.hudPill.style.gap = expanded ? '8px' : '4px';
+                this.hudPill.style.padding = expanded ? '2px 10px' : '2px 7px';
+                this.hudPill.style.height = expanded ? '22px' : '20px';
+                this.hudPill.style.gap = expanded ? '7px' : '4px';
                 try { window.dispatchEvent(new CustomEvent('tv_hud_resize')); } catch (_) {}
             };
             this._syncHudExpanded = syncHudExpanded;
@@ -1038,7 +1039,7 @@
                 syncHudExpanded();
             };
             this.hudPill.onmouseleave = () => {
-                this.hudPill.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                this.hudPill.style.borderColor = 'rgba(255, 255, 255, 0.14)';
                 this.hudPill.style.transform = 'translateY(0)';
                 if (this._hudCollapseTimer) clearTimeout(this._hudCollapseTimer);
                 this._hudCollapseTimer = setTimeout(() => {
@@ -1058,7 +1059,14 @@
                 syncHudExpanded();
             };
 
-            document.body.appendChild(this.hudPill);
+            let dock = document.getElementById('tv-bottom-status-dock');
+            if (!dock) {
+                dock = document.createElement('div');
+                dock.id = 'tv-bottom-status-dock';
+                dock.style.cssText = 'position:fixed;bottom:5px;left:50%;transform:translateX(-50%);z-index:99998;display:inline-flex;align-items:center;gap:6px;pointer-events:none;';
+                document.body.appendChild(dock);
+            }
+            dock.appendChild(this.hudPill);
             syncHudExpanded();
         }
 
