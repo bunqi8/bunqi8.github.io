@@ -3898,7 +3898,7 @@
                 if (this.nativeLines.size <= 1) {
                     for (const data of this.nativeLines.values()) {
                         if (!data || data.destroyed) continue;
-                        for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine]) {
+                        for (const adapter of [data.posLine, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine, data.tpArmLine, data.slArmLine]) {
                             if (adapter && adapter._tvStaggerApplied && adapter._tvBaseLineLoc && typeof adapter.setLineLength === 'function') {
                                 if (adapter === data.projTpLine && data.lastProjTpSameAsTrig) continue;
                                 adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
@@ -3911,10 +3911,10 @@
                 }
 
                 const items = [];
-                const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4 };
+                const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
                 for (const [ticket, data] of this.nativeLines.entries()) {
                     if (!data || data.destroyed) continue;
-                    for (const [role, adapter] of [['pos', data.posLine], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine]]) {
+                    for (const [role, adapter] of [['pos', data.posLine], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
                         if (!adapter || typeof adapter.setLineLength !== 'function') continue;
                         if (!adapter._tvOrderRendererPatched) {
                             this._patchLineOrderIdCanvasRenderer(adapter, ticket);
@@ -4107,6 +4107,22 @@
                             this._styleOrderTargetLine(data.projTpLine, '#0d9488', projOp);
                             this._patchLineOrderIdCanvasRenderer(data.projTpLine, ticket, projOp);
                             this._forceLineRedraw(data.projTpLine);
+                        }
+                        if (data.tpArmLine) {
+                            const tpArmOp = Math.min(0.88, Math.max(0.32, tpOp * 0.85));
+                            const tpArmAccent = data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9';
+                            if (typeof data.tpArmLine.setLineWidth === 'function') data.tpArmLine.setLineWidth(1);
+                            this._styleOrderTargetLine(data.tpArmLine, tpArmAccent, tpArmOp);
+                            this._patchLineOrderIdCanvasRenderer(data.tpArmLine, ticket, tpArmOp);
+                            this._forceLineRedraw(data.tpArmLine);
+                        }
+                        if (data.slArmLine) {
+                            const slArmOp = Math.min(0.88, Math.max(0.32, slOp * 0.85));
+                            const slArmAccent = data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b';
+                            if (typeof data.slArmLine.setLineWidth === 'function') data.slArmLine.setLineWidth(1);
+                            this._styleOrderTargetLine(data.slArmLine, slArmAccent, slArmOp);
+                            this._patchLineOrderIdCanvasRenderer(data.slArmLine, ticket, slArmOp);
+                            this._forceLineRedraw(data.slArmLine);
                         }
                     } catch (_) {}
                 }
@@ -7912,6 +7928,7 @@
                     }
                     this._markLineNonPersistent(line);
                     data[lineProp] = line;
+                    data._groupVisKey = null;
                     this.applyStealthTriggerProperties(line, latestPos, data, latestInfo);
                     this._refreshOrderGroupHighlight();
                 }).catch(() => {
@@ -7949,7 +7966,7 @@
                 data[cfgProp] = true;
                 armLine
                     .setDirection(isTp ? 'sell' : 'buy')
-                    .setLineStyle(1) // Thin dotted threshold guide
+                    .setLineStyle(2) // Thin dotted threshold guide
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancellable(false)
@@ -7963,7 +7980,11 @@
             if (data[lastThemeProp] !== styleKey) {
                 data[lastThemeProp] = styleKey;
                 data[lastModeProp] = info.mode;
+                data._groupVisKey = null;
                 this._styleOrderTargetLine(armLine, accent, 0.85);
+            }
+            if (!armLine._tvOrderRendererPatched || String(armLine._tvGroupTicket) !== String(pos.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(armLine, pos.ticket, 0.85);
             }
             if (data[lastTipProp] !== tip) {
                 data[lastTipProp] = tip;
@@ -8064,6 +8085,8 @@
                     collectAdapter(data.slLine);
                     collectAdapter(data.dynSlLine);
                     collectAdapter(data.projTpLine);
+                    collectAdapter(data.tpArmLine);
+                    collectAdapter(data.slArmLine);
                     collectAdapter(data.tpDecoyLine);
                     collectAdapter(data.slDecoyLine);
                     collectAdapter(data.dynSlDecoyLine);

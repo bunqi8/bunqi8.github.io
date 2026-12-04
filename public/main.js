@@ -379,7 +379,7 @@ function bootWidget() {
         interval: (urlLayoutId && !urlParams.has('interval') && !search.includes('interval=')) ? undefined : urlInterval,
         container: 'tv_chart_container',
         library_path: 'chart_engine/',
-        datafeed: Datafeed,
+        datafeed: (typeof Datafeed !== 'undefined' ? Datafeed : window.Datafeed),
         save_load_adapter: localSaveLoadAdapter,
         locale: 'en',
         timezone: 'Asia/Kolkata',
@@ -665,6 +665,30 @@ function bootWidget() {
 }
 
 window.onload = function() {
+    const ensureDatafeedReady = async () => {
+        if (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined') return true;
+        const existingTag = Array.from(document.scripts || []).find(s => /datafeed\.js/i.test(s.getAttribute('src') || ''));
+        const baseSrc = (existingTag && existingTag.getAttribute('src')) || 'datafeed.js';
+        const delays = [450, 900, 1600, 2500];
+        for (let i = 0; i < delays.length; i++) {
+            await new Promise(r => setTimeout(r, delays[i]));
+            if (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined') return true;
+            const sep = baseSrc.includes('?') ? '&' : '?';
+            const ok = await new Promise(resolve => {
+                const sc = document.createElement('script');
+                sc.src = `${baseSrc}${sep}retry=${i + 1}&_=${Date.now()}`;
+                sc.async = false;
+                sc.onload = () => resolve(true);
+                sc.onerror = () => resolve(false);
+                document.head.appendChild(sc);
+            });
+            if (ok && (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined')) {
+                return true;
+            }
+        }
+        return (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined');
+    };
+
     const bootWhenReady = async () => {
         console.log("Waiting for DuckDB-WASM and SyncManager...");
         
@@ -678,6 +702,12 @@ window.onload = function() {
             try {
                 await window.SyncManager._syncPromise;
             } catch(e) {}
+        }
+
+        const dfReady = await ensureDatafeedReady();
+        if (!dfReady) {
+            console.error("[Boot] Datafeed failed to load after retries (transient 503). Please refresh the page.");
+            return;
         }
         
         bootWidget();
