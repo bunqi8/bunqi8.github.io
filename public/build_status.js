@@ -1,0 +1,496 @@
+/**
+ * Live Commit & Deployment Status Monitor UI
+ * Compares the commit currently loaded in this browser tab (./build_info.json at boot),
+ * live deployed ./build_info.json on GitHub Pages, upstream GitHub origin/main + Actions workflow state,
+ * and the active MT5 Bridge commit metadata from authenticated bridge WS/REST responses.
+ */
+(function () {
+    'use strict';
+
+    const REPO = 'bunqi8/bunqi8.github.io';
+    const BRANCH = 'main';
+    const WORKFLOW_FILE = 'deploy.yml';
+
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, (ch) => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+    }
+
+    function formatAge(isoStr) {
+        if (!isoStr) return '—';
+        const ms = Date.parse(isoStr);
+        if (!Number.isFinite(ms)) return '—';
+        const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (diffSec < 60) return `${diffSec}s ago`;
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+        return `${Math.floor(diffSec / 86400)}d ago`;
+    }
+
+    function formatLocalTime(isoStr) {
+        if (!isoStr) return 'Unknown';
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return String(isoStr);
+        try {
+            return d.toLocaleString(undefined, {
+                month: 'short',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+            });
+        } catch (_) {
+            return d.toISOString();
+        }
+    }
+
+    class CommitStatusMonitor {
+        constructor() {
+            this.loadedBuild = null;
+            this.liveDeployedBuild = null;
+            this.remoteCommit = null;
+            this.latestWorkflowRun = null;
+            this.bridgeBuild = (window.MT5API && window.MT5API.bridgeBuildInfo) ? window.MT5API.bridgeBuildInfo : null;
+            this.lastCheckedAt = 0;
+            this.lastRemoteCheckedAt = 0;
+            this.rateLimitedUntil = 0;
+            this.isChecking = false;
+            this.isPopoverOpen = false;
+            this.pill = null;
+            this.popover = null;
+            this._mounted = false;
+            this._posTimer = null;
+        }
+
+        init() {
+            const boot = () => {
+                this.mount();
+                this.refresh({ checkRemote: true, force: true });
+            };
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', boot);
+            } else {
+                boot();
+            }
+
+            window.addEventListener('mt5_bridge_build_update', (e) => {
+                if (e && e.detail) {
+                    this.bridgeBuild = e.detail;
+                    this.render();
+                }
+            });
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) > 30000 });
+                }
+            });
+
+            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub main every 90s
+            setInterval(() => {
+                const needRemote = (Date.now() - this.lastRemoteCheckedAt) >= 90000;
+                this.refresh({ checkRemote: needRemote });
+            }, 45000);
+
+            // Refresh relative age strings ("2m ago") every 20s cleanly
+            setInterval(() => {
+                if (this._mounted) this.render();
+            }, 20000);
+        }
+
+        mount() {
+            if (this._mounted || document.getElementById('tv-commit-pill')) return;
+            this._mounted = true;
+
+            const pill = document.createElement('div');
+            pill.id = 'tv-commit-pill';
+            pill.style.cssText = [
+                'position:fixed',
+                'bottom:8px',
+                'right:12px',
+                'z-index:99998',
+                'background:rgba(19, 23, 34, 0.9)',
+                'border:1px solid rgba(255, 255, 255, 0.14)',
+                'border-radius:20px',
+                'padding:4px 10px',
+                'display:flex',
+                'align-items:center',
+                'gap:7px',
+                'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,monospace',
+                'font-size:11px',
+                'color:#e5e7eb',
+                'backdrop-filter:blur(6px)',
+                'box-shadow:0 4px 12px rgba(0,0,0,0.32)',
+                'cursor:pointer',
+                'user-select:none',
+                'transition:border-color 0.2s ease,right 0.15s ease'
+            ].join(';');
+            pill.title = 'Commit & Deployment Status — Click for details';
+            pill.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.togglePopover();
+            });
+            document.body.appendChild(pill);
+            this.pill = pill;
+
+            const pop = document.createElement('div');
+            pop.id = 'tv-commit-popover';
+            pop.style.cssText = [
+                'position:fixed',
+                'bottom:42px',
+                'right:12px',
+                'width:390px',
+                'max-width:calc(100vw - 24px)',
+                'max-height:calc(100vh - 64px)',
+                'overflow-y:auto',
+                'z-index:100020',
+                'background:#131722',
+                'border:1px solid #2a2e39',
+                'border-radius:10px',
+                'padding:12px 14px',
+                'box-shadow:0 16px 40px rgba(0,0,0,0.55)',
+                'color:#d1d4dc',
+                'font-family:-apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,sans-serif',
+                'font-size:12px',
+                'display:none'
+            ].join(';');
+            pop.addEventListener('click', (e) => e.stopPropagation());
+            document.body.appendChild(pop);
+            this.popover = pop;
+
+            document.addEventListener('click', () => {
+                if (this.isPopoverOpen) {
+                    this.isPopoverOpen = false;
+                    if (this.popover) this.popover.style.display = 'none';
+                }
+            });
+
+            this.syncPosition();
+            this._posTimer = setInterval(() => this.syncPosition(), 1000);
+            this.render();
+        }
+
+        syncPosition() {
+            if (!this.pill) return;
+            const hud = document.getElementById('tv-fr-hud-pill');
+            let rightPx = 12;
+            if (hud && hud.offsetWidth > 0) {
+                const hudRect = hud.getBoundingClientRect();
+                const distFromRight = Math.max(12, Math.round(window.innerWidth - hudRect.left + 8));
+                rightPx = distFromRight;
+            }
+            this.pill.style.right = `${rightPx}px`;
+            if (this.popover) {
+                this.popover.style.right = `${Math.max(12, Math.min(rightPx, window.innerWidth - 402))}px`;
+            }
+        }
+
+        togglePopover() {
+            this.isPopoverOpen = !this.isPopoverOpen;
+            if (!this.popover) return;
+            this.popover.style.display = this.isPopoverOpen ? 'block' : 'none';
+            if (this.isPopoverOpen) {
+                this.syncPosition();
+                this.refresh({ checkRemote: true, force: true });
+            }
+        }
+
+        async refresh({ checkRemote = false, force = false } = {}) {
+            if (this.isChecking && !force) return;
+            this.isChecking = true;
+            this.render();
+            try {
+                // 1. Always fetch live build_info.json with cache bypass
+                const buildRes = await fetch(`build_info.json?_=${Date.now()}`, { cache: 'no-store' }).catch(() => null);
+                if (buildRes && buildRes.ok) {
+                    const data = await buildRes.json().catch(() => null);
+                    if (data && typeof data === 'object') {
+                        if (!this.loadedBuild) {
+                            this.loadedBuild = { ...data, loadedAt: new Date().toISOString() };
+                            window.__TV_LOADED_BUILD__ = this.loadedBuild;
+                        }
+                        this.liveDeployedBuild = data;
+                    }
+                }
+
+                // 2. Refresh upstream GitHub commit & workflow status if requested & not rate limited
+                if (checkRemote && Date.now() >= this.rateLimitedUntil) {
+                    this.lastRemoteCheckedAt = Date.now();
+                    const ghHeaders = { Accept: 'application/vnd.github+json' };
+                    const [cRes, rRes] = await Promise.all([
+                        fetch(`https://api.github.com/repos/${REPO}/commits/${BRANCH}?_=${Date.now()}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null),
+                        fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs?branch=${BRANCH}&per_page=1&_=${Date.now()}`, { headers: ghHeaders, cache: 'no-store' }).catch(() => null)
+                    ]);
+                    if ((cRes && cRes.status === 403) || (rRes && rRes.status === 403)) {
+                        this.rateLimitedUntil = Date.now() + 10 * 60 * 1000;
+                    }
+                    if (cRes && cRes.ok) {
+                        const cJson = await cRes.json().catch(() => null);
+                        if (cJson && cJson.sha) {
+                            const msgLines = String((cJson.commit && cJson.commit.message) || '').split('\n');
+                            this.remoteCommit = {
+                                sha: cJson.sha,
+                                short_sha: cJson.sha.slice(0, 7),
+                                committed_at: (cJson.commit && (cJson.commit.committer?.date || cJson.commit.author?.date)) || '',
+                                author: (cJson.commit && cJson.commit.author?.name) || '',
+                                message: msgLines[0] || '',
+                                html_url: cJson.html_url || `https://github.com/${REPO}/commit/${cJson.sha}`
+                            };
+                        }
+                    }
+                    if (rRes && rRes.ok) {
+                        const rJson = await rRes.json().catch(() => null);
+                        const run = rJson && Array.isArray(rJson.workflow_runs) ? rJson.workflow_runs[0] : null;
+                        if (run) {
+                            this.latestWorkflowRun = {
+                                id: run.id,
+                                run_number: run.run_number,
+                                status: run.status,
+                                conclusion: run.conclusion,
+                                head_sha: run.head_sha,
+                                short_sha: String(run.head_sha || '').slice(0, 7),
+                                created_at: run.created_at,
+                                updated_at: run.updated_at,
+                                html_url: run.html_url
+                            };
+                        }
+                    }
+                }
+
+                // 3. Refresh authenticated MT5 Bridge Server commit info if connected
+                if (window.MT5API) {
+                    if (window.MT5API.bridgeBuildInfo) {
+                        this.bridgeBuild = window.MT5API.bridgeBuildInfo;
+                    }
+                    if (force && typeof window.MT5API.fetchBridgeBuildInfo === 'function') {
+                        const freshBridge = await window.MT5API.fetchBridgeBuildInfo();
+                        if (freshBridge) this.bridgeBuild = freshBridge;
+                    }
+                }
+            } finally {
+                this.lastCheckedAt = Date.now();
+                this.isChecking = false;
+                this.render();
+            }
+        }
+
+        computeFrontendState() {
+            const loaded = this.loadedBuild;
+            const live = this.liveDeployedBuild;
+            const remote = this.remoteCommit;
+            const wf = this.latestWorkflowRun;
+
+            const loadedSha = (loaded && loaded.sha) || '';
+            const liveSha = (live && live.sha) || '';
+            const remoteSha = (remote && remote.sha) || '';
+
+            const loadedShort = (loaded && loaded.short_sha) || 'local';
+            const liveShort = (live && live.short_sha) || '';
+            const remoteShort = (remote && remote.short_sha) || '';
+
+            const hasLiveUpdate = Boolean(loadedSha && liveSha && loadedSha !== liveSha);
+            const wfDeploying = Boolean(wf && ['queued', 'in_progress', 'waiting', 'pending'].includes(wf.status));
+            const wfFailed = Boolean(wf && wf.status === 'completed' && wf.conclusion && wf.conclusion !== 'success');
+
+            if (hasLiveUpdate) {
+                return {
+                    kind: 'reload_needed',
+                    dot: '#3b82f6',
+                    border: 'rgba(59, 130, 246, 0.75)',
+                    badgeText: `Update ${liveShort} Live · Reload`,
+                    headline: `New commit ${liveShort} is live on GitHub Pages (this tab is on ${loadedShort})`,
+                    severity: 'update'
+                };
+            }
+            if (remoteSha && loadedSha && remoteSha !== loadedSha) {
+                if (wfDeploying) {
+                    return {
+                        kind: 'deploying',
+                        dot: '#f59e0b',
+                        border: 'rgba(245, 158, 11, 0.7)',
+                        badgeText: `Deploying ${loadedShort} → ${remoteShort}`,
+                        headline: `GitHub Actions Run #${wf.run_number || ''} is deploying ${remoteShort} (tab running ${loadedShort})`,
+                        severity: 'warn'
+                    };
+                }
+                if (wfFailed) {
+                    return {
+                        kind: 'deploy_failed',
+                        dot: '#ef4444',
+                        border: 'rgba(239, 68, 68, 0.75)',
+                        badgeText: `Deploy Failed · On ${loadedShort}`,
+                        headline: `Latest deploy for ${remoteShort} failed (${wf.conclusion}); live remains ${loadedShort}`,
+                        severity: 'error'
+                    };
+                }
+                return {
+                    kind: 'pending_pages',
+                    dot: '#f59e0b',
+                    border: 'rgba(245, 158, 11, 0.65)',
+                    badgeText: `Pages ${loadedShort} · Latest ${remoteShort}`,
+                    headline: `GitHub main is at ${remoteShort}, Pages CDN still serving ${loadedShort}`,
+                    severity: 'warn'
+                };
+            }
+            if (loadedSha && (!remoteSha || remoteSha === loadedSha)) {
+                return {
+                    kind: 'current',
+                    dot: '#10b981',
+                    border: 'rgba(16, 185, 129, 0.45)',
+                    badgeText: `${loadedShort} · ${formatAge(loaded.committed_at || loaded.deployed_at)} · Updated`,
+                    headline: `Running latest commit ${loadedShort} (${formatAge(loaded.committed_at)})`,
+                    severity: 'ok'
+                };
+            }
+            return {
+                kind: 'fallback',
+                dot: '#9ca3af',
+                border: 'rgba(255, 255, 255, 0.16)',
+                badgeText: `${loadedShort}${remoteShort ? ` · Git ${remoteShort}` : ''}`,
+                headline: remoteShort
+                    ? `Local/untagged build (${loadedShort}); GitHub main is ${remoteShort}`
+                    : `Loaded fallback build metadata (${loadedShort})`,
+                severity: 'neutral'
+            };
+        }
+
+        render() {
+            if (!this.pill) return;
+            const st = this.computeFrontendState();
+            const be = this.bridgeBuild;
+            const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
+            const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
+            const beTag = beShort
+                ? `<span style="color:rgba(255,255,255,0.22);">|</span><span title="MT5 Bridge Commit on ${escapeHtml(be.host || 'bridge')}" style="color:#a7f3d0;font-weight:600;">BE ${escapeHtml(beShort)}${beAge ? ` · ${escapeHtml(beAge)}` : ''}</span>`
+                : '';
+
+            this.pill.style.borderColor = st.border;
+            this.pill.innerHTML = `
+                <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
+                <span style="font-weight:700;letter-spacing:0.1px;">FE ${escapeHtml(st.badgeText)}</span>
+                ${beTag}
+            `;
+
+            this.syncPosition();
+            if (this.isPopoverOpen && this.popover) {
+                this.renderPopover(st);
+            }
+        }
+
+        renderPopover(st) {
+            const loaded = this.loadedBuild || {};
+            const live = this.liveDeployedBuild || {};
+            const remote = this.remoteCommit || {};
+            const wf = this.latestWorkflowRun || {};
+            const be = this.bridgeBuild || {};
+
+            const bannerColors = {
+                ok: { bg: 'rgba(16,185,129,0.14)', border: 'rgba(16,185,129,0.45)', fg: '#34d399' },
+                update: { bg: 'rgba(59,130,246,0.18)', border: 'rgba(59,130,246,0.55)', fg: '#60a5fa' },
+                warn: { bg: 'rgba(245,158,11,0.16)', border: 'rgba(245,158,11,0.5)', fg: '#fbbf24' },
+                error: { bg: 'rgba(239,68,68,0.18)', border: 'rgba(239,68,68,0.55)', fg: '#f87171' },
+                neutral: { bg: 'rgba(156,163,175,0.12)', border: 'rgba(156,163,175,0.35)', fg: '#d1d5db' }
+            }[st.severity || 'neutral'];
+
+            const wfLabel = wf.status
+                ? `${wf.status}${wf.conclusion ? ` (${wf.conclusion})` : ''}${wf.run_number ? ` · Run #${wf.run_number}` : ''}`
+                : 'Unknown';
+
+            const showReloadPrimary = st.kind === 'reload_needed';
+
+            this.popover.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                    <div style="font-weight:800;font-size:13px;color:#ffffff;display:flex;align-items:center;gap:6px;">
+                        <span>Deploy & Commit Status</span>
+                        ${this.isChecking ? '<span style="font-size:10px;color:#60a5fa;font-weight:600;">Checking…</span>' : ''}
+                    </div>
+                    <button id="tv-commit-close-btn" type="button" style="background:none;border:none;color:#8b949e;cursor:pointer;font-size:14px;padding:0 4px;">✕</button>
+                </div>
+
+                <div style="padding:7px 9px;border-radius:6px;background:${bannerColors.bg};border:1px solid ${bannerColors.border};color:${bannerColors.fg};font-weight:600;font-size:11.5px;margin-bottom:10px;line-height:1.35;">
+                    ${escapeHtml(st.headline)}
+                </div>
+
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:9px;background:#1a1e2b;">
+                    <div style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;">Frontend · GitHub Pages</div>
+                    <div style="display:grid;grid-template-columns:86px 1fr;row-gap:5px;column-gap:8px;font-size:11px;align-items:baseline;">
+                        <span style="color:#8b949e;">Tab Loaded:</span>
+                        <div>
+                            <code style="color:#ffffff;font-weight:700;">${escapeHtml(loaded.short_sha || 'dev')}</code>
+                            <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(loaded.committed_at || loaded.deployed_at))} (${escapeHtml(formatLocalTime(loaded.committed_at || loaded.deployed_at))})</span>
+                            ${loaded.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(loaded.message)}">${escapeHtml(loaded.message)}</div>` : ''}
+                        </div>
+
+                        <span style="color:#8b949e;">Pages Live:</span>
+                        <div>
+                            <code style="color:${live.sha && live.sha !== loaded.sha ? '#60a5fa' : '#d1d4dc'};font-weight:700;">${escapeHtml(live.short_sha || '—')}</code>
+                            <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(live.deployed_at))} · Deployed ${escapeHtml(formatLocalTime(live.deployed_at))}${live.run_number ? ` (#${escapeHtml(live.run_number)})` : ''}</span>
+                        </div>
+
+                        <span style="color:#8b949e;">GitHub Main:</span>
+                        <div>
+                            ${remote.short_sha
+                                ? `<a href="${escapeHtml(remote.html_url)}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-family:monospace;font-weight:700;text-decoration:none;">${escapeHtml(remote.short_sha)}</a>`
+                                : '<code style="color:#9ca3af;">—</code>'}
+                            <span style="color:#9ca3af;margin-left:5px;">${remote.committed_at ? `${escapeHtml(formatAge(remote.committed_at))} (${escapeHtml(formatLocalTime(remote.committed_at))})` : 'Not fetched'}</span>
+                            ${remote.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(remote.message)}">${escapeHtml(remote.message)}</div>` : ''}
+                        </div>
+
+                        <span style="color:#8b949e;">Pages Build:</span>
+                        <div>
+                            ${wf.html_url
+                                ? `<a href="${escapeHtml(wf.html_url)}" target="_blank" rel="noopener noreferrer" style="color:#d1d4dc;text-decoration:underline;">${escapeHtml(wfLabel)}</a>`
+                                : `<span style="color:#9ca3af;">${escapeHtml(wfLabel)}</span>`}
+                        </div>
+                    </div>
+                </div>
+
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:10px;background:#1a1e2b;">
+                    <div style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px;">Backend · MT5 Bridge Server</div>
+                    ${be && be.short_sha
+                        ? `<div style="display:grid;grid-template-columns:86px 1fr;row-gap:5px;column-gap:8px;font-size:11px;align-items:baseline;">
+                            <span style="color:#8b949e;">Server Host:</span>
+                            <span style="color:#a7f3d0;font-weight:600;">${escapeHtml(be.host || 'bridge')} (${escapeHtml(be.branch || 'main')})</span>
+                            <span style="color:#8b949e;">Running SHA:</span>
+                            <div>
+                                <code style="color:#ffffff;font-weight:700;">${escapeHtml(be.short_sha)}</code>
+                                ${be.dirty ? '<span style="margin-left:5px;color:#fbbf24;font-weight:700;">(dirty)</span>' : '<span style="margin-left:5px;color:#34d399;">(clean)</span>'}
+                                <span style="color:#9ca3af;margin-left:5px;">${escapeHtml(formatAge(be.committed_at))} (${escapeHtml(formatLocalTime(be.committed_at))})</span>
+                                ${be.message ? `<div style="color:#9ca3af;font-size:10.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(be.message)}">${escapeHtml(be.message)}</div>` : ''}
+                            </div>
+                            <span style="color:#8b949e;">Process Up:</span>
+                            <span style="color:#9ca3af;">Started ${escapeHtml(formatAge(be.started_at))} (${escapeHtml(formatLocalTime(be.started_at))})</span>
+                           </div>`
+                        : `<div style="color:#9ca3af;font-size:11px;">Waiting for authenticated MT5 Bridge connection…</div>`}
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <span style="font-size:10.5px;color:#6b7280;">Checked ${this.lastCheckedAt ? escapeHtml(formatAge(new Date(this.lastCheckedAt).toISOString())) : 'never'}</span>
+                    <div style="display:flex;gap:6px;">
+                        <button id="tv-commit-check-btn" type="button" style="padding:5px 10px;border-radius:5px;border:1px solid #363c4e;background:#232837;color:#e5e7eb;font-size:11px;font-weight:600;cursor:pointer;">↻ Check Now</button>
+                        <button id="tv-commit-reload-btn" type="button" style="padding:5px 11px;border-radius:5px;border:1px solid ${showReloadPrimary ? '#3b82f6' : '#363c4e'};background:${showReloadPrimary ? '#2563eb' : '#232837'};color:#ffffff;font-size:11px;font-weight:700;cursor:pointer;">⚡ Reload Tab</button>
+                    </div>
+                </div>
+            `;
+
+            const closeBtn = document.getElementById('tv-commit-close-btn');
+            if (closeBtn) closeBtn.onclick = () => { this.isPopoverOpen = false; this.popover.style.display = 'none'; };
+
+            const chkBtn = document.getElementById('tv-commit-check-btn');
+            if (chkBtn) chkBtn.onclick = () => this.refresh({ checkRemote: true, force: true });
+
+            const relBtn = document.getElementById('tv-commit-reload-btn');
+            if (relBtn) relBtn.onclick = () => window.location.reload();
+        }
+    }
+
+    const monitor = new CommitStatusMonitor();
+    window.TVCommitStatus = monitor;
+    monitor.init();
+})();

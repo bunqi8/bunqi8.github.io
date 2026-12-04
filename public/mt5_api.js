@@ -100,6 +100,7 @@
             this._hasInitialPositionsSnapshot = false;
             this.isConnected = false;
             this.pingMs = 0;
+            this.bridgeBuildInfo = null;
             this._bootedAt = Date.now();
             this._lastVisibleTs = Date.now();
 
@@ -2086,6 +2087,28 @@
                     this.schedulePendingStitchRetry(attempt + 1);
                 }
             }, delays[attempt]);
+        }
+
+        async fetchBridgeBuildInfo() {
+            try {
+                const ep = this.getActiveEndpoint();
+                if (!ep || !ep.url) return this.bridgeBuildInfo;
+                const res = await fetch(`${String(ep.url).replace(/\/+$/, '')}/api/fleet/status`, {
+                    headers: this.getReqHeaders(ep),
+                    signal: AbortSignal.timeout(5000)
+                });
+                if (!res.ok) return this.bridgeBuildInfo;
+                const data = await res.json();
+                if (data && data.bridge_build) {
+                    this.bridgeBuildInfo = { ...data.bridge_build, endpointId: ep.id, updatedAt: Date.now() };
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('mt5_bridge_build_update', { detail: this.bridgeBuildInfo }));
+                    }
+                }
+                return this.bridgeBuildInfo;
+            } catch (_) {
+                return this.bridgeBuildInfo;
+            }
         }
 
         startAccountConnectingWatcher(accountId = null) {
@@ -4908,6 +4931,12 @@
                             } else if (msg.type === 'stealth_targets') {
                                 this._handleStealthSnapshot(msg, ep.id);
                             } else if (msg.type === 'hf_status' || (msg.type === 'connected' && msg.hf_status)) {
+                                if (msg.bridge_build) {
+                                    this.bridgeBuildInfo = { ...msg.bridge_build, endpointId: ep.id, updatedAt: Date.now() };
+                                    if (typeof window !== 'undefined') {
+                                        window.dispatchEvent(new CustomEvent('mt5_bridge_build_update', { detail: this.bridgeBuildInfo }));
+                                    }
+                                }
                                 const st = msg.status || msg.hf_status;
                                 const auth = msg.author || msg.hf_author;
                                 if (window.MT5ParquetIndex && st) {
