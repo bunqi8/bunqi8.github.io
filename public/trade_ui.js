@@ -1610,26 +1610,6 @@
                     border-color: #089981 !important;
                     color: #089981 !important;
                 }
-                .tv-dock-draft-buy {
-                    color: #2962ff !important;
-                    border-color: rgba(41, 98, 255, 0.28) !important;
-                    background: rgba(41, 98, 255, 0.08) !important;
-                }
-                .tv-dock-draft-buy:hover {
-                    background: #2962ff !important;
-                    border-color: #2962ff !important;
-                    color: #ffffff !important;
-                }
-                .tv-dock-draft-sell {
-                    color: #f23645 !important;
-                    border-color: rgba(242, 54, 69, 0.28) !important;
-                    background: rgba(242, 54, 69, 0.08) !important;
-                }
-                .tv-dock-draft-sell:hover {
-                    background: #f23645 !important;
-                    border-color: #f23645 !important;
-                    color: #ffffff !important;
-                }
             `;
             if (iframeDoc.head) iframeDoc.head.appendChild(style);
             else if (iframeDoc.body) iframeDoc.body.appendChild(style);
@@ -1696,6 +1676,19 @@
                 iframeDoc.addEventListener('mousedown', (e) => {
                     this._mouseIsDownInChart = true;
                     this._pendingLineClick = null;
+                    if (e && e.altKey && e.button === 0 && this._isMainChartCanvasTarget(e.target)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const px = this._getMainChartPriceAtClientY(e.target, e.clientY);
+                        if (px && px > 0) {
+                            this.syncPricesWithChart();
+                            const ask = Number(this.currentAsk || 0);
+                            const bid = Number(this.currentBid || 0);
+                            const side = (ask > 0 && px > ask) || (bid > 0 && px > bid) ? 'SELL' : 'BUY';
+                            this.openDraftOrderLine(side, px);
+                        }
+                        return;
+                    }
                     this._onPosLineDragStart(e, iframeDoc);
                     if (!this._posDragSession) {
                         this._detectOrderLineClickStart(e, iframeDoc);
@@ -1908,10 +1901,6 @@
                             <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                         </div>
 
-                        <!-- DRAG-TO-PLACE BUY / SELL CHART LINES -->
-                        <button id="tv-native-btn-draft-buy" type="button" class="tv-legend-icon-btn tv-dock-draft-buy" style="width:auto !important;padding:0 6px !important;font-size:10px !important;font-weight:700 !important;" title="Place draggable BUY line on chart">⎯B</button>
-                        <button id="tv-native-btn-draft-sell" type="button" class="tv-legend-icon-btn tv-dock-draft-sell" style="width:auto !important;padding:0 6px !important;font-size:10px !important;font-weight:700 !important;" title="Place draggable SELL line on chart">⎯S</button>
-
                         <!-- QUICK ACTIONS -->
                         <button id="tv-native-btn-instant" type="button" class="tv-legend-icon-btn tv-legend-icon-btn-active" title="Instant Market: ON (click for Exact-Limit DOM Dock)">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.2">
@@ -1977,8 +1966,6 @@
                                     <input id="tv-native-lot-input" type="text" class="tv-legend-lot-input" value="${this.lots}" aria-label="Order Lots">
                                     <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                                 </div>
-                                <button id="tv-native-btn-draft-buy" type="button" class="tv-dock-mini-btn tv-dock-draft-buy" title="Drop draggable BUY line onto chart">⎯ BUY</button>
-                                <button id="tv-native-btn-draft-sell" type="button" class="tv-dock-mini-btn tv-dock-draft-sell" title="Drop draggable SELL line onto chart">⎯ SELL</button>
                                 <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Connected live execution account (click to switch)' : 'MT5 Offline — click to connect'}">
                                     <span style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                                     <span>${this._escHtml(accBadgeLabel)}</span>
@@ -2046,18 +2033,29 @@
 
             if (btnSell) {
                 btnSell.onmouseenter = () => {
-                    showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Instant)` : 'Sell (Open Ticket)', 'Shift S');
+                    showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Right-Click: Draft)` : 'Sell (Open Ticket)', 'Shift S');
                     this._showOrderHoverPreview({ side: 'SELL', orderType: 'market' });
                 };
                 btnSell.onmouseleave = () => {
                     hideTooltip();
                     this._hideOrderHoverPreview();
                 };
+                btnSell.oncontextmenu = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    this.openDraftOrderLine('SELL', Number(this.currentBid) || null);
+                };
                 btnSell.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
                     this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
+                    if (e.shiftKey) {
+                        this.openDraftOrderLine('SELL', Number(this.currentBid) || null);
+                        return;
+                    }
                     if (this.settings.oneClickTrading) this.executeInstantOrder('SELL');
                     else this.openOrderTicket('SELL');
                 };
@@ -2065,18 +2063,29 @@
 
             if (btnBuy) {
                 btnBuy.onmouseenter = () => {
-                    showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Instant)` : 'Buy (Open Ticket)', 'Shift B');
+                    showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Right-Click: Draft)` : 'Buy (Open Ticket)', 'Shift B');
                     this._showOrderHoverPreview({ side: 'BUY', orderType: 'market' });
                 };
                 btnBuy.onmouseleave = () => {
                     hideTooltip();
                     this._hideOrderHoverPreview();
                 };
+                btnBuy.oncontextmenu = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    this.openDraftOrderLine('BUY', Number(this.currentAsk) || null);
+                };
                 btnBuy.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
                     this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
+                    if (e.shiftKey) {
+                        this.openDraftOrderLine('BUY', Number(this.currentAsk) || null);
+                        return;
+                    }
                     if (this.settings.oneClickTrading) this.executeInstantOrder('BUY');
                     else this.openOrderTicket('BUY');
                 };
@@ -2110,9 +2119,18 @@
                     const pxLabel = livePx > 0 ? ` (${this.formatPrice(livePx)})` : '';
                     const condLabel = side === 'BUY' ? 'fill <=' : 'fill >=';
                     const quoteName = quoteSource === 'ask' ? 'Ask' : 'Bid';
-                    const guardHint = isGuardOn ? `Hold 0.3s · ${condLabel}` : `1-Tap · ${condLabel}`;
-                    showTooltip(btn, `${side === 'BUY' ? 'Buy' : 'Sell'} ${this.lots} Exact Limit @ ${quoteName}${pxLabel}`, guardHint);
+                    const guardHint = isGuardOn ? `Hold 0.3s · Right-Click: Draft` : `1-Tap · Right-Click: Draft`;
+                    showTooltip(btn, `${side === 'BUY' ? 'Buy' : 'Sell'} ${this.lots} @ ${quoteName}${pxLabel} (${condLabel})`, guardHint);
                     this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
+                };
+                btn.oncontextmenu = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    resetHoldVisual();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+                    this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
                 };
                 btn.onmouseleave = () => {
                     resetHoldVisual();
@@ -2122,6 +2140,14 @@
                 btn.onpointerdown = (e) => {
                     if (e.button !== 0) return;
                     e.stopPropagation();
+                    if (e.shiftKey) {
+                        resetHoldVisual();
+                        hideTooltip();
+                        this._hideOrderHoverPreview();
+                        const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+                        this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
+                        return;
+                    }
                     if (!isGuardOn) return;
                     if (!this._ensureLiveBrokerReady()) return;
                     resetHoldVisual();
@@ -2170,6 +2196,7 @@
                 };
                 btn.onclick = (e) => {
                     e.stopPropagation();
+                    if (e.shiftKey) return;
                     if (isGuardOn) return;
                     hideTooltip();
                     this._hideOrderHoverPreview();
@@ -2200,29 +2227,6 @@
                             'info'
                         );
                     }
-                };
-            }
-
-            const btnDraftBuy = widget.querySelector('#tv-native-btn-draft-buy');
-            const btnDraftSell = widget.querySelector('#tv-native-btn-draft-sell');
-            if (btnDraftBuy) {
-                btnDraftBuy.onmouseenter = () => showTooltip(btnDraftBuy, 'Place Draggable BUY Line on Chart', 'Drag & Drop');
-                btnDraftBuy.onmouseleave = hideTooltip;
-                btnDraftBuy.onclick = (e) => {
-                    e.stopPropagation();
-                    hideTooltip();
-                    this._hideOrderHoverPreview();
-                    this.openDraftOrderLine('BUY');
-                };
-            }
-            if (btnDraftSell) {
-                btnDraftSell.onmouseenter = () => showTooltip(btnDraftSell, 'Place Draggable SELL Line on Chart', 'Drag & Drop');
-                btnDraftSell.onmouseleave = hideTooltip;
-                btnDraftSell.onclick = (e) => {
-                    e.stopPropagation();
-                    hideTooltip();
-                    this._hideOrderHoverPreview();
-                    this.openDraftOrderLine('SELL');
                 };
             }
 
@@ -2329,6 +2333,38 @@
                     this.renderOnChartWidget();
                 };
             }
+        }
+
+        _getMainChartPriceAtClientY(targetCanvas, clientY) {
+            try {
+                if (!window.tvWidget || !targetCanvas || typeof targetCanvas.getBoundingClientRect !== 'function') return null;
+                const chart = window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart();
+                const rect = targetCanvas.getBoundingClientRect();
+                const localY = clientY - rect.top;
+                const model = chart && chart._chartWidget && chart._chartWidget.model && chart._chartWidget.model().model
+                    ? chart._chartWidget.model().model()
+                    : null;
+                const mainPw = chart && chart._chartWidget && Array.isArray(chart._chartWidget._paneWidgets)
+                    ? chart._chartWidget._paneWidgets[0]
+                    : null;
+                const mainSeries = model && typeof model.mainSeries === 'function' ? model.mainSeries() : null;
+                const ps = (mainSeries && typeof mainSeries.priceScale === 'function' ? mainSeries.priceScale() : null)
+                    || (mainPw && mainPw._state && typeof mainPw._state.defaultPriceScale === 'function' ? mainPw._state.defaultPriceScale() : null);
+                const firstVal = mainSeries && typeof mainSeries.firstValue === 'function' ? mainSeries.firstValue() : null;
+                if (ps && typeof ps.coordinateToPrice === 'function' && firstVal !== null && firstVal !== undefined) {
+                    const p = Number(ps.coordinateToPrice(localY, firstVal));
+                    if (Number.isFinite(p) && p > 0) return p;
+                }
+                const panes = chart && typeof chart.getPanes === 'function' ? chart.getPanes() : null;
+                const psApi = panes && panes[0] && typeof panes[0].getRightPriceScales === 'function' ? panes[0].getRightPriceScales()[0] : null;
+                const vr = psApi && typeof psApi.getVisiblePriceRange === 'function' ? psApi.getVisiblePriceRange() : null;
+                if (vr && rect.height > 0 && Number.isFinite(vr.from) && Number.isFinite(vr.to)) {
+                    const ratio = Math.max(0, Math.min(1, 1 - (localY / rect.height)));
+                    const p = vr.from + ratio * (vr.to - vr.from);
+                    if (Number.isFinite(p) && p > 0) return p;
+                }
+            } catch (_) {}
+            return null;
         }
 
         _coordinateToChartPrice(adapter, localY) {
