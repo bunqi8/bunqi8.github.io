@@ -54,7 +54,7 @@
         })(),
 
         bridgeStatus: {
-            enabled: true,
+            enabled: false,
             is_syncing: false,
             current_symbol: null,
             current_server: null,

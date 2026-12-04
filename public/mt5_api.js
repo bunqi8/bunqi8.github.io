@@ -4336,6 +4336,7 @@
         }
 
         async triggerHFSync(symbol, server = null) {
+            if (window.MT5_HF_SYNC_ENABLED !== true) return { success: false, disabled: true };
             try {
                 const ep = this.getActiveEndpoint();
                 if (!ep || !ep.url) return;

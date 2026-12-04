@@ -196,13 +196,15 @@
                 if (!modal || modal.style.display === 'none') return;
 
                 modal.querySelectorAll('.mt5-hf-status-tag, #mt5-hf-status-tag').forEach(tag => {
-                    tag.style.color = s.is_syncing ? '#ff9800' : '#089981';
-                    tag.textContent = s.is_syncing ? '🔄 ACTIVE INCEPTION SYNC:' : '🟢 ARCHIVAL IDLE:';
+                    tag.style.color = s.enabled === false ? '#9e9e9e' : (s.is_syncing ? '#ff9800' : '#089981');
+                    tag.textContent = s.enabled === false ? '⏸️ HF SYNC DISABLED:' : (s.is_syncing ? '🔄 ACTIVE INCEPTION SYNC:' : '🟢 ARCHIVAL IDLE:');
                 });
                 modal.querySelectorAll('.mt5-hf-status-desc, #mt5-hf-status-desc').forEach(desc => {
-                    desc.textContent = s.is_syncing 
-                        ? `${s.current_symbol || 'Symbol'} (${s.current_server || 'Server'}, ${s.current_chunk || 'chunk'})` 
-                        : 'Fleet automatically rotates across all symbols from inception';
+                    desc.textContent = s.enabled === false
+                        ? 'Disabled for MT5 tickers to prevent storage growth (live MT5 bridge active)'
+                        : (s.is_syncing
+                            ? `${s.current_symbol || 'Symbol'} (${s.current_server || 'Server'}, ${s.current_chunk || 'chunk'})`
+                            : 'Fleet automatically rotates across all symbols from inception');
                 });
                 modal.querySelectorAll('.mt5-hf-queue-count, #mt5-hf-queue-count').forEach(q => {
                     q.textContent = `${s.completed_symbols || 0} / ${s.total_symbols || 0} Tickers`;
@@ -2133,11 +2135,11 @@
                         <div style="background: rgba(0,0,0,0.15); border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 10.5px; font-family: monospace;">
                             <div style="display: flex; align-items: center; gap: 6px;">
                                 <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #00e676; box-shadow: 0 0 6px #00e676;" title="WebSocket Stream Connected"></span>
-                                <span id="mt5-hf-status-tag" class="mt5-hf-status-tag" style="color: ${hfStatus.is_syncing ? '#ff9800' : '#089981'}; font-weight: 700;">
-                                    ${hfStatus.is_syncing ? '🔄 ACTIVE INCEPTION SYNC:' : '🟢 ARCHIVAL IDLE:'}
+                                <span id="mt5-hf-status-tag" class="mt5-hf-status-tag" style="color: ${hfStatus.enabled === false ? '#9e9e9e' : (hfStatus.is_syncing ? '#ff9800' : '#089981')}; font-weight: 700;">
+                                    ${hfStatus.enabled === false ? '⏸️ HF SYNC DISABLED:' : (hfStatus.is_syncing ? '🔄 ACTIVE INCEPTION SYNC:' : '🟢 ARCHIVAL IDLE:')}
                                 </span>
                                 <span id="mt5-hf-status-desc" class="mt5-hf-status-desc" style="color: ${theme.text}; font-weight: 600;">
-                                    ${hfStatus.is_syncing ? `${hfStatus.current_symbol || 'Symbol'} (${hfStatus.current_server || 'Server'}, ${hfStatus.current_chunk || 'chunk'})` : 'Fleet automatically rotates across all symbols from inception'}
+                                    ${hfStatus.enabled === false ? 'Disabled for MT5 tickers to prevent storage growth (live MT5 bridge active)' : (hfStatus.is_syncing ? `${hfStatus.current_symbol || 'Symbol'} (${hfStatus.current_server || 'Server'}, ${hfStatus.current_chunk || 'chunk'})` : 'Fleet automatically rotates across all symbols from inception')}
                                 </span>
                             </div>
                             <div style="display: flex; align-items: center; gap: 12px; color: ${theme.textMuted}; font-size: 10px; flex-wrap: wrap;">
@@ -2500,11 +2502,11 @@
                         <div style="background: rgba(0,0,0,0.12); border: 1px solid ${theme.border}; border-radius: 4px; padding: 5px 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 10px; font-family: monospace;">
                             <div style="display: flex; align-items: center; gap: 6px;">
                                 <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #00e676; box-shadow: 0 0 6px #00e676;" title="WebSocket Stream Connected"></span>
-                                <span class="mt5-hf-status-tag" style="color: ${hfStatus.is_syncing ? '#ff9800' : '#089981'}; font-weight: 700;">
-                                    ${hfStatus.is_syncing ? '🔄 SYNCING IN BACKGROUND:' : '🟢 ARCHIVAL IDLE:'}
+                                <span class="mt5-hf-status-tag" style="color: ${hfStatus.enabled === false ? '#9e9e9e' : (hfStatus.is_syncing ? '#ff9800' : '#089981')}; font-weight: 700;">
+                                    ${hfStatus.enabled === false ? '⏸️ HF SYNC DISABLED:' : (hfStatus.is_syncing ? '🔄 SYNCING IN BACKGROUND:' : '🟢 ARCHIVAL IDLE:')}
                                 </span>
                                 <span class="mt5-hf-status-desc" style="color: ${theme.text}; font-weight: 600;">
-                                    ${hfStatus.is_syncing ? `${hfStatus.current_symbol || 'Symbol'} (${hfStatus.current_chunk || 'chunk'})` : 'Active chart symbols sync autonomously to HF'}
+                                    ${hfStatus.enabled === false ? 'Disabled for MT5 tickers to prevent storage growth (live MT5 bridge active)' : (hfStatus.is_syncing ? `${hfStatus.current_symbol || 'Symbol'} (${hfStatus.current_chunk || 'chunk'})` : 'Active chart symbols sync autonomously to HF')}
                                 </span>
                             </div>
                             <div style="display: flex; align-items: center; gap: 10px; color: ${theme.textMuted}; font-size: 9.5px; flex-wrap: wrap;">
@@ -3274,8 +3276,8 @@
 
             console.log(`[MT5UI] Loading symbol on chart: ${targetSymbol}`);
 
-            // Background archival priority trigger for on-demand tickers (chart renders live without waiting)
-            if (window.MT5API && typeof window.MT5API.triggerHFSync === 'function') {
+            // Background archival priority trigger only when MT5 HF sync is explicitly enabled
+            if (window.MT5_HF_SYNC_ENABLED === true && window.MT5API && typeof window.MT5API.triggerHFSync === 'function') {
                 const srv = targetAcc ? targetAcc.server : (brokerServer || '');
                 window.MT5API.triggerHFSync(cleanSym, srv).catch(() => {});
             }
@@ -7559,6 +7561,10 @@
             const btnSyncCurrent = modal.querySelector('#mt5-btn-sync-current-symbol');
             if (btnSyncCurrent) {
                 btnSyncCurrent.onclick = async () => {
+                    if (window.MT5_HF_SYNC_ENABLED !== true) {
+                        alert('MT5 HF Parquet sync is currently disabled to prevent storage issues.');
+                        return;
+                    }
                     const sym = (window.MT5API && window.MT5API.activeSymbol) || 'XAUUSD';
                     const activeAcc = window.MT5API ? window.MT5API.getActiveAccount() : null;
                     const server = activeAcc ? activeAcc.server : null;

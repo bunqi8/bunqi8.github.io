@@ -1751,7 +1751,7 @@ const Datafeed = {
                 })();
 
             let parquetRes = null;
-            if (window.MT5ParquetIndex && typeof window.MT5ParquetIndex.queryBars === 'function') {
+            if (window.MT5_HF_SYNC_ENABLED === true && window.MT5ParquetIndex && typeof window.MT5ParquetIndex.queryBars === 'function') {
                 try {
                     parquetRes = await window.MT5ParquetIndex.queryBars(brokerServer, cleanSym, resolution, rawFrom, rawTo, countBack || 500, firstDataRequest);
                 } catch (pqErr) {
@@ -1909,8 +1909,8 @@ const Datafeed = {
                     const fallbackCount = firstDataRequest ? Math.max(countBack || 500, 2000) : (countBack || 500);
                     mt5Bars = await window.MT5API.fetchBars(cleanSym, resolution, rawFrom, rawTo, fallbackCount, accId);
 
-                    // Enqueue background archival on bridge so next time it is 0ms Parquet cached!
-                    if (window.MT5API && typeof window.MT5API.triggerHFSync === 'function') {
+                    // Enqueue background archival only when MT5 HF Sync is explicitly enabled
+                    if (window.MT5_HF_SYNC_ENABLED === true && window.MT5API && typeof window.MT5API.triggerHFSync === 'function') {
                         window.MT5API.triggerHFSync(cleanSym, brokerServer);
                     }
                 }
