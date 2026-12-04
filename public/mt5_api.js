@@ -3842,11 +3842,23 @@
                     // 2. HTTP REST fallback
                     if (!ep.url) return this.getMockSymbols();
                     const accParam = acc ? `?account_id=${encodeURIComponent(acc.id)}` : '';
-                    const url = `${ep.url}/api/symbols${accParam}`;
-                    const res = await fetch(url, { headers: this.getReqHeaders(ep) });
+                    const fetchSyms = (base) => fetch(`${String(base).replace(/\/+$/, '')}/api/symbols${accParam}`, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(8000) });
+                    let res = await fetchSyms(ep.url);
+                    if ((res.status === 404 || res.status === 502 || res.status === 503) && ep.gistId) {
+                        const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
+                        if (sync && sync.url) {
+                            this.ensureWebSocket();
+                            res = await fetchSyms(sync.url);
+                        }
+                    }
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                     const data = await res.json();
-                    this._allSymbols = data.symbols || [];
+                    const list = Array.isArray(data.symbols) ? data.symbols : [];
+                    if (list.length === 0) {
+                        console.warn('[MT5API] Worker returned 0 symbols (terminal may still be connecting); using fallback catalog temporarily.');
+                        return this.getMockSymbols();
+                    }
+                    this._allSymbols = list;
                     if (!this._symbolMap) this._symbolMap = new Map();
                     this._allSymbols.forEach(s => {
                         this._symbolMap.set(s.symbol.toUpperCase(), s);
@@ -4042,8 +4054,18 @@
                 // 2. HTTP REST fallback
                 if (!ep.url) return null;
                 const accParam = acc ? `&account_id=${encodeURIComponent(acc.id)}` : '';
-                const url = `${ep.url}/api/symbol_info?symbol=${encodeURIComponent(clean)}${accParam}`;
-                const res = await fetch(url, { headers: this.getReqHeaders(ep) });
+                const fetchSymInfo = (base) => fetch(`${String(base).replace(/\/+$/, '')}/api/symbol_info?symbol=${encodeURIComponent(clean)}${accParam}`, {
+                    headers: this.getReqHeaders(ep),
+                    signal: AbortSignal.timeout(8000)
+                });
+                let res = await fetchSymInfo(ep.url);
+                if ((res.status === 404 || res.status === 502 || res.status === 503) && ep.gistId) {
+                    const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
+                    if (sync && sync.changed && sync.url) {
+                        this.ensureWebSocket();
+                        res = await fetchSymInfo(sync.url);
+                    }
+                }
                 if (res.ok) {
                     const data = await res.json();
                     if (data.symbol_info) {
@@ -4174,7 +4196,7 @@
             // 1. Try WebSocket RPC first
             if (ep && wsOpen) {
                 try {
-                    const wsTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 8000 : 3500;
+                    const wsTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 13000 : 9000;
                     const wsRes = await this.wsRequest(ep.id, {
                         action: 'get_bars',
                         symbol: cleanSym,
@@ -4200,7 +4222,7 @@
                 } catch (_) {}
             }
 
-            // 2. HTTP REST fallback
+            // 2. HTTP REST fallback (matches 12s backend bar fetch + auto-recovers rotated tunnel URLs)
             try {
                 if (!ep || !ep.url) return [];
                 const accParam = acc ? `&account_id=${encodeURIComponent(acc.id)}` : '';
@@ -4208,9 +4230,20 @@
                 if (from && to) {
                     rangeParams = `&from=${Math.floor(from)}&to=${Math.ceil(to)}`;
                 }
-                const url = `${ep.url}/api/bars?symbol=${encodeURIComponent(cleanSym)}&resolution=${encodeURIComponent(resolution)}&count=${count}${rangeParams}${accParam}`;
-                const httpTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 7500 : 4500;
-                const res = await fetch(url, { headers: this.getReqHeaders(ep), signal: AbortSignal.timeout(httpTimeout) });
+                const pathAndQuery = `/api/bars?symbol=${encodeURIComponent(cleanSym)}&resolution=${encodeURIComponent(resolution)}&count=${count}${rangeParams}${accParam}`;
+                const httpTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 15000 : 12000;
+                const doFetchBars = (base) => fetch(`${String(base).replace(/\/+$/, '')}${pathAndQuery}`, {
+                    headers: this.getReqHeaders(ep),
+                    signal: AbortSignal.timeout(httpTimeout)
+                });
+                let res = await doFetchBars(ep.url);
+                if ((res.status === 404 || res.status === 502 || res.status === 503 || res.status === 504) && ep.gistId) {
+                    const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
+                    if (sync && sync.changed && sync.url) {
+                        this.ensureWebSocket();
+                        res = await doFetchBars(sync.url);
+                    }
+                }
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 ep.status = 'online';
