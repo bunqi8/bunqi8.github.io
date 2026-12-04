@@ -4159,6 +4159,15 @@
                         this._openTargetPriceEditor(data, curPos, 'sl', data.slLine);
                         return;
                     }
+                    if (hitsAdapter(data.dynSlLine)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (this.nativeLines.size > 1 && curPos && String(this._focusedOrderTicket) !== String(curPos.ticket)) {
+                            this.setFocusedOrderTicket(curPos.ticket);
+                        }
+                        this._openTargetPriceEditor(data, curPos, 'dyn_sl', data.dynSlLine);
+                        return;
+                    }
                     if (hitsAdapter(data.posLine)) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -5050,12 +5059,22 @@
         _openTargetPriceEditor(data, fallbackPos, targetType, lineObj) {
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos || !data) return;
+            const isDynEdit = targetType === 'dyn_sl';
             const isTpEdit = targetType === 'tp';
             const decimals = this._getSymbolDecimals(curPos.symbol);
-            const prevPrice = isTpEdit ? Number(curPos.tp || 0) : Number(curPos.sl || 0);
-            const currentVal = isTpEdit
-                ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
-                : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice);
+            const dynRule = isDynEdit ? this._getDynamicSlRuleForPos(curPos) : null;
+            const prevPrice = isDynEdit
+                ? (dynRule
+                    ? (dynRule.state === 'awaiting_exit_price' && Number(dynRule.resolved_exit_price) > 0
+                        ? Number(dynRule.resolved_exit_price)
+                        : Number(dynRule.trigger_price || 0))
+                    : 0)
+                : (isTpEdit ? Number(curPos.tp || 0) : Number(curPos.sl || 0));
+            const currentVal = isDynEdit
+                ? (data.pendingDynSlPrice > 0 ? data.pendingDynSlPrice : prevPrice)
+                : (isTpEdit
+                    ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
+                    : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice));
             const key = `${curPos.ticket}:${targetType}`;
 
             if (this._confirmAutoHideTimer) {
@@ -5064,6 +5083,44 @@
             }
             if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status !== 'done' && this._pendingTargetConfirm.status !== 'error') {
                 this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            const startPrice = currentVal > 0 ? currentVal : prevPrice;
+            if (isDynEdit) {
+                const defTf = this._getDefaultDynamicSlTimeframe(curPos);
+                const hardLocked = this._isCustomHardSlLocked(curPos);
+                const resolvedHard = startPrice > 0
+                    ? this._resolveSafetyHardSlForDyn(curPos, startPrice, { _hardSlUserEdited: hardLocked })
+                    : Number(curPos.sl || 0);
+                this._pendingTargetConfirm = {
+                    actionType: 'modify_dyn_sl',
+                    key,
+                    ticket: curPos.ticket,
+                    data,
+                    fallbackPos: curPos,
+                    lineObj: (data.dynSlLine && (!data.dynSlLine._line || !data.dynSlLine._line._removed)) ? data.dynSlLine : (lineObj || null),
+                    field: 'dyn_sl',
+                    isTpEdit: false,
+                    prevPrice,
+                    nextPrice: startPrice,
+                    mode: 'edit',
+                    status: 'idle',
+                    statusText: '',
+                    isDraft: !(prevPrice > 0),
+                    decimals,
+                    slMode: 'dyn',
+                    dynTf: (dynRule && dynRule.timeframe) ? dynRule.timeframe : defTf.timeframe,
+                    dynTfSource: defTf.source,
+                    dynExitMode: (dynRule && dynRule.exit_mode) ? dynRule.exit_mode : 'market',
+                    dynExitPreset: (dynRule && dynRule.exit_preset) ? dynRule.exit_preset : 'last_candle_close',
+                    dynExitPrice: (dynRule && dynRule.exit_price) ? Number(dynRule.exit_price) : 0,
+                    dynWickTrail: dynRule ? (dynRule.wick_trail !== false) : true,
+                    dynHardSl: resolvedHard,
+                    _hardSlUserEdited: hardLocked
+                };
+                this._syncDynSlConfirmChartLines(this._pendingTargetConfirm);
+                this._renderTargetConfirmBar();
+                return;
             }
 
             this._pendingTargetConfirm = {
@@ -5076,7 +5133,7 @@
                 field: targetType,
                 isTpEdit,
                 prevPrice,
-                nextPrice: currentVal > 0 ? currentVal : prevPrice,
+                nextPrice: startPrice,
                 mode: 'edit',
                 status: 'idle',
                 statusText: '',
@@ -5831,7 +5888,7 @@
             const textColor = isDark ? '#d1d4dc' : '#131722';
             const mutedColor = isDark ? '#787b86' : '#6a6d78';
             const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)';
-            const barHeight = (isDynActive && pending.mode === 'confirm' && !isSending && !isDone) ? 24 : 21;
+            const barHeight = (isDynActive && (pending.mode === 'confirm' || pending.mode === 'edit') && !isSending && !isDone) ? 24 : 21;
 
             const baseCss = `
                 position: fixed;
@@ -6015,27 +6072,155 @@
                 return;
             }
 
+            const buildDynControlsHtml = (includeErr = true) => {
+                if (!isDynActive || !(pending.nextPrice > 0)) return '';
+                const tfs = [
+                    ['1', '1m'], ['3', '3m'], ['5', '5m'], ['15', '15m'], ['30', '30m'],
+                    ['60', '1H'], ['240', '4H'], ['D', '1D']
+                ];
+                const curTf = this._normalizeDynTf(pending.dynTf || '1');
+                if (!tfs.some(([v]) => v === curTf)) tfs.unshift([curTf, this._formatDynTfLabel(curTf)]);
+                const tfOpts = tfs.map(([v, lbl]) => `<option value="${v}"${v === curTf ? ' selected' : ''}>${lbl}</option>`).join('');
+                const wickTrailOn = pending.dynWickTrail !== false;
+                if (!wickTrailOn && pending.dynExitPreset === 'final_trigger') {
+                    pending.dynExitPreset = 'initial_trigger';
+                }
+                const existingRuleDyn = curPos ? this._getDynamicSlRuleForPos(curPos) : null;
+                const hasExistingInitTrig = Boolean(
+                    existingRuleDyn &&
+                    Number(existingRuleDyn.initial_trigger_price) > 0 &&
+                    Number(existingRuleDyn.trigger_price) > 0 &&
+                    Math.abs(this._roundTargetPrice(pending.nextPrice, curPos && curPos.symbol) - this._roundTargetPrice(Number(existingRuleDyn.trigger_price), curPos && curPos.symbol)) <= 1e-6
+                );
+                const initTrigAnchor = hasExistingInitTrig ? Number(existingRuleDyn.initial_trigger_price) : pending.nextPrice;
+                const exitVal = pending.dynExitMode === 'specific_price'
+                    ? `specific_price:${pending.dynExitPreset || 'last_candle_close'}`
+                    : 'market';
+                const c2cPreview = curPos ? this._estimateCostToCostPrice(curPos) : 0;
+                const entryPreview = curPos ? this._roundTargetPrice(Number(curPos.open_price || 0), curPos.symbol) : 0;
+                const fmtOptPx = (v) => (v > 0 ? ` (${Number(v).toFixed(pending.decimals)})` : '');
+                const trigExitOpts = wickTrailOn
+                    ? [
+                        ['specific_price:final_trigger', 'Px: Final Trig'],
+                        ['specific_price:initial_trigger', `Px: Init Trig${fmtOptPx(initTrigAnchor)}`]
+                    ]
+                    : [
+                        ['specific_price:initial_trigger', `Px: Trig${fmtOptPx(pending.nextPrice)}`]
+                    ];
+                const exitOpts = [
+                    ['market', 'Exit: Mkt'],
+                    ['specific_price:last_candle_close', 'Px: Last Close'],
+                    ...trigExitOpts,
+                    ['specific_price:cost_to_cost', `Px: C2C${fmtOptPx(c2cPreview)}`],
+                    ['specific_price:initial_entry', `Px: Entry${fmtOptPx(entryPreview)}`],
+                    ['specific_price:custom', 'Px: Custom']
+                ].map(([v, lbl]) => `<option value="${v}"${v === exitVal ? ' selected' : ''}>${lbl}</option>`).join('');
+                const wickBtnHtml = `<button id="tv-dyn-wick-toggle" type="button" title="${wickTrailOn ? 'Follow Wick ON: shifts trigger to closed candle low/high if wicked without closing beyond' : 'Follow Wick OFF: trigger stays fixed'}" style="cursor:pointer;height:16px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${wickTrailOn ? '#8b5cf6' : dividerColor};background:${wickTrailOn ? 'rgba(139,92,246,0.22)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${wickTrailOn ? '#8b5cf6' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">Wick</button>`;
+                const selStyle = `height:16px;border:1px solid ${dividerColor};border-radius:2px;background:${isDark ? '#131722' : '#f8fafc'};color:${textColor};font-size:10px;font-weight:600;padding:0 2px;margin-right:4px;outline:none;`;
+                const inStyle = `width:58px;height:16px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? '#131722' : '#fff'};color:${textColor};font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;padding:0 3px;margin-right:4px;outline:none;`;
+                const customExitHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
+                    ? `<input id="tv-dyn-exit-input" type="number" step="any" inputmode="decimal" value="${pending.dynExitPrice > 0 ? pending.dynExitPrice.toFixed(pending.decimals) : ''}" placeholder="Exit Px" title="Target exit price after candle closes" style="${inStyle}" />`
+                    : '';
+                const dynamicExitHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
+                    ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
+                    : ((pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'final_trigger' && wickTrailOn)
+                        ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
+                        : '');
+                const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
+                const dynErrHtml = (includeErr && pending.statusText) ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
+                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynErrHtml}`;
+            };
+
+            const bindDynControls = (onEnterSubmit) => {
+                const dynTfSel = bar.querySelector('#tv-dyn-tf-select');
+                if (dynTfSel) {
+                    dynTfSel.onchange = () => {
+                        pending.dynTf = dynTfSel.value;
+                        this.syncNativeChartLines();
+                    };
+                }
+                const dynWickBtn = bar.querySelector('#tv-dyn-wick-toggle');
+                if (dynWickBtn) {
+                    dynWickBtn.onclick = () => {
+                        pending.dynWickTrail = !(pending.dynWickTrail !== false);
+                        if (!pending.dynWickTrail && pending.dynExitPreset === 'final_trigger') {
+                            pending.dynExitPreset = 'initial_trigger';
+                        }
+                        pending.statusText = '';
+                        this._syncDynSlConfirmChartLines(pending);
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                const dynExitSel = bar.querySelector('#tv-dyn-exit-select');
+                if (dynExitSel) {
+                    dynExitSel.onchange = () => {
+                        const val = dynExitSel.value;
+                        if (val === 'market') {
+                            pending.dynExitMode = 'market';
+                            pending.dynExitPreset = 'market';
+                        } else {
+                            const [, preset] = val.split(':');
+                            pending.dynExitMode = 'specific_price';
+                            pending.dynExitPreset = preset || 'last_candle_close';
+                        }
+                        if (!pending._hardSlUserEdited && !this._isCustomHardSlLocked(curPos)) {
+                            pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
+                        }
+                        pending.statusText = '';
+                        this._syncDynSlConfirmChartLines(pending);
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                const dynExitInp = bar.querySelector('#tv-dyn-exit-input');
+                if (dynExitInp) {
+                    dynExitInp.oninput = () => {
+                        pending.dynExitPrice = parseFloat(dynExitInp.value) || 0;
+                        pending.statusText = '';
+                        this.syncNativeChartLines();
+                    };
+                    dynExitInp.onkeydown = (ev) => {
+                        if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); onEnterSubmit(); }
+                        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this._dismissTargetConfirmBar({ revert: true }); }
+                    };
+                }
+                const dynHardSlInp = bar.querySelector('#tv-dyn-hardsl-input');
+                if (dynHardSlInp) {
+                    dynHardSlInp.oninput = () => {
+                        pending.dynHardSl = parseFloat(dynHardSlInp.value) || 0;
+                        pending._hardSlUserEdited = true;
+                        pending.statusText = '';
+                        this._syncDynSlConfirmChartLines(pending);
+                    };
+                    dynHardSlInp.onkeydown = (ev) => {
+                        if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); onEnterSubmit(); }
+                        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); this._dismissTargetConfirmBar({ revert: true }); }
+                    };
+                }
+            };
+
             if (pending.mode === 'edit') {
                 const activeEditPrice = pending.nextPrice > 0 ? pending.nextPrice : (pending.prevPrice > 0 ? pending.prevPrice : 0);
                 const initVal = activeEditPrice > 0 ? activeEditPrice.toFixed(pending.decimals) : '';
-                const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, activeEditPrice);
+                const rrInfo = !isDynActive ? this._computeRRGuideTargets(curPos, pending.data, pending.field, activeEditPrice) : null;
                 const initRrVal = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
                     ? Number(rrInfo.liveRatio.toFixed(2)).toString()
                     : '';
                 const rrInputHtml = rrInfo
                     ? `<span style="display:inline-flex;align-items:center;gap:2px;margin-right:4px;font-size:10.5px;font-weight:700;color:${badgeColor};"><span style="color:${mutedColor};">x</span><input id="tv-target-rr-input" type="number" step="0.1" min="0.01" inputmode="decimal" value="${initRrVal}" placeholder="R:R" title="Set target by risk-reward multiple (e.g. 1.5, 2, 3)" style="width:44px;height:15px;border:1px solid ${badgeColor};border-radius:2px;padding:0 3px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" /></span>`
                     : '';
-                const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;">${pending.statusText}</span>` : '';
+                const dynEditControlsHtml = isDynActive ? buildDynControlsHtml(false) : '';
+                const errHint = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
                 bar.innerHTML = `
                     <span style="padding-left:6px;">${ticketTag}</span>
-                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="0 = clear" style="width:74px;height:15px;margin:0 4px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="${isDynActive ? 'Trigger px' : '0 = clear'}" style="width:74px;height:15px;margin:0 4px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     ${rrInputHtml}
+                    ${dynEditControlsHtml}
                     ${errHint}
                 `;
                 renderActionPair({
                     confirmBg: badgeColor,
                     confirmSvg: iconCheckSvg,
-                    confirmTitle: 'Apply target',
+                    confirmTitle: isDynActive ? 'Apply Dynamic SL' : 'Apply target',
                     undoTitle: 'Discard edit (Esc)'
                 });
                 this._positionTargetConfirmBar(bar, pending);
@@ -6049,6 +6234,29 @@
                 const applyPreviewPrice = (rounded) => {
                     if (!(rounded > 0) || !pending.data || pending.data.destroyed) return;
                     pending.nextPrice = rounded;
+                    if (isDynActive) {
+                        pending.data.pendingDynSlCancel = false;
+                        pending.data.pendingDynSlPrice = rounded;
+                        if (!pending._hardSlUserEdited && !this._isCustomHardSlLocked(curPos)) {
+                            const nextHard = this._resolveSafetyHardSlForDyn(curPos, rounded, pending);
+                            if (nextHard > 0) {
+                                pending.dynHardSl = nextHard;
+                                pending.data.pendingSlCancel = false;
+                                pending.data.pendingSlPrice = nextHard;
+                                const hIn = bar.querySelector('#tv-dyn-hardsl-input');
+                                if (hIn) hIn.value = nextHard.toFixed(pending.decimals);
+                            }
+                        }
+                        const activeLine = pending.lineObj || pending.data.dynSlLine;
+                        if (activeLine) {
+                            const txt = this._formatDynSlText(curPos, this._getDynamicSlRuleForPos(curPos), rounded);
+                            pending.data.lastDynSl = rounded;
+                            pending.data.lastDynSlText = txt;
+                            try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                        }
+                        this._syncDynSlConfirmChartLines(pending);
+                        return;
+                    }
                     if (pending.isTpEdit) {
                         pending.data.pendingTpCancel = false;
                         pending.data.pendingTpPrice = rounded;
@@ -6069,6 +6277,9 @@
                         try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
                     }
                 };
+                if (isDynActive) {
+                    bindDynControls(() => this._applyNumericEditorConfirm());
+                }
                 const bindEditKeys = (el) => {
                     if (!el) return;
                     el.onkeydown = (ev) => {
@@ -6225,64 +6436,7 @@
                 ? `<button id="tv-remove-both-sl-btn" type="button" title="${isRemovingDynSl ? 'Remove both Dynamic SL and Hard MT5 SL' : 'Remove both Hard MT5 SL and Dynamic SL'}" style="cursor:pointer;margin-right:5px;padding:0 6px;height:15px;border-radius:2px;border:1px solid #f23645;background:${isDark ? 'rgba(242,54,69,0.16)' : 'rgba(242,54,69,0.09)'};color:#f23645;font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isRemovingDynSl ? '+ Hard SL' : '+ Dyn SL'}</button>`
                 : '';
 
-            const dynControlsHtml = (() => {
-                if (!isDynActive || !(pending.nextPrice > 0)) return '';
-                const tfs = [
-                    ['1', '1m'], ['3', '3m'], ['5', '5m'], ['15', '15m'], ['30', '30m'],
-                    ['60', '1H'], ['240', '4H'], ['D', '1D']
-                ];
-                const curTf = this._normalizeDynTf(pending.dynTf || '1');
-                if (!tfs.some(([v]) => v === curTf)) tfs.unshift([curTf, this._formatDynTfLabel(curTf)]);
-                const tfOpts = tfs.map(([v, lbl]) => `<option value="${v}"${v === curTf ? ' selected' : ''}>${lbl}</option>`).join('');
-                const wickTrailOn = pending.dynWickTrail !== false;
-                if (!wickTrailOn && pending.dynExitPreset === 'final_trigger') {
-                    pending.dynExitPreset = 'initial_trigger';
-                }
-                const existingRuleDyn = curPos ? this._getDynamicSlRuleForPos(curPos) : null;
-                const hasExistingInitTrig = Boolean(
-                    existingRuleDyn &&
-                    Number(existingRuleDyn.initial_trigger_price) > 0 &&
-                    Number(existingRuleDyn.trigger_price) > 0 &&
-                    Math.abs(this._roundTargetPrice(pending.nextPrice, curPos && curPos.symbol) - this._roundTargetPrice(Number(existingRuleDyn.trigger_price), curPos && curPos.symbol)) <= 1e-6
-                );
-                const initTrigAnchor = hasExistingInitTrig ? Number(existingRuleDyn.initial_trigger_price) : pending.nextPrice;
-                const exitVal = pending.dynExitMode === 'specific_price'
-                    ? `specific_price:${pending.dynExitPreset || 'last_candle_close'}`
-                    : 'market';
-                const c2cPreview = curPos ? this._estimateCostToCostPrice(curPos) : 0;
-                const entryPreview = curPos ? this._roundTargetPrice(Number(curPos.open_price || 0), curPos.symbol) : 0;
-                const fmtOptPx = (v) => (v > 0 ? ` (${Number(v).toFixed(pending.decimals)})` : '');
-                const trigExitOpts = wickTrailOn
-                    ? [
-                        ['specific_price:final_trigger', 'Px: Final Trig'],
-                        ['specific_price:initial_trigger', `Px: Init Trig${fmtOptPx(initTrigAnchor)}`]
-                    ]
-                    : [
-                        ['specific_price:initial_trigger', `Px: Trig${fmtOptPx(pending.nextPrice)}`]
-                    ];
-                const exitOpts = [
-                    ['market', 'Exit: Mkt'],
-                    ['specific_price:last_candle_close', 'Px: Last Close'],
-                    ...trigExitOpts,
-                    ['specific_price:cost_to_cost', `Px: C2C${fmtOptPx(c2cPreview)}`],
-                    ['specific_price:initial_entry', `Px: Entry${fmtOptPx(entryPreview)}`],
-                    ['specific_price:custom', 'Px: Custom']
-                ].map(([v, lbl]) => `<option value="${v}"${v === exitVal ? ' selected' : ''}>${lbl}</option>`).join('');
-                const wickBtnHtml = `<button id="tv-dyn-wick-toggle" type="button" title="${wickTrailOn ? 'Follow Wick ON: shifts trigger to closed candle low/high if wicked without closing beyond' : 'Follow Wick OFF: trigger stays fixed'}" style="cursor:pointer;height:16px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${wickTrailOn ? '#8b5cf6' : dividerColor};background:${wickTrailOn ? 'rgba(139,92,246,0.22)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${wickTrailOn ? '#8b5cf6' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">Wick</button>`;
-                const selStyle = `height:16px;border:1px solid ${dividerColor};border-radius:2px;background:${isDark ? '#131722' : '#f8fafc'};color:${textColor};font-size:10px;font-weight:600;padding:0 2px;margin-right:4px;outline:none;`;
-                const inStyle = `width:58px;height:16px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? '#131722' : '#fff'};color:${textColor};font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;padding:0 3px;margin-right:4px;outline:none;`;
-                const customExitHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
-                    ? `<input id="tv-dyn-exit-input" type="number" step="any" inputmode="decimal" value="${pending.dynExitPrice > 0 ? pending.dynExitPrice.toFixed(pending.decimals) : ''}" placeholder="Exit Px" title="Target exit price after candle closes" style="${inStyle}" />`
-                    : '';
-                const dynamicExitHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
-                    ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
-                    : ((pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'final_trigger' && wickTrailOn)
-                        ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
-                        : '');
-                const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
-                const dynErrHtml = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
-                return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynErrHtml}`;
-            })();
+            const dynControlsHtml = buildDynControlsHtml(true);
 
             bar.innerHTML = `
                 ${compactPriceHtml()}
@@ -6335,70 +6489,7 @@
                     this._renderTargetConfirmBar();
                 };
             }
-            const dynTfSel = bar.querySelector('#tv-dyn-tf-select');
-            if (dynTfSel) {
-                dynTfSel.onchange = () => {
-                    pending.dynTf = dynTfSel.value;
-                    this.syncNativeChartLines();
-                };
-            }
-            const dynWickBtn = bar.querySelector('#tv-dyn-wick-toggle');
-            if (dynWickBtn) {
-                dynWickBtn.onclick = () => {
-                    pending.dynWickTrail = !(pending.dynWickTrail !== false);
-                    if (!pending.dynWickTrail && pending.dynExitPreset === 'final_trigger') {
-                        pending.dynExitPreset = 'initial_trigger';
-                    }
-                    pending.statusText = '';
-                    this._syncDynSlConfirmChartLines(pending);
-                    this._renderTargetConfirmBar();
-                };
-            }
-            const dynExitSel = bar.querySelector('#tv-dyn-exit-select');
-            if (dynExitSel) {
-                dynExitSel.onchange = () => {
-                    const val = dynExitSel.value;
-                    if (val === 'market') {
-                        pending.dynExitMode = 'market';
-                        pending.dynExitPreset = 'market';
-                    } else {
-                        const [, preset] = val.split(':');
-                        pending.dynExitMode = 'specific_price';
-                        pending.dynExitPreset = preset || 'last_candle_close';
-                    }
-                    if (!pending._hardSlUserEdited && !this._isCustomHardSlLocked(curPos)) {
-                        pending.dynHardSl = this._resolveSafetyHardSlForDyn(curPos, pending.nextPrice, pending);
-                    }
-                    pending.statusText = '';
-                    this._syncDynSlConfirmChartLines(pending);
-                    this._renderTargetConfirmBar();
-                };
-            }
-            const dynExitInp = bar.querySelector('#tv-dyn-exit-input');
-            if (dynExitInp) {
-                dynExitInp.oninput = () => {
-                    pending.dynExitPrice = parseFloat(dynExitInp.value) || 0;
-                    pending.statusText = '';
-                    this.syncNativeChartLines();
-                };
-                dynExitInp.onkeydown = (ev) => {
-                    if (ev.key === 'Enter') { ev.preventDefault(); this._confirmPendingTarget(); }
-                    else if (ev.key === 'Escape') { ev.preventDefault(); this._dismissTargetConfirmBar({ revert: true }); }
-                };
-            }
-            const dynHardSlInp = bar.querySelector('#tv-dyn-hardsl-input');
-            if (dynHardSlInp) {
-                dynHardSlInp.oninput = () => {
-                    pending.dynHardSl = parseFloat(dynHardSlInp.value) || 0;
-                    pending._hardSlUserEdited = true;
-                    pending.statusText = '';
-                    this._syncDynSlConfirmChartLines(pending);
-                };
-                dynHardSlInp.onkeydown = (ev) => {
-                    if (ev.key === 'Enter') { ev.preventDefault(); this._confirmPendingTarget(); }
-                    else if (ev.key === 'Escape') { ev.preventDefault(); this._dismissTargetConfirmBar({ revert: true }); }
-                };
-            }
+            bindDynControls(() => this._confirmPendingTarget());
 
             const btnRr = bar.querySelector('#tv-target-confirm-rr');
             const btnEdit = queryBoth('#tv-target-confirm-edit');
@@ -7210,7 +7301,7 @@
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Delete Dynamic Candle-Close SL")
-                    .setModifyTooltip("Drag to adjust Dynamic SL trigger · Double-click position to configure")
+                    .setModifyTooltip("Drag to adjust Dynamic SL trigger · Double-click to edit Dynamic SL")
                     .setCancellable(true)
                     .setEditable(true)
                     .onMoving(() => {
