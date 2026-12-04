@@ -998,7 +998,7 @@
             this.hudPill.title = "Blackbox Diagnostics (Hover to expand, Click to inspect)";
             this.hudPill.innerHTML = `
                 <span id="tv-fr-hud-dot" style="width:7px; height:7px; border-radius:50%; background:#10b981; display:inline-block; flex-shrink:0;"></span>
-                <span id="tv-fr-hud-mini-icon" style="font-size:10px; line-height:1; opacity:0.85;">🩺</span>
+                <span id="tv-fr-hud-mini-label" style="font-size:10.5px; font-weight:600; color:#d1d5db; line-height:1; white-space:nowrap;">--M</span>
                 <span id="tv-fr-hud-details" style="display:none; align-items:center; gap:8px; white-space:nowrap;">
                     <span id="tv-fr-hud-ram">RAM: -- MB</span>
                     <span style="color:rgba(255,255,255,0.2);">|</span>
@@ -1015,7 +1015,7 @@
             const syncHudExpanded = () => {
                 const expanded = Boolean(this.hudHovered || this.hudPinned || document.getElementById('tv-fr-inspector-modal'));
                 const det = document.getElementById('tv-fr-hud-details');
-                const mini = document.getElementById('tv-fr-hud-mini-icon');
+                const mini = document.getElementById('tv-fr-hud-mini-label');
                 const pinBtn = document.getElementById('tv-fr-hud-pin');
                 if (det) det.style.display = expanded ? 'inline-flex' : 'none';
                 if (mini) mini.style.display = expanded ? 'none' : 'inline-block';
@@ -1024,9 +1024,9 @@
                     pinBtn.style.color = this.hudPinned ? '#60a5fa' : '#9ca3af';
                     pinBtn.title = this.hudPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)';
                 }
-                this.hudPill.style.padding = expanded ? '2px 10px' : '2px 7px';
+                this.hudPill.style.padding = expanded ? '2px 10px' : '2px 8px';
                 this.hudPill.style.height = expanded ? '22px' : '20px';
-                this.hudPill.style.gap = expanded ? '7px' : '4px';
+                this.hudPill.style.gap = expanded ? '7px' : '5px';
                 try { window.dispatchEvent(new CustomEvent('tv_hud_resize')); } catch (_) {}
             };
             this._syncHudExpanded = syncHudExpanded;
@@ -1078,6 +1078,8 @@
             const uptimeEl = document.getElementById('tv-fr-hud-uptime');
             const dotEl = document.getElementById('tv-fr-hud-dot');
 
+            const miniLabelEl = document.getElementById('tv-fr-hud-mini-label');
+
             // Uptime
             const totalSec = Math.floor((snapshot.t - this.startTime) / 1000);
             const hrs = String(Math.floor(totalSec / 3600)).padStart(2, '0');
@@ -1091,6 +1093,7 @@
             // Memory & Status Dot color
             if (snapshot.mem && ramEl) {
                 ramEl.textContent = `RAM: ${snapshot.mem.usedMB} MB`;
+                if (miniLabelEl) miniLabelEl.textContent = `${Math.round(snapshot.mem.usedMB)}M`;
                 if (dotEl) {
                     if (snapshot.mem.pctOfLimit > 85 || snapshot.mem.usedMB > 1800) {
                         dotEl.style.background = '#ef4444'; // Red (Danger)

@@ -67,8 +67,11 @@
                 try { return localStorage.getItem('tv_commit_pill_pinned') === '1'; } catch (_) { return false; }
             })();
             this._collapseTimer = null;
+            this._fastPollTimer = null;
+            this._dismissedAlertKey = '';
             this.pill = null;
             this.popover = null;
+            this.alertBanner = null;
             this._mounted = false;
             this._posTimer = null;
         }
@@ -97,11 +100,19 @@
                 }
             });
 
-            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub main every 90s
+            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub main every 90s;
+            // also fast-poll every 6s when an update/deploy is actively in progress!
             setInterval(() => {
                 const needRemote = (Date.now() - this.lastRemoteCheckedAt) >= 90000;
                 this.refresh({ checkRemote: needRemote });
             }, 45000);
+
+            this._fastPollTimer = setInterval(() => {
+                const st = this.computeFrontendState();
+                if (st && (st.kind === 'deploying' || st.kind === 'pending_pages')) {
+                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 12000 });
+                }
+            }, 6000);
 
             // Refresh relative age strings ("2m ago") every 20s cleanly
             setInterval(() => {
@@ -112,6 +123,22 @@
         mount() {
             if (this._mounted || document.getElementById('tv-commit-pill')) return;
             this._mounted = true;
+
+            if (typeof document !== 'undefined' && document.head && !document.getElementById('tv-commit-anim-style')) {
+                const styleTag = document.createElement('style');
+                styleTag.id = 'tv-commit-anim-style';
+                styleTag.textContent = `
+                    @keyframes tvCommitPulseBlue {
+                        0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55), 0 8px 28px rgba(37, 99, 235, 0.45); }
+                        50% { box-shadow: 0 0 0 6px rgba(59, 130, 246, 0), 0 8px 32px rgba(37, 99, 235, 0.7); }
+                    }
+                    @keyframes tvCommitPulseAmber {
+                        0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5), 0 8px 24px rgba(180, 83, 9, 0.4); }
+                        50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0), 0 8px 28px rgba(180, 83, 9, 0.65); }
+                    }
+                `;
+                document.head.appendChild(styleTag);
+            }
 
             const pill = document.createElement('div');
             pill.id = 'tv-commit-pill';
@@ -198,6 +225,29 @@
             pop.addEventListener('click', (e) => e.stopPropagation());
             document.body.appendChild(pop);
             this.popover = pop;
+
+            const banner = document.createElement('div');
+            banner.id = 'tv-commit-alert-banner';
+            banner.style.cssText = [
+                'position:fixed',
+                'top:44px',
+                'left:50%',
+                'transform:translateX(-50%)',
+                'z-index:100055',
+                'display:none',
+                'align-items:center',
+                'gap:10px',
+                'padding:7px 12px',
+                'border-radius:8px',
+                'max-width:calc(100vw - 24px)',
+                'box-sizing:border-box',
+                'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+                'font-size:12px',
+                'color:#ffffff',
+                'backdrop-filter:blur(8px)'
+            ].join(';');
+            document.body.appendChild(banner);
+            this.alertBanner = banner;
 
             document.addEventListener('click', () => {
                 if (this.isPopoverOpen) {
@@ -414,34 +464,111 @@
             const st = this.computeFrontendState();
             const bridgeAllowed = this.hasAuthenticatedBridgeConfig();
             const be = bridgeAllowed ? this.bridgeBuild : null;
+            const loaded = this.loadedBuild || {};
+            const live = this.liveDeployedBuild || {};
+            const remote = this.remoteCommit || {};
+            const wf = this.latestWorkflowRun || {};
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
             const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
-            const expanded = Boolean(this.isHovered || this.isPinned || this.isPopoverOpen);
+            const isAlertState = Boolean(st.kind === 'reload_needed' || st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploy_failed');
+            const expanded = Boolean(this.isHovered || this.isPinned || this.isPopoverOpen || isAlertState);
+            const compactSha = (loaded.short_sha || 'dev');
+            const compactAge = formatAge(loaded.committed_at || loaded.deployed_at);
+            const beCompact = beShort ? `<span style="color:rgba(255,255,255,0.25);">|</span><span style="color:#a7f3d0;">${escapeHtml(beShort)}</span>` : '';
             const beTag = beShort
                 ? `<span style="color:rgba(255,255,255,0.22);">|</span><span title="MT5 Bridge Commit on ${escapeHtml(be.host || 'bridge')}" style="color:#a7f3d0;font-weight:600;">BE ${escapeHtml(beShort)}${beAge ? ` · ${escapeHtml(beAge)}` : ''}</span>`
                 : '';
 
             this.pill.style.borderColor = st.border;
-            this.pill.style.padding = expanded ? '2px 10px' : '2px 7px';
+            this.pill.style.padding = expanded ? '2px 10px' : '2px 8px';
             this.pill.style.height = expanded ? '22px' : '20px';
-            this.pill.style.gap = expanded ? '7px' : '4px';
-            this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover to expand, Click for details)`;
+            this.pill.style.gap = expanded ? '7px' : '5px';
+            this.pill.style.animation = st.kind === 'reload_needed'
+                ? 'tvCommitPulseBlue 1.6s infinite'
+                : ((st.kind === 'deploying' || st.kind === 'pending_pages') ? 'tvCommitPulseAmber 1.8s infinite' : 'none');
+            this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover for full details, Click for history)`;
             this.pill.innerHTML = expanded
                 ? `
                     <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">FE ${escapeHtml(st.badgeText)}</span>
+                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (st.kind === 'deploying' ? '⏳ ' : '')}FE ${escapeHtml(st.badgeText)}</span>
                     ${beTag}
-                    <button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>
+                    ${!isAlertState ? `<button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to compact)' : 'Auto mode (Click to pin full)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>` : ''}
                   `
                 : `
                     <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-size:10px;line-height:1;opacity:0.85;">${st.kind === 'reload_needed' ? '↻' : (st.kind === 'deploying' ? '⏳' : '⎇')}</span>
+                    <span style="font-size:10.5px;font-weight:600;color:#e5e7eb;white-space:nowrap;">${escapeHtml(compactSha)}${compactAge !== '—' ? ` · ${escapeHtml(compactAge)}` : ''}</span>
+                    ${beCompact}
                   `;
 
+            this.renderAlertBanner(st, loaded, live, remote, wf);
             this.syncPosition();
             if (this.isPopoverOpen && this.popover) {
                 this.renderPopover(st);
             }
+        }
+
+        renderAlertBanner(st, loaded, live, remote, wf) {
+            if (!this.alertBanner) return;
+            const b = this.alertBanner;
+            const alertKey = `${st.kind}:${live.short_sha || remote.short_sha || ''}`;
+            const isGapShowing = Boolean(document.getElementById('tv-stealth-gap-banner'));
+            b.style.top = isGapShowing ? '48px' : '44px';
+
+            if (st.kind === 'current' || st.kind === 'fallback' || (this._dismissedAlertKey && this._dismissedAlertKey === alertKey && st.kind !== 'reload_needed')) {
+                b.style.display = 'none';
+                b.style.animation = 'none';
+                return;
+            }
+            if (st.kind === 'reload_needed' && this._dismissedAlertKey === alertKey) {
+                b.style.display = 'none';
+                b.style.animation = 'none';
+                return;
+            }
+
+            b.style.display = 'flex';
+            if (st.kind === 'reload_needed') {
+                b.style.background = 'linear-gradient(90deg, rgba(29, 78, 216, 0.96), rgba(37, 99, 235, 0.96))';
+                b.style.border = '1px solid #93c5fd';
+                b.style.animation = 'tvCommitPulseBlue 1.6s infinite';
+                const msgSnippet = live.message ? ` — "${escapeHtml(live.message.slice(0, 56))}${live.message.length > 56 ? '…' : ''}"` : '';
+                b.innerHTML = `
+                    <span style="font-size:14px;flex-shrink:0;">🚀</span>
+                    <span style="font-weight:700;line-height:1.3;">New commit <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(live.short_sha || '')}</code> is LIVE (tab is on <code>${escapeHtml(loaded.short_sha || '')}</code>)${msgSnippet}</span>
+                    <button id="tv-commit-banner-reload" type="button" style="background:#ffffff;color:#1d4ed8;border:none;border-radius:5px;padding:4px 10px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap;">⚡ Reload Now</button>
+                    <button id="tv-commit-banner-details" type="button" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Details</button>
+                    <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                `;
+            } else if (st.kind === 'deploying' || st.kind === 'pending_pages') {
+                b.style.background = 'linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(146, 64, 14, 0.95))';
+                b.style.border = '1px solid #fbbf24';
+                b.style.animation = 'tvCommitPulseAmber 1.8s infinite';
+                const runTag = wf.run_number ? `Run #${escapeHtml(wf.run_number)}` : 'Pages CDN';
+                b.innerHTML = `
+                    <span style="font-size:14px;flex-shrink:0;">⏳</span>
+                    <span style="font-weight:700;line-height:1.3;">Updating to <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · Currently on <code>${escapeHtml(loaded.short_sha || '')}</code></span>
+                    <button id="tv-commit-banner-check" type="button" style="background:rgba(255,255,255,0.16);color:#fef3c7;border:1px solid rgba(251,191,36,0.6);border-radius:5px;padding:3px 8px;font-weight:700;font-size:11px;cursor:pointer;white-space:nowrap;">↻ Check</button>
+                    <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                `;
+            } else if (st.kind === 'deploy_failed') {
+                b.style.background = 'rgba(127, 29, 29, 0.96)';
+                b.style.border = '1px solid #f87171';
+                b.style.animation = 'none';
+                b.innerHTML = `
+                    <span style="font-size:14px;flex-shrink:0;">⚠️</span>
+                    <span style="font-weight:700;line-height:1.3;">Deploy failed for <code>${escapeHtml(remote.short_sha || '')}</code> (${escapeHtml(wf.conclusion || 'error')}) · Live remains <code>${escapeHtml(loaded.short_sha || '')}</code></span>
+                    ${wf.html_url ? `<a href="${escapeHtml(wf.html_url)}" target="_blank" rel="noopener noreferrer" style="background:#ffffff;color:#991b1b;border-radius:5px;padding:3px 8px;font-weight:700;font-size:11px;text-decoration:none;white-space:nowrap;">View Logs</a>` : ''}
+                    <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                `;
+            }
+
+            const relBtn = document.getElementById('tv-commit-banner-reload');
+            if (relBtn) relBtn.onclick = () => window.location.reload();
+            const detBtn = document.getElementById('tv-commit-banner-details');
+            if (detBtn) detBtn.onclick = (ev) => { ev.stopPropagation(); if (!this.isPopoverOpen) this.togglePopover(); };
+            const chkBtn = document.getElementById('tv-commit-banner-check');
+            if (chkBtn) chkBtn.onclick = () => this.refresh({ checkRemote: true, force: true });
+            const clsBtn = document.getElementById('tv-commit-banner-close');
+            if (clsBtn) clsBtn.onclick = () => { this._dismissedAlertKey = alertKey; b.style.display = 'none'; b.style.animation = 'none'; };
         }
 
         renderPopover(st) {
