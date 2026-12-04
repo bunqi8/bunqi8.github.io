@@ -2069,6 +2069,25 @@
             }
         }
 
+        schedulePendingStitchRetry(attempt = 0) {
+            if (typeof window === 'undefined') return;
+            const delays = [5000, 10000, 20000];
+            if (attempt >= delays.length) return;
+            if (this._pendingStitchRetryTimer) {
+                clearTimeout(this._pendingStitchRetryTimer);
+                this._pendingStitchRetryTimer = null;
+            }
+            this._pendingStitchRetryTimer = setTimeout(() => {
+                this._pendingStitchRetryTimer = null;
+                const pendMap = window._tvPendingTailStitch;
+                if (!pendMap || Object.keys(pendMap).length === 0) return;
+                this.refreshActiveChart(false);
+                if (window._tvPendingTailStitch && Object.keys(window._tvPendingTailStitch).length > 0) {
+                    this.schedulePendingStitchRetry(attempt + 1);
+                }
+            }, delays[attempt]);
+        }
+
         startAccountConnectingWatcher(accountId = null) {
             const targetId = accountId || this.activeAccountId;
             const findAcc = () => (this.accounts || []).find(a => String(a.id) === String(targetId) || String(a.login) === String(targetId));

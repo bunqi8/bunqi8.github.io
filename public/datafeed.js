@@ -1844,7 +1844,24 @@ const Datafeed = {
                                 mt5Bars = parquetBars;
                                 window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
                                 window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
-                                tailPromise.catch(() => {});
+                                tailPromise.then((lateBars) => {
+                                    const stillPending = Boolean(window._tvPendingTailStitch && (window._tvPendingTailStitch[cacheKey] || window._tvPendingTailStitch[stitchUnifiedKey]));
+                                    if (!stillPending) return;
+                                    if (Array.isArray(lateBars) && lateBars.length > 0) {
+                                        if (window.MT5API && typeof window.MT5API.refreshActiveChart === 'function') {
+                                            window.MT5API.refreshActiveChart(false);
+                                        }
+                                        if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                                            window.MT5API.schedulePendingStitchRetry(0);
+                                        }
+                                    } else if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                                        window.MT5API.schedulePendingStitchRetry(0);
+                                    }
+                                }).catch(() => {
+                                    if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                                        window.MT5API.schedulePendingStitchRetry(0);
+                                    }
+                                });
                             } else {
                                 if ((!tailBars || tailBars.length === 0) && firstDataRequest) {
                                     await new Promise(r => setTimeout(r, 400));
@@ -1861,17 +1878,26 @@ const Datafeed = {
                                     mt5Bars = parquetBars;
                                     window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
                                     window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
+                                    if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                                        window.MT5API.schedulePendingStitchRetry(0);
+                                    }
                                 }
                             }
                         } catch (_) {
                             mt5Bars = parquetBars;
                             window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
                             window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
+                            if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                                window.MT5API.schedulePendingStitchRetry(0);
+                            }
                         }
                     } else if (isTailNeeded) {
                         mt5Bars = parquetBars;
                         window._tvPendingTailStitch[cacheKey] = actualLatestPqSec;
                         window._tvPendingTailStitch[stitchUnifiedKey] = actualLatestPqSec;
+                        if (window.MT5API && typeof window.MT5API.schedulePendingStitchRetry === 'function') {
+                            window.MT5API.schedulePendingStitchRetry(0);
+                        }
                     } else {
                         // Historical query covered completely by Parquet (0ms offline capable!)
                         mt5Bars = parquetBars;
