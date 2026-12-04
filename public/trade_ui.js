@@ -1610,6 +1610,26 @@
                     border-color: #089981 !important;
                     color: #089981 !important;
                 }
+                .tv-dock-draft-buy {
+                    color: #2962ff !important;
+                    border-color: rgba(41, 98, 255, 0.28) !important;
+                    background: rgba(41, 98, 255, 0.08) !important;
+                }
+                .tv-dock-draft-buy:hover {
+                    background: #2962ff !important;
+                    border-color: #2962ff !important;
+                    color: #ffffff !important;
+                }
+                .tv-dock-draft-sell {
+                    color: #f23645 !important;
+                    border-color: rgba(242, 54, 69, 0.28) !important;
+                    background: rgba(242, 54, 69, 0.08) !important;
+                }
+                .tv-dock-draft-sell:hover {
+                    background: #f23645 !important;
+                    border-color: #f23645 !important;
+                    color: #ffffff !important;
+                }
             `;
             if (iframeDoc.head) iframeDoc.head.appendChild(style);
             else if (iframeDoc.body) iframeDoc.body.appendChild(style);
@@ -1888,6 +1908,10 @@
                             <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                         </div>
 
+                        <!-- DRAG-TO-PLACE BUY / SELL CHART LINES -->
+                        <button id="tv-native-btn-draft-buy" type="button" class="tv-legend-icon-btn tv-dock-draft-buy" style="width:auto !important;padding:0 6px !important;font-size:10px !important;font-weight:700 !important;" title="Place draggable BUY line on chart">⎯B</button>
+                        <button id="tv-native-btn-draft-sell" type="button" class="tv-legend-icon-btn tv-dock-draft-sell" style="width:auto !important;padding:0 6px !important;font-size:10px !important;font-weight:700 !important;" title="Place draggable SELL line on chart">⎯S</button>
+
                         <!-- QUICK ACTIONS -->
                         <button id="tv-native-btn-instant" type="button" class="tv-legend-icon-btn tv-legend-icon-btn-active" title="Instant Market: ON (click for Exact-Limit DOM Dock)">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.2">
@@ -1953,6 +1977,8 @@
                                     <input id="tv-native-lot-input" type="text" class="tv-legend-lot-input" value="${this.lots}" aria-label="Order Lots">
                                     <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                                 </div>
+                                <button id="tv-native-btn-draft-buy" type="button" class="tv-dock-mini-btn tv-dock-draft-buy" title="Drop draggable BUY line onto chart">⎯ BUY</button>
+                                <button id="tv-native-btn-draft-sell" type="button" class="tv-dock-mini-btn tv-dock-draft-sell" title="Drop draggable SELL line onto chart">⎯ SELL</button>
                                 <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Connected live execution account (click to switch)' : 'MT5 Offline — click to connect'}">
                                     <span style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                                     <span>${this._escHtml(accBadgeLabel)}</span>
@@ -2174,6 +2200,29 @@
                             'info'
                         );
                     }
+                };
+            }
+
+            const btnDraftBuy = widget.querySelector('#tv-native-btn-draft-buy');
+            const btnDraftSell = widget.querySelector('#tv-native-btn-draft-sell');
+            if (btnDraftBuy) {
+                btnDraftBuy.onmouseenter = () => showTooltip(btnDraftBuy, 'Place Draggable BUY Line on Chart', 'Drag & Drop');
+                btnDraftBuy.onmouseleave = hideTooltip;
+                btnDraftBuy.onclick = (e) => {
+                    e.stopPropagation();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    this.openDraftOrderLine('BUY');
+                };
+            }
+            if (btnDraftSell) {
+                btnDraftSell.onmouseenter = () => showTooltip(btnDraftSell, 'Place Draggable SELL Line on Chart', 'Drag & Drop');
+                btnDraftSell.onmouseleave = hideTooltip;
+                btnDraftSell.onclick = (e) => {
+                    e.stopPropagation();
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                    this.openDraftOrderLine('SELL');
                 };
             }
 
@@ -10790,6 +10839,9 @@
                 if (this._hoverPreview && this._hoverPreview.line) {
                     collectAdapter(this._hoverPreview.line);
                 }
+                if (this._draftOrder && this._draftOrder.line) {
+                    collectAdapter(this._draftOrder.line);
+                }
 
                 const tools = model.allLineTools();
                 for (let i = 0; i < tools.length; i++) {
@@ -10932,7 +10984,400 @@
             this._hoverPreview = null;
         }
 
+        _resolveDraftOrderKind(side, price) {
+            const isBuy = String(side || 'BUY').toUpperCase() !== 'SELL';
+            const ask = Number(this.currentAsk || 0);
+            const bid = Number(this.currentBid || 0);
+            const p = Number(price || 0);
+            let isStop = false;
+            if (isBuy && ask > 0 && p > ask) isStop = true;
+            if (!isBuy && bid > 0 && p < bid) isStop = true;
+            const kindLabel = isStop ? `${isBuy ? 'BUY' : 'SELL'} STOP` : `${isBuy ? 'BUY' : 'SELL'} LIMIT`;
+            return {
+                isBuy,
+                side: isBuy ? 'BUY' : 'SELL',
+                isStop,
+                kindLabel,
+                // Use exact_limit hybrid for limit side so tight prices inside stops_level auto-arm instead of rejecting
+                engineOrderType: isStop ? 'stop' : 'exact_limit',
+                color: isBuy ? '#2962ff' : '#f23645'
+            };
+        }
+
+        _computeInitialDraftPrice(side) {
+            this.syncPricesWithChart();
+            const isBuy = String(side || 'BUY').toUpperCase() !== 'SELL';
+            const ask = Number(this.currentAsk || 0);
+            const bid = Number(this.currentBid || 0);
+            const ref = isBuy ? (ask || bid) : (bid || ask);
+            if (!(ref > 0)) return 0;
+            const spread = (ask > 0 && bid > 0 && ask > bid) ? (ask - bid) : (ref * 0.0002);
+            const offset = Math.max(spread * 2.5, ref * 0.0008);
+            const raw = isBuy ? (ref - offset) : (ref + offset);
+            const dec = this._getSymbolDecimals(this.currentSymbol);
+            return this._roundTargetPrice(raw, this.currentSymbol) || Number(raw.toFixed(dec));
+        }
+
+        openDraftOrderLine(side = 'BUY', initialPrice = null) {
+            if (!this._ensureLiveBrokerReady()) return;
+            if (!window.tvWidget) return;
+            const chart = window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart();
+            if (!chart || typeof chart.createOrderLine !== 'function' || !this.isChartReadyForTradingPrimitives(chart)) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast('Chart not ready for draggable order line yet', 'warning');
+                }
+                return;
+            }
+
+            this.clearDraftOrderLine();
+
+            const dec = this._getSymbolDecimals(this.currentSymbol);
+            const px = (Number(initialPrice) > 0)
+                ? (this._roundTargetPrice(Number(initialPrice), this.currentSymbol) || Number(Number(initialPrice).toFixed(dec)))
+                : this._computeInitialDraftPrice(side);
+            if (!(px > 0)) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Waiting for live quote on ${this.currentSymbol}`, 'warning');
+                }
+                return;
+            }
+
+            const spec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
+            const sideU = String(side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+
+            const epoch = (this._draftOrderEpoch = (this._draftOrderEpoch || 0) + 1);
+            const draft = {
+                epoch,
+                side: sideU,
+                price: px,
+                lots,
+                decimals: dec,
+                symbol: this.currentSymbol,
+                status: 'idle',
+                line: null
+            };
+            this._draftOrder = draft;
+
+            chart.createOrderLine().then(line => {
+                if (!line || this._draftOrder !== draft || draft.epoch !== this._draftOrderEpoch) {
+                    try { if (line) line.remove(); } catch (_) {}
+                    return;
+                }
+                this._markLineNonPersistent(line);
+                draft.line = line;
+                const info = this._resolveDraftOrderKind(draft.side, draft.price);
+                line
+                    .setDirection(info.isBuy ? 'buy' : 'sell')
+                    .setLineColor(info.color)
+                    .setLineStyle(1)
+                    .setLineWidth(2)
+                    .setExtendLeft(true)
+                    .setPrice(draft.price)
+                    .setQuantity(String(draft.lots))
+                    .setText(`DRAFT · ${info.kindLabel} (Drag to set)`)
+                    .setCancelTooltip('Remove Draft Line')
+                    .setModifyTooltip('Drag line vertically to set price')
+                    .setCancellable(true)
+                    .setEditable(true)
+                    .onMoving(() => this._syncDraftLineFromDrag())
+                    .onMove(() => this._syncDraftLineFromDrag())
+                    .onModify(() => {
+                        const pxIn = document.getElementById('tv-draft-price-in');
+                        if (pxIn) {
+                            pxIn.focus();
+                            pxIn.select();
+                        }
+                    })
+                    .onCancel(() => this.clearDraftOrderLine());
+
+                this._renderDraftOrderBar();
+                this._startDraftAnchorTracker();
+            }).catch(() => {
+                if (this._draftOrder === draft) this._draftOrder = null;
+            });
+        }
+
+        _syncDraftLineFromDrag() {
+            const draft = this._draftOrder;
+            if (!draft || !draft.line) return;
+            try {
+                const raw = Number(draft.line.getPrice());
+                if (!(raw > 0)) return;
+                const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
+                const snapped = this._roundTargetPrice(raw, this.currentSymbol) || Number(raw.toFixed(dec));
+                draft.price = snapped;
+                this._applyDraftLineVisuals();
+                const pxIn = document.getElementById('tv-draft-price-in');
+                if (pxIn && document.activeElement !== pxIn) {
+                    pxIn.value = snapped.toFixed(dec);
+                }
+                const kindPill = document.getElementById('tv-draft-kind-pill');
+                const placeBtn = document.getElementById('tv-draft-place-btn');
+                const info = this._resolveDraftOrderKind(draft.side, draft.price);
+                if (kindPill) kindPill.textContent = info.isStop ? 'STOP' : 'LIMIT';
+                if (placeBtn && draft.status !== 'sending') {
+                    placeBtn.textContent = `Place ${info.kindLabel}`;
+                    placeBtn.style.background = info.color;
+                }
+                this._positionDraftOrderBar();
+            } catch (_) {}
+        }
+
+        _applyDraftLineVisuals() {
+            const draft = this._draftOrder;
+            if (!draft || !draft.line) return;
+            const info = this._resolveDraftOrderKind(draft.side, draft.price);
+            try {
+                draft.line
+                    .setDirection(info.isBuy ? 'buy' : 'sell')
+                    .setLineColor(info.color)
+                    .setQuantity(String(draft.lots))
+                    .setText(`DRAFT · ${info.kindLabel}`);
+            } catch (_) {}
+        }
+
+        _startDraftAnchorTracker() {
+            this._stopDraftAnchorTracker();
+            if (typeof requestAnimationFrame !== 'function') return;
+            const step = () => {
+                this._draftTrackerRaf = null;
+                if (!this._draftOrder || !this._draftOrder.line) return;
+                this._positionDraftOrderBar();
+                this._draftTrackerRaf = requestAnimationFrame(step);
+            };
+            this._draftTrackerRaf = requestAnimationFrame(step);
+        }
+
+        _stopDraftAnchorTracker() {
+            if (this._draftTrackerRaf) {
+                cancelAnimationFrame(this._draftTrackerRaf);
+                this._draftTrackerRaf = null;
+            }
+        }
+
+        _positionDraftOrderBar() {
+            const draft = this._draftOrder;
+            const bar = document.getElementById('tv-draft-order-bar');
+            if (!draft || !draft.line || !bar) return;
+            const coords = this._getConfirmBarAnchor(draft.line, bar, { dock: true });
+            if (coords && coords.hidden) {
+                if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
+                return;
+            }
+            if (bar.style.visibility === 'hidden') bar.style.visibility = 'visible';
+            if (coords) {
+                const topPx = `${coords.top}px`;
+                const leftPx = `${coords.left}px`;
+                if (bar.style.top !== topPx) bar.style.top = topPx;
+                if (bar.style.left !== leftPx) bar.style.left = leftPx;
+                if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
+                if (bar.style.transform !== 'none') bar.style.transform = 'none';
+            } else {
+                bar.style.top = 'auto';
+                bar.style.bottom = '54px';
+                bar.style.left = '50%';
+                bar.style.transform = 'translateX(-50%)';
+            }
+        }
+
+        _renderDraftOrderBar() {
+            const draft = this._draftOrder;
+            if (!draft) return;
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const isDark = Boolean(theme && theme.isDark);
+            const info = this._resolveDraftOrderKind(draft.side, draft.price);
+            const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
+
+            if (!this._boundDraftKeydown) {
+                this._boundDraftKeydown = (e) => {
+                    if (!this._draftOrder) return;
+                    if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this.clearDraftOrderLine();
+                    } else if (e.key === 'Enter' && e.target && (e.target.id === 'tv-draft-price-in' || e.target.id === 'tv-draft-lots-in')) {
+                        e.preventDefault();
+                        this.submitDraftOrderLine();
+                    }
+                };
+                document.addEventListener('keydown', this._boundDraftKeydown, true);
+            }
+
+            let bar = document.getElementById('tv-draft-order-bar');
+            if (!bar) {
+                bar = document.createElement('div');
+                bar.id = 'tv-draft-order-bar';
+                bar.onmousedown = (e) => { if (e) e.stopPropagation(); };
+                document.body.appendChild(bar);
+            }
+            const bg = isDark ? 'rgba(30, 34, 45, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+            const fg = isDark ? '#e2e8f0' : '#131722';
+            const inBg = isDark ? '#131722' : '#f8f9fd';
+            const bd = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(19, 23, 34, 0.16)';
+
+            bar.style.cssText = `
+                position: fixed;
+                z-index: 10020;
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                height: 24px;
+                padding: 0 5px;
+                border-radius: 4px;
+                background: ${bg};
+                color: ${fg};
+                border: 1px solid ${info.color};
+                box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+                font-size: 11px;
+                white-space: nowrap;
+            `;
+            bar.innerHTML = `
+                <button id="tv-draft-side-btn" type="button" title="Click to flip BUY / SELL" style="
+                    height: 17px; padding: 0 6px; border-radius: 3px; border: none; cursor: pointer;
+                    background: ${info.color}; color: #fff; font-size: 10px; font-weight: 800;
+                ">${info.side} ⇄</button>
+                <span id="tv-draft-kind-pill" style="font-size: 9.5px; font-weight: 700; opacity: 0.78;">${info.isStop ? 'STOP' : 'LIMIT'}</span>
+                <input id="tv-draft-price-in" type="text" value="${draft.price.toFixed(dec)}" title="Target Price (or drag line on chart)" style="
+                    width: 68px; height: 18px; border-radius: 3px; border: 1px solid ${bd};
+                    background: ${inBg}; color: ${fg}; font-size: 11px; font-weight: 700;
+                    padding: 0 4px; text-align: right; outline: none; font-feature-settings: 'tnum';
+                ">
+                <input id="tv-draft-lots-in" type="text" value="${draft.lots}" title="Order Lots" style="
+                    width: 40px; height: 18px; border-radius: 3px; border: 1px solid ${bd};
+                    background: ${inBg}; color: ${fg}; font-size: 11px; font-weight: 700;
+                    padding: 0 4px; text-align: center; outline: none; font-feature-settings: 'tnum';
+                ">
+                <button id="tv-draft-place-btn" type="button" ${draft.status === 'sending' ? 'disabled' : ''} style="
+                    height: 18px; padding: 0 8px; border-radius: 3px; border: none; cursor: pointer;
+                    background: ${info.color}; color: #fff; font-size: 10.5px; font-weight: 700;
+                ">${draft.status === 'sending' ? 'Placing...' : `Place ${info.kindLabel}`}</button>
+                <button id="tv-draft-cancel-btn" type="button" title="Dismiss Draft Line (Esc)" style="
+                    height: 18px; width: 18px; border-radius: 3px; border: none; cursor: pointer;
+                    background: transparent; color: ${fg}; font-size: 12px; font-weight: 700; padding: 0;
+                ">✕</button>
+            `;
+
+            const sideBtn = bar.querySelector('#tv-draft-side-btn');
+            const pxIn = bar.querySelector('#tv-draft-price-in');
+            const lotsIn = bar.querySelector('#tv-draft-lots-in');
+            const placeBtn = bar.querySelector('#tv-draft-place-btn');
+            const cancelBtn = bar.querySelector('#tv-draft-cancel-btn');
+
+            if (sideBtn) {
+                sideBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    draft.side = draft.side === 'BUY' ? 'SELL' : 'BUY';
+                    this._applyDraftLineVisuals();
+                    this._renderDraftOrderBar();
+                };
+            }
+            if (pxIn) {
+                pxIn.onchange = () => {
+                    const parsed = parseFloat(pxIn.value);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                        const snapped = this._roundTargetPrice(parsed, this.currentSymbol) || Number(parsed.toFixed(dec));
+                        draft.price = snapped;
+                        try { if (draft.line) draft.line.setPrice(snapped); } catch (_) {}
+                        this._applyDraftLineVisuals();
+                        this._renderDraftOrderBar();
+                    }
+                };
+            }
+            if (lotsIn) {
+                lotsIn.onchange = () => {
+                    draft.lots = this._snapLotsToSpec(parseFloat(lotsIn.value), this.currentSymbol);
+                    lotsIn.value = String(draft.lots);
+                    this._applyDraftLineVisuals();
+                };
+            }
+            if (placeBtn) {
+                placeBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    this.submitDraftOrderLine();
+                };
+            }
+            if (cancelBtn) {
+                cancelBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    this.clearDraftOrderLine();
+                };
+            }
+            this._positionDraftOrderBar();
+        }
+
+        async submitDraftOrderLine() {
+            const draft = this._draftOrder;
+            if (!draft || draft.status === 'sending' || !window.TradingEngine) return;
+            const pxIn = document.getElementById('tv-draft-price-in');
+            const lotsIn = document.getElementById('tv-draft-lots-in');
+            const dec = draft.decimals != null ? draft.decimals : this._getSymbolDecimals(this.currentSymbol);
+            if (pxIn) {
+                const p = parseFloat(pxIn.value);
+                if (Number.isFinite(p) && p > 0) {
+                    draft.price = this._roundTargetPrice(p, this.currentSymbol) || Number(p.toFixed(dec));
+                }
+            }
+            if (lotsIn) {
+                draft.lots = this._snapLotsToSpec(parseFloat(lotsIn.value) || draft.lots, this.currentSymbol);
+            }
+            if (!(draft.price > 0)) return;
+
+            const info = this._resolveDraftOrderKind(draft.side, draft.price);
+            draft.status = 'sending';
+            this._renderDraftOrderBar();
+
+            const res = await window.TradingEngine.placeOrder({
+                symbol: draft.symbol || this.currentSymbol,
+                type: info.side,
+                orderType: info.engineOrderType,
+                exactLimit: info.engineOrderType === 'exact_limit',
+                lots: draft.lots,
+                price: draft.price,
+                sl: 0.0,
+                tp: 0.0,
+                comment: `TV Chart ${info.kindLabel}`,
+                entryTimeframe: this._getActiveChartResolution()
+            });
+
+            if (res && res.success) {
+                this.clearDraftOrderLine();
+                this._handleQuickOrderResponse(res, {
+                    side: info.side,
+                    lots: draft.lots,
+                    targetPrice: draft.price,
+                    isExactLimit: info.engineOrderType === 'exact_limit',
+                    quoteSource: info.isBuy ? 'ask' : 'bid'
+                });
+            } else {
+                draft.status = 'idle';
+                this._renderDraftOrderBar();
+                this._handleQuickOrderResponse(res, {
+                    side: info.side,
+                    lots: draft.lots,
+                    targetPrice: draft.price
+                });
+            }
+        }
+
+        clearDraftOrderLine() {
+            this._draftOrderEpoch = (this._draftOrderEpoch || 0) + 1;
+            this._stopDraftAnchorTracker();
+            if (this._boundDraftKeydown) {
+                document.removeEventListener('keydown', this._boundDraftKeydown, true);
+                this._boundDraftKeydown = null;
+            }
+            const bar = document.getElementById('tv-draft-order-bar');
+            if (bar) bar.remove();
+            if (this._draftOrder && this._draftOrder.line) {
+                try { this._draftOrder.line.remove(); } catch (_) {}
+            }
+            this._draftOrder = null;
+        }
+
         clearAllNativeChartLines() {
+            this.clearDraftOrderLine();
             this._hideOrderHoverPreview();
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
