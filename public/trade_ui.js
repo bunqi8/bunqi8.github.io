@@ -214,6 +214,15 @@
             } catch (_) {}
         }
 
+        _escHtml(val) {
+            return String(val == null ? '' : val)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         _pruneActivityLogs(list) {
             const nowMs = Date.now();
             const ttlMs = 48 * 3600 * 1000;
@@ -8634,9 +8643,9 @@
                     const eName = String(ev.event || '');
                     const col = eName.includes('armed') ? '#089981' : (eName.includes('rehidden') ? '#8b5cf6' : (eName.includes('fail') || eName.includes('gap') ? '#f23645' : theme.textMuted));
                     return `<div style="display:flex;gap:6px;align-items:flex-start;line-height:1.3;border-bottom:1px solid ${theme.border};padding-bottom:2px;">
-                        <span style="color:${theme.textMuted};font-variant-numeric:tabular-nums;flex-shrink:0;">${tStr}</span>
-                        <span style="color:${col};font-weight:700;flex-shrink:0;">[${ev.leg || 'RULE'}]</span>
-                        <span style="color:${theme.text};word-break:break-word;">${ev.message || eName}</span>
+                        <span style="color:${theme.textMuted};font-variant-numeric:tabular-nums;flex-shrink:0;">${this._escHtml(tStr)}</span>
+                        <span style="color:${col};font-weight:700;flex-shrink:0;">[${this._escHtml(ev.leg || 'RULE')}]</span>
+                        <span style="color:${theme.text};word-break:break-word;">${this._escHtml(ev.message || eName)}</span>
                     </div>`;
                 }).join('');
             };
@@ -11654,12 +11663,12 @@
                                     const badgeCol = eName.includes('armed') ? '#089981' : (eName.includes('rehidden') ? '#8b5cf6' : (eName.includes('fail') || eName.includes('gap') ? '#f23645' : '#0d9488'));
                                     return `
                                         <tr style="height: 32px; border-bottom: 1px solid ${theme.border};">
-                                            <td style="color: ${theme.textMuted}; font-variant-numeric: tabular-nums;">${tStr}</td>
-                                            <td style="font-weight: 700; color: ${theme.text}; font-variant-numeric: tabular-nums;">#${ev.ticket || ''}</td>
-                                            <td style="color: ${theme.text}; font-weight: 600;">${ev.symbol || ''}</td>
-                                            <td><span style="background: rgba(128,128,128,0.12); color: ${badgeCol}; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${eName}</span></td>
-                                            <td style="color: ${theme.textMuted}; font-size: 10.5px;">${ev.vol_source || '-'}</td>
-                                            <td style="color: ${theme.text}; white-space: normal;">${ev.message || ''}</td>
+                                            <td style="color: ${theme.textMuted}; font-variant-numeric: tabular-nums;">${this._escHtml(tStr)}</td>
+                                            <td style="font-weight: 700; color: ${theme.text}; font-variant-numeric: tabular-nums;">#${this._escHtml(ev.ticket || '')}</td>
+                                            <td style="color: ${theme.text}; font-weight: 600;">${this._escHtml(ev.symbol || '')}</td>
+                                            <td><span style="background: rgba(128,128,128,0.12); color: ${badgeCol}; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${this._escHtml(eName)}</span></td>
+                                            <td style="color: ${theme.textMuted}; font-size: 10.5px;">${this._escHtml(ev.vol_source || '-')}</td>
+                                            <td style="color: ${theme.text}; white-space: normal;">${this._escHtml(ev.message || '')}</td>
                                         </tr>
                                     `;
                                 }).join('')}
@@ -11679,11 +11688,11 @@
                             <tbody>
                                 ${this.activityLogs.map(l => `
                                     <tr style="height: 34px; border-bottom: 1px solid #f0f3fa;">
-                                        <td style="color: ${theme.textMuted};">${l.time}</td>
-                                        <td style="font-weight: 600; color: ${theme.text};">${l.event}</td>
-                                        <td><span style="background: #eef3ff; color: #2962ff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${l.broker}</span></td>
-                                        <td style="color: ${theme.text};">${l.details}</td>
-                                        <td style="text-align: center;"><span style="color: ${l.status === 'Warning' ? '#f59e0b' : '#089981'}; font-weight: 700; font-size: 11px;">${l.status}</span></td>
+                                        <td style="color: ${theme.textMuted};">${this._escHtml(l.time)}</td>
+                                        <td style="font-weight: 600; color: ${theme.text};">${this._escHtml(l.event)}</td>
+                                        <td><span style="background: #eef3ff; color: #2962ff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px;">${this._escHtml(l.broker)}</span></td>
+                                        <td style="color: ${theme.text};">${this._escHtml(l.details)}</td>
+                                        <td style="text-align: center;"><span style="color: ${l.status === 'Warning' ? '#f59e0b' : '#089981'}; font-weight: 700; font-size: 11px;">${this._escHtml(l.status)}</span></td>
                                     </tr>
                                 `).join('')}
                             </tbody>
