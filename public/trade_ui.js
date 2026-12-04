@@ -2028,6 +2028,8 @@
                     try { if (data.slLine) data.slLine.remove(); } catch (_) {}
                     try { if (data.dynSlLine) data.dynSlLine.remove(); } catch (_) {}
                     try { if (data.projTpLine) data.projTpLine.remove(); } catch (_) {}
+                    try { if (data.tpArmLine) data.tpArmLine.remove(); } catch (_) {}
+                    try { if (data.slArmLine) data.slArmLine.remove(); } catch (_) {}
                     this._removeTargetDecoyLine(data);
                     this.nativeLines.delete(ticket);
                     this._lastServerSlByTicket.delete(String(ticket));
@@ -2046,6 +2048,8 @@
                         slLine: null,
                         dynSlLine: null,
                         projTpLine: null,
+                        tpArmLine: null,
+                        slArmLine: null,
                         tpDecoyLine: null,
                         slDecoyLine: null,
                         dynSlDecoyLine: null,
@@ -2054,6 +2058,8 @@
                         creatingSl: false,
                         creatingDynSl: false,
                         creatingProjTp: false,
+                        creatingTpArm: false,
+                        creatingSlArm: false,
                         creatingTpDecoy: false,
                         creatingSlDecoy: false,
                         creatingDynSlDecoy: false,
@@ -2062,6 +2068,8 @@
                         slConfigured: false,
                         dynSlConfigured: false,
                         projTpConfigured: false,
+                        tpArmConfigured: false,
+                        slArmConfigured: false,
                         destroyed: false,
                         lastPrice: null,
                         lastPnl: null,
@@ -2354,6 +2362,10 @@
                     data.lastProjTpThemeDark = undefined;
                     data._groupVisKey = null;
                 }
+
+                // Dynamic Stealth Arm / Re-Hide trigger threshold lines (for active or pending Stealth TP/SL)
+                this._syncStealthTriggerLine(chart, pos, data, 'tp', activePendForPos, epoch);
+                this._syncStealthTriggerLine(chart, pos, data, 'sl', activePendForPos, epoch);
             }
 
             // Synchronize active pending order lines (Limit / Stop)
@@ -6500,6 +6512,7 @@
                                 activeLine.setLineStyle(pending.hideTarget ? 1 : 0);
                             } catch (_) {}
                         }
+                        this.syncNativeChartLines();
                         this._renderTargetConfirmBar();
                     };
                 }
@@ -7786,6 +7799,189 @@
             }
         }
 
+        _resolveStealthTriggerLineInfo(pos, field, pend = null) {
+            if (!pos) return null;
+            const isTp = field === 'tp';
+            const mode = this._getTargetStealthMode(pos, field);
+            if (mode !== 'hidden' && mode !== 'armed') return null;
+
+            const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+            const decimals = this._getSymbolDecimals(pos.symbol);
+            const ptEst = Math.pow(10, -decimals);
+            const sRule = this._getStealthRuleForPos(pos);
+
+            let targetPx = this._getEffectiveTargetPrice(pos, field);
+            if (pend && String(pend.ticket) === String(pos.ticket) && pend.status !== 'done') {
+                if (pend.actionType === 'modify_target' && pend.isTpEdit === isTp) {
+                    if (pend.nextPrice === 0) return null;
+                    if (pend.nextPrice > 0) targetPx = Number(pend.nextPrice);
+                } else if (pend.actionType === 'edit_both') {
+                    const pVal = isTp ? pend.nextTp : pend.nextSl;
+                    if (pVal === 0) return null;
+                    if (pVal > 0) targetPx = Number(pVal);
+                }
+            }
+            if (!(targetPx > 0)) return null;
+
+            const savedTargetPx = sRule ? Number((isTp ? sRule.tp : sRule.sl) || 0) : 0;
+            const matchesSavedTarget = Boolean(sRule && savedTargetPx > 0 && Math.abs(savedTargetPx - targetPx) <= Math.max(1e-7, ptEst * 0.5));
+            const fallbackArmDist = 150 * ptEst;
+            const armDist = (sRule && Number(sRule.arm_dist) > 0) ? Number(sRule.arm_dist) : fallbackArmDist;
+            const rehideDist = (sRule && Number(sRule.rehide_dist) > 0) ? Number(sRule.rehide_dist) : (armDist * 1.6);
+
+            let triggerPx = 0;
+            if (matchesSavedTarget) {
+                const serverTrig = isTp
+                    ? (mode === 'armed' ? sRule.tp_rehide_price : sRule.tp_arm_price)
+                    : (mode === 'armed' ? sRule.sl_rehide_price : sRule.sl_arm_price);
+                if (serverTrig && Number(serverTrig) > 0) triggerPx = Number(serverTrig);
+            }
+            if (!(triggerPx > 0)) {
+                const dist = mode === 'armed' ? rehideDist : armDist;
+                const dirSign = isTp ? (isBuy ? -1 : 1) : (isBuy ? 1 : -1);
+                triggerPx = this._roundTargetPrice(targetPx + dirSign * dist, pos.symbol);
+            }
+            if (!(triggerPx > 0)) return null;
+
+            // Cross arrow showing the direction price must cross to trigger state transition
+            const crossUpToTrigger = isTp
+                ? (mode === 'hidden' ? isBuy : !isBuy)
+                : (mode === 'hidden' ? !isBuy : isBuy);
+            const arrow = crossUpToTrigger ? '↑' : '↓';
+            const remainingSec = (mode === 'armed' && sRule)
+                ? (isTp ? sRule.tp_rehide_remaining_sec : sRule.sl_rehide_remaining_sec)
+                : null;
+
+            return {
+                field,
+                mode,
+                price: triggerPx,
+                targetPrice: targetPx,
+                armDist,
+                rehideDist,
+                arrow,
+                remainingSec,
+                decimals,
+                legLabel: isTp ? 'TP' : 'SL'
+            };
+        }
+
+        _syncStealthTriggerLine(chart, pos, data, field, pend, epoch) {
+            const isTp = field === 'tp';
+            const lineProp = isTp ? 'tpArmLine' : 'slArmLine';
+            const creatingProp = isTp ? 'creatingTpArm' : 'creatingSlArm';
+            const cfgProp = isTp ? 'tpArmConfigured' : 'slArmConfigured';
+            const lastPxProp = isTp ? 'lastTpArmPx' : 'lastSlArmPx';
+            const lastTxtProp = isTp ? 'lastTpArmTxt' : 'lastSlArmTxt';
+            const lastModeProp = isTp ? 'lastTpArmMode' : 'lastSlArmMode';
+            const lastThemeProp = isTp ? 'lastTpArmThemeDark' : 'lastSlArmThemeDark';
+
+            const clearArmLine = () => {
+                if (data[lineProp]) {
+                    try { data[lineProp].remove(); } catch (_) {}
+                    data[lineProp] = null;
+                    data[cfgProp] = false;
+                    data[lastPxProp] = null;
+                    data[lastTxtProp] = null;
+                    data[lastModeProp] = null;
+                    data[lastThemeProp] = undefined;
+                }
+            };
+
+            const info = this._resolveStealthTriggerLineInfo(pos, field, pend);
+            const showLine = Boolean(info && info.price > 0 && this._shouldShowOrderTargets(pos, data, field, info.price));
+            if (!showLine) {
+                clearArmLine();
+                return;
+            }
+
+            if (!data[lineProp] && !data[creatingProp]) {
+                data[creatingProp] = true;
+                chart.createOrderLine().then(line => {
+                    data[creatingProp] = false;
+                    if (!line) return;
+                    const latestPos = data.pos || pos;
+                    const latestPend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(latestPos.ticket))
+                        ? this._pendingTargetConfirm
+                        : null;
+                    const latestInfo = this._resolveStealthTriggerLineInfo(latestPos, field, latestPend);
+                    const stillShow = Boolean(latestInfo && latestInfo.price > 0 && this._shouldShowOrderTargets(latestPos, data, field, latestInfo.price));
+                    if (data.destroyed || epoch !== this._lineEpoch || this.nativeLines.get(pos.ticket) !== data || !stillShow) {
+                        try { line.remove(); } catch (_) {}
+                        return;
+                    }
+                    this._markLineNonPersistent(line);
+                    data[lineProp] = line;
+                    this.applyStealthTriggerProperties(line, latestPos, data, latestInfo);
+                    this._refreshOrderGroupHighlight();
+                }).catch(() => {
+                    data[creatingProp] = false;
+                });
+            } else if (data[lineProp]) {
+                this.applyStealthTriggerProperties(data[lineProp], pos, data, info);
+            }
+        }
+
+        applyStealthTriggerProperties(armLine, pos, data, info) {
+            if (!armLine || !info) return;
+            const isTp = info.field === 'tp';
+            const cfgProp = isTp ? 'tpArmConfigured' : 'slArmConfigured';
+            const lastPxProp = isTp ? 'lastTpArmPx' : 'lastSlArmPx';
+            const lastTxtProp = isTp ? 'lastTpArmTxt' : 'lastSlArmTxt';
+            const lastModeProp = isTp ? 'lastTpArmMode' : 'lastSlArmMode';
+            const lastThemeProp = isTp ? 'lastTpArmThemeDark' : 'lastSlArmThemeDark';
+            const lastTipProp = isTp ? 'lastTpArmTip' : 'lastSlArmTip';
+
+            const isArmThreshold = info.mode === 'hidden';
+            const pxStr = info.price.toFixed(info.decimals);
+            const countdown = (info.remainingSec != null && info.remainingSec > 0) ? ` ${info.remainingSec}s` : '';
+            const label = isArmThreshold
+                ? `${this._getOrderTicketTag(pos)}⚡ Arm ${info.legLabel} ${info.arrow} ${pxStr}`
+                : `${this._getOrderTicketTag(pos)}🥷 Re-Hide ${info.legLabel} ${info.arrow}${countdown} ${pxStr}`;
+            const tip = isArmThreshold
+                ? `Stealth Arm Trigger: Cross ${info.arrow} ${pxStr} enables real ${info.legLabel} on MT5 (dynamic volatility buffer ±${info.armDist.toFixed(info.decimals)})`
+                : `Stealth Re-Hide Trigger: Retreat ${info.arrow} ${pxStr} for 4s hides ${info.legLabel} off MT5 (buffer ±${info.rehideDist.toFixed(info.decimals)})`;
+            const accent = isArmThreshold
+                ? (isTp ? '#0ea5e9' : '#f59e0b')
+                : '#8b5cf6';
+
+            if (!data[cfgProp]) {
+                data[cfgProp] = true;
+                armLine
+                    .setDirection(isTp ? 'sell' : 'buy')
+                    .setLineStyle(1) // Thin dotted threshold guide
+                    .setLineWidth(1)
+                    .setExtendLeft(true)
+                    .setCancellable(false)
+                    .setEditable(false)
+                    .setQuantity('');
+                try { if (typeof armLine.setLineLength === 'function') armLine.setLineLength(26, 'percentage'); } catch (_) {}
+            }
+
+            const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+            const styleKey = `${isDark ? 1 : 0}:${info.mode}`;
+            if (data[lastThemeProp] !== styleKey) {
+                data[lastThemeProp] = styleKey;
+                data[lastModeProp] = info.mode;
+                this._styleOrderTargetLine(armLine, accent, 0.85);
+            }
+            if (data[lastTipProp] !== tip) {
+                data[lastTipProp] = tip;
+                try {
+                    if (typeof armLine.setModifyTooltip === 'function') armLine.setModifyTooltip(tip);
+                    if (typeof armLine.setTooltip === 'function') armLine.setTooltip(tip);
+                } catch (_) {}
+            }
+            if (data[lastPxProp] !== info.price) {
+                data[lastPxProp] = info.price;
+                armLine.setPrice(info.price);
+            }
+            if (data[lastTxtProp] !== label) {
+                data[lastTxtProp] = label;
+                armLine.setText(label);
+            }
+        }
+
         applyPendingOrderLineProperties(line, ord, data) {
             if (!line) return;
             const isBuy = (ord.type || '').toUpperCase().includes('BUY');
@@ -7915,6 +8111,8 @@
                 try { if (data.slLine) data.slLine.remove(); } catch (_) {}
                 try { if (data.dynSlLine) data.dynSlLine.remove(); } catch (_) {}
                 try { if (data.projTpLine) data.projTpLine.remove(); } catch (_) {}
+                try { if (data.tpArmLine) data.tpArmLine.remove(); } catch (_) {}
+                try { if (data.slArmLine) data.slArmLine.remove(); } catch (_) {}
                 this._removeTargetDecoyLine(data);
             }
             this.nativeLines.clear();
