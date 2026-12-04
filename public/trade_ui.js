@@ -2742,23 +2742,51 @@
                 if (!activeOrderTickets.has(ticket)) {
                     data.destroyed = true;
                     try { if (data.line) data.line.remove(); } catch (_) {}
+                    try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
+                    try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                    try { if (data.tpDecoyLine) data.tpDecoyLine.remove(); } catch (_) {}
+                    try { if (data.slDecoyLine) data.slDecoyLine.remove(); } catch (_) {}
                     this.nativeOrderLines.delete(ticket);
                 }
             }
 
-            // Create/update pending order lines
+            // Create/update pending order lines + inline TP/SL lines
             for (const ord of symOrders) {
                 let data = this.nativeOrderLines.get(ord.ticket);
                 if (!data) {
                     data = {
                         line: null,
+                        tpLine: null,
+                        slLine: null,
+                        tpDecoyLine: null,
+                        slDecoyLine: null,
                         ord: ord,
                         creating: false,
+                        creatingTp: false,
+                        creatingSl: false,
                         configured: false,
+                        tpConfigured: false,
+                        slConfigured: false,
                         destroyed: false,
                         lastPrice: null,
                         lastLots: null,
-                        lastType: null
+                        lastType: null,
+                        lastTp: null,
+                        lastTpText: null,
+                        lastTpLots: null,
+                        lastTpLineStyle: null,
+                        lastTpTooltip: null,
+                        lastTpThemeDark: undefined,
+                        lastSl: null,
+                        lastSlText: null,
+                        lastSlLots: null,
+                        lastSlLineStyle: null,
+                        lastSlTooltip: null,
+                        lastSlThemeDark: undefined,
+                        pendingTpPrice: null,
+                        pendingSlPrice: null,
+                        pendingTpCancel: false,
+                        pendingSlCancel: false
                     };
                     this.nativeOrderLines.set(ord.ticket, data);
                 } else {
@@ -2776,7 +2804,7 @@
                         }
                         this._markLineNonPersistent(line);
                         data.line = line;
-                        this.applyPendingOrderLineProperties(line, ord, data);
+                        this.applyPendingOrderLineProperties(line, data.ord || ord, data);
                     }).catch(err => {
                         data.creating = false;
                         const isNullErr = err && (err.message === 'Value is null' || String(err).includes('Value is null'));
@@ -2786,6 +2814,76 @@
                     });
                 } else if (data.line) {
                     this.applyPendingOrderLineProperties(data.line, ord, data);
+                }
+
+                const effOrdTp = Number(ord.tp || 0);
+                const candidateOrdTp = data.pendingTpCancel
+                    ? effOrdTp
+                    : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effOrdTp);
+                if (candidateOrdTp > 0) {
+                    if (!data.tpLine && !data.creatingTp) {
+                        data.creatingTp = true;
+                        chart.createOrderLine().then(tpLine => {
+                            data.creatingTp = false;
+                            if (!tpLine) return;
+                            const latestOrd = data.ord || ord;
+                            const latestCand = data.pendingTpCancel
+                                ? Number(latestOrd.tp || 0)
+                                : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : Number(latestOrd.tp || 0));
+                            if (data.destroyed || epoch !== this._lineEpoch || this.nativeOrderLines.get(ord.ticket) !== data || !(latestCand > 0)) {
+                                try { tpLine.remove(); } catch (_) {}
+                                return;
+                            }
+                            this._markLineNonPersistent(tpLine);
+                            data.tpLine = tpLine;
+                            this.applyPendingTargetLineProperties(tpLine, latestOrd, data, 'tp');
+                        }).catch(() => { data.creatingTp = false; });
+                    } else if (data.tpLine) {
+                        this.applyPendingTargetLineProperties(data.tpLine, ord, data, 'tp');
+                    }
+                } else if (data.tpLine) {
+                    try { data.tpLine.remove(); } catch (_) {}
+                    data.tpLine = null;
+                    data.tpConfigured = false;
+                    data.lastTp = null;
+                    data.lastTpText = null;
+                    data.lastTpLots = null;
+                    data.lastTpThemeDark = undefined;
+                }
+
+                const effOrdSl = Number(ord.sl || 0);
+                const candidateOrdSl = data.pendingSlCancel
+                    ? effOrdSl
+                    : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effOrdSl);
+                if (candidateOrdSl > 0) {
+                    if (!data.slLine && !data.creatingSl) {
+                        data.creatingSl = true;
+                        chart.createOrderLine().then(slLine => {
+                            data.creatingSl = false;
+                            if (!slLine) return;
+                            const latestOrd = data.ord || ord;
+                            const latestCand = data.pendingSlCancel
+                                ? Number(latestOrd.sl || 0)
+                                : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : Number(latestOrd.sl || 0));
+                            if (data.destroyed || epoch !== this._lineEpoch || this.nativeOrderLines.get(ord.ticket) !== data || !(latestCand > 0)) {
+                                try { slLine.remove(); } catch (_) {}
+                                return;
+                            }
+                            this._markLineNonPersistent(slLine);
+                            data.slLine = slLine;
+                            this.applyPendingTargetLineProperties(slLine, latestOrd, data, 'sl');
+                        }).catch(() => { data.creatingSl = false; });
+                    } else if (data.slLine) {
+                        this.applyPendingTargetLineProperties(data.slLine, ord, data, 'sl');
+                    }
+                } else if (data.slLine) {
+                    try { data.slLine.remove(); } catch (_) {}
+                    data.slLine = null;
+                    data.slConfigured = false;
+                    data.lastSl = null;
+                    data.lastSlText = null;
+                    data.lastSlLots = null;
+                    data.lastSlThemeDark = undefined;
                 }
             }
 
@@ -4867,10 +4965,22 @@
 
                 for (const data of this.nativeOrderLines.values()) {
                     if (!data || data.destroyed || !data.ord) continue;
+                    if (hitsAdapter(data.tpLine)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._openPendingTargetPriceEditor(data, data.ord, 'tp', data.tpLine);
+                        return;
+                    }
+                    if (hitsAdapter(data.slLine)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._openPendingTargetPriceEditor(data, data.ord, 'sl', data.slLine);
+                        return;
+                    }
                     if (hitsAdapter(data.line)) {
                         e.preventDefault();
                         e.stopPropagation();
-                        this.openPendingOrderEditModal(data.ord);
+                        this.openPendingOrderInlineEditor(data.ord, data, data.line);
                         return;
                     }
                 }
@@ -5264,6 +5374,142 @@
                 return;
             }
 
+            if (pending.actionType === 'modify_pending_target') {
+                const curOrd = (data && data.ord) ? data.ord : pending.ord;
+                const ordPosLike = this._asPositionLikeForOrd(curOrd);
+                if (!ordPosLike) {
+                    this._hideRRGuides();
+                    return;
+                }
+                const targetType = pending.field;
+                if (targetType !== 'tp' && targetType !== 'sl') {
+                    this._hideRRGuides();
+                    return;
+                }
+                const bar = document.getElementById('tv-target-confirm-bar');
+                const edInp = (pending.mode === 'edit' && bar) ? bar.querySelector('#tv-target-price-input') : null;
+                let livePrice = Number(pending.nextPrice || 0);
+                if (edInp) {
+                    const parsed = Number(String(edInp.value || '').trim());
+                    if (Number.isFinite(parsed) && parsed > 0) livePrice = parsed;
+                }
+                if (!(livePrice > 0) && pending.mode !== 'edit') {
+                    this._hideRRGuides();
+                    return;
+                }
+                const lineObj = pending.lineObj || (targetType === 'tp' ? data.tpLine : data.slLine) || data.line;
+                this._renderRRGuides(data, ordPosLike, targetType, livePrice, {
+                    lineObj,
+                    clickable: true,
+                    onSelectPrice: (snapPrice) => {
+                        const rounded = this._roundTargetPrice(snapPrice, ordPosLike.symbol);
+                        if (!(rounded > 0)) return;
+                        pending.nextPrice = rounded;
+                        if (targetType === 'tp') {
+                            data.pendingTpCancel = false;
+                            data.pendingTpPrice = rounded;
+                            const activeLine = pending.lineObj || data.tpLine;
+                            if (activeLine && !data.destroyed) {
+                                const txt = this._formatPendingTargetText(curOrd, 'tp', rounded, data);
+                                data.lastTp = rounded;
+                                data.lastTpText = txt;
+                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                            }
+                        } else {
+                            data.pendingSlCancel = false;
+                            data.pendingSlPrice = rounded;
+                            const activeLine = pending.lineObj || data.slLine;
+                            if (activeLine && !data.destroyed) {
+                                const txt = this._formatPendingTargetText(curOrd, 'sl', rounded, data);
+                                data.lastSl = rounded;
+                                data.lastSlText = txt;
+                                try { activeLine.setPrice(rounded); activeLine.setText(txt); } catch (_) {}
+                            }
+                        }
+                        if (pending.mode === 'edit') {
+                            const confirmBarEl = document.getElementById('tv-target-confirm-bar');
+                            const curInp = confirmBarEl ? confirmBarEl.querySelector('#tv-target-price-input') : null;
+                            const curRrInp = confirmBarEl ? confirmBarEl.querySelector('#tv-target-rr-input') : null;
+                            if (curInp) curInp.value = rounded.toFixed(decimals);
+                            if (curRrInp) {
+                                const rrAfter = this._computeRRGuideTargets(ordPosLike, data, targetType, rounded);
+                                curRrInp.value = (rrAfter && Number.isFinite(rrAfter.liveRatio) && rrAfter.liveRatio > 0)
+                                    ? Number(rrAfter.liveRatio.toFixed(2)).toString()
+                                    : '';
+                            }
+                            const focusTarget = (pending._editFocusField === 'rr' && curRrInp) ? curRrInp : (curInp || curRrInp);
+                            if (focusTarget) {
+                                try { focusTarget.focus(); focusTarget.select(); } catch (_) {}
+                            }
+                            this._syncRRGuidesForPending(pending);
+                        } else {
+                            pending.mode = 'confirm';
+                            pending.statusText = '';
+                            this._renderTargetConfirmBar();
+                        }
+                    }
+                });
+                return;
+            }
+
+            if (pending.actionType === 'edit_pending_order' && pending.mode === 'edit_pending_order') {
+                const curOrd = (data && data.ord) ? data.ord : pending.ord;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                const pxIn = bar ? bar.querySelector('#tv-pend-inline-price') : null;
+                const tpIn = bar ? bar.querySelector('#tv-pend-inline-tp') : null;
+                const slIn = bar ? bar.querySelector('#tv-pend-inline-sl') : null;
+                const lotsIn = bar ? bar.querySelector('#tv-pend-inline-lots') : null;
+                const parsePosNum = (inp, fallback) => {
+                    if (!inp) return Number(fallback || 0);
+                    const n = Number(String(inp.value || '').trim());
+                    return (Number.isFinite(n) && n > 0) ? n : 0;
+                };
+                const entryVal = parsePosNum(pxIn, curOrd && curOrd.price);
+                const tpVal = parsePosNum(tpIn, curOrd && curOrd.tp);
+                const slVal = parsePosNum(slIn, curOrd && curOrd.sl);
+                const lotsVal = parsePosNum(lotsIn, curOrd && curOrd.lots);
+                if (!(entryVal > 0)) {
+                    this._hideRRGuides();
+                    return;
+                }
+                const ordPosLike = this._asPositionLikeForOrd(curOrd, { price: entryVal, lots: lotsVal || (curOrd && curOrd.lots), tp: tpVal, sl: slVal });
+                const activeField = pending._activePendField;
+                if (activeField !== 'tp' && activeField !== 'sl') {
+                    this._hideRRGuides();
+                    return;
+                }
+                const effData = {
+                    ...(data || {}),
+                    pos: ordPosLike,
+                    pendingTpPrice: activeField === 'sl' ? tpVal : 0,
+                    pendingSlPrice: activeField === 'tp' ? slVal : 0
+                };
+                const targetCurPrice = activeField === 'tp' ? tpVal : slVal;
+                this._renderRRGuides(effData, ordPosLike, activeField, targetCurPrice, {
+                    lineObj: pending.lineObj || (data && data.line),
+                    clickable: true,
+                    onSelectPrice: (snapPrice) => {
+                        const rounded = this._roundTargetPrice(snapPrice, curOrd.symbol);
+                        if (!(rounded > 0)) return;
+                        const destInp = activeField === 'tp' ? tpIn : slIn;
+                        if (destInp) {
+                            destInp.value = rounded.toFixed(decimals);
+                            try { destInp.focus(); destInp.select(); } catch (_) {}
+                        }
+                        if (activeField === 'tp') {
+                            pending.nextTp = rounded;
+                            if (data) data.pendingTpPrice = rounded;
+                        } else {
+                            pending.nextSl = rounded;
+                            if (data) data.pendingSlPrice = rounded;
+                        }
+                        this.syncNativeChartLines();
+                        this._syncRRGuidesForPending(pending);
+                    }
+                });
+                return;
+            }
+
             this._hideRRGuides();
         }
 
@@ -5648,6 +5894,568 @@
             this._renderTargetConfirmBar();
         }
 
+        _asPositionLikeForOrd(ord, overrides = {}) {
+            if (!ord) return null;
+            const isBuy = String(ord.type || '').toUpperCase().includes('BUY');
+            return {
+                ...ord,
+                type: isBuy ? 'BUY' : 'SELL',
+                open_price: Number((overrides.price !== undefined ? overrides.price : ord.price) || 0),
+                current_price: Number(ord.current_price || ord.price || 0),
+                tp: Number((overrides.tp !== undefined ? overrides.tp : ord.tp) || 0),
+                sl: Number((overrides.sl !== undefined ? overrides.sl : ord.sl) || 0),
+                lots: Number((overrides.lots !== undefined ? overrides.lots : ord.lots) || 0)
+            };
+        }
+
+        _getPendingOrderTargetMode(ord, field) {
+            if (!ord) return 'mt5';
+            const pend = (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(ord.ticket) && this._pendingTargetConfirm.status !== 'done')
+                ? this._pendingTargetConfirm
+                : null;
+            if (pend) {
+                if (pend.actionType === 'modify_pending_target' && ((field === 'tp' && pend.isTpEdit) || (field === 'sl' && !pend.isTpEdit)) && pend.hideTarget !== undefined) {
+                    return pend.hideTarget ? 'hidden' : 'mt5';
+                }
+                if (pend.actionType === 'edit_pending_order') {
+                    if (field === 'tp' && pend.hideTp !== undefined) return pend.hideTp ? 'hidden' : 'mt5';
+                    if (field === 'sl' && pend.hideSl !== undefined) return pend.hideSl ? 'hidden' : 'mt5';
+                }
+            }
+            return (field === 'tp' ? Boolean(ord.hide_tp) : Boolean(ord.hide_sl)) ? 'hidden' : 'mt5';
+        }
+
+        _formatPendingTargetText(ord, field, price, data = null) {
+            const pend = (this._pendingTargetConfirm && ord && String(this._pendingTargetConfirm.ticket) === String(ord.ticket) && this._pendingTargetConfirm.actionType === 'edit_pending_order')
+                ? this._pendingTargetConfirm
+                : null;
+            const overrides = pend
+                ? {
+                    price: pend.nextPrice > 0 ? pend.nextPrice : Number(ord.price || 0),
+                    lots: pend.nextLots > 0 ? pend.nextLots : Number(ord.lots || 0),
+                    tp: pend.nextTp >= 0 ? pend.nextTp : Number(ord.tp || 0),
+                    sl: pend.nextSl >= 0 ? pend.nextSl : Number(ord.sl || 0)
+                }
+                : {};
+            const posLike = this._asPositionLikeForOrd(ord, overrides);
+            const pnl = this._estimatePositionPnlAtPrice(posLike, price);
+            const sign = field === 'tp' ? (pnl >= 0 ? '+' : '-') : (pnl > 0.004 ? '+' : '-');
+            const mode = this._getPendingOrderTargetMode(ord, field);
+            const prefix = mode === 'hidden'
+                ? (field === 'tp' ? '🥷 Hid TP' : '🥷 Hid SL')
+                : (field === 'tp' ? 'MT5 TP' : 'MT5 SL');
+            const shortTkt = String(ord.ticket || '');
+            const tag = shortTkt ? `#${shortTkt.length > 5 ? shortTkt.slice(-5) : shortTkt} · ` : '';
+            const rr = this._computeRRGuideTargets(posLike, data || {}, field, price);
+            const rrSuffix = (rr && Number.isFinite(rr.liveRatio) && rr.liveRatio > 0) ? ` (${rr.liveRatio.toFixed(1)}x)` : '';
+            return `${tag}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}${rrSuffix}`;
+        }
+
+        _onPendingTargetLineMoving(data, fallbackOrd, targetType, lineObj) {
+            if (!lineObj || !data || data.destroyed) return;
+            const curOrd = data.ord || fallbackOrd;
+            if (!curOrd) return;
+
+            this._isDraggingTargetLine = true;
+            this._draggingTargetTicket = curOrd.ticket;
+            this._stopConfirmAnchorTracker();
+
+            const rawPrice = lineObj.getPrice();
+            if (rawPrice && rawPrice > 0) {
+                const nextPrice = this._roundTargetPrice(rawPrice, curOrd.symbol || this.currentSymbol);
+                if (nextPrice > 0) {
+                    const decimals = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+                    if (targetType === 'tp') {
+                        data.pendingTpCancel = false;
+                        data.pendingTpPrice = nextPrice;
+                        data.lastTp = rawPrice;
+                        const txt = this._formatPendingTargetText(curOrd, 'tp', nextPrice, data);
+                        if (data.lastTpText !== txt) {
+                            data.lastTpText = txt;
+                            try { lineObj.setText(txt); } catch (_) {}
+                        }
+                    } else {
+                        data.pendingSlCancel = false;
+                        data.pendingSlPrice = nextPrice;
+                        data.lastSl = rawPrice;
+                        const txt = this._formatPendingTargetText(curOrd, 'sl', nextPrice, data);
+                        if (data.lastSlText !== txt) {
+                            data.lastSlText = txt;
+                            try { lineObj.setText(txt); } catch (_) {}
+                        }
+                    }
+
+                    const activePend = this._pendingTargetConfirm;
+                    if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                        if (targetType === 'tp') {
+                            activePend.nextTp = nextPrice;
+                            const tpEl = document.getElementById('tv-pend-inline-tp');
+                            if (tpEl) tpEl.value = nextPrice.toFixed(decimals);
+                        } else {
+                            activePend.nextSl = nextPrice;
+                            const slEl = document.getElementById('tv-pend-inline-sl');
+                            if (slEl) slEl.value = nextPrice.toFixed(decimals);
+                        }
+                        activePend._activePendField = targetType;
+                    }
+
+                    const ordPosLike = this._asPositionLikeForOrd(curOrd, (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket))
+                        ? { price: activePend.nextPrice > 0 ? activePend.nextPrice : curOrd.price, lots: activePend.nextLots > 0 ? activePend.nextLots : curOrd.lots }
+                        : {});
+                    this._renderRRGuides(data, ordPosLike, targetType, nextPrice, { lineObj, clickable: false });
+                }
+            }
+
+            if (!(this._pendingTargetConfirm && this._pendingTargetConfirm.actionType === 'edit_pending_order' && String(this._pendingTargetConfirm.ticket) === String(curOrd.ticket))) {
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) bar.style.display = 'none';
+                const actionsEl = document.getElementById('tv-target-confirm-actions');
+                if (actionsEl) actionsEl.style.display = 'none';
+            }
+            this._hideLineHoverProjection();
+        }
+
+        _openPendingTargetPriceEditor(data, fallbackOrd, targetType, lineObj) {
+            const curOrd = (data && data.ord) ? data.ord : fallbackOrd;
+            if (!curOrd || !data) return;
+            const isTpEdit = targetType === 'tp';
+            const decimals = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+            const prevPrice = isTpEdit ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0);
+            const currentVal = isTpEdit
+                ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
+                : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice);
+            const key = `${curOrd.ticket}:pend:${targetType}`;
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status !== 'done' && this._pendingTargetConfirm.status !== 'error') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            const startPrice = currentVal > 0 ? currentVal : prevPrice;
+            const globalStealth = this._isGlobalStealthEnabled();
+            const initHide = isTpEdit
+                ? (curOrd.hide_tp !== undefined ? Boolean(curOrd.hide_tp) : globalStealth)
+                : (curOrd.hide_sl !== undefined ? Boolean(curOrd.hide_sl) : globalStealth);
+
+            this._pendingTargetConfirm = {
+                actionType: 'modify_pending_target',
+                key,
+                ticket: curOrd.ticket,
+                ord: curOrd,
+                data,
+                fallbackPos: this._asPositionLikeForOrd(curOrd),
+                lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
+                field: targetType,
+                isTpEdit,
+                prevPrice,
+                nextPrice: startPrice,
+                hideTarget: initHide,
+                mode: 'edit',
+                status: 'idle',
+                statusText: '',
+                isDraft: !(prevPrice > 0),
+                decimals
+            };
+            this._renderTargetConfirmBar();
+        }
+
+        _queuePendingTargetConfirm(data, fallbackOrd, { sl, tp }, lineObj, opts = {}) {
+            const curOrd = (data && data.ord) ? data.ord : fallbackOrd;
+            if (!curOrd || !data) return;
+
+            this._isDraggingTargetLine = false;
+            this._draggingTargetTicket = null;
+            const isTpEdit = tp !== undefined;
+            const field = isTpEdit ? 'tp' : 'sl';
+            const decimals = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+            const prevPrice = isTpEdit ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0);
+            const rawNext = isTpEdit ? tp : sl;
+            const nextPrice = (rawNext === 0) ? 0 : this._roundTargetPrice(rawNext, curOrd.symbol || this.currentSymbol);
+
+            // If full pending-order inline bar is open for this ticket, keep it open with synced TP/SL
+            const activePend = this._pendingTargetConfirm;
+            if (nextPrice > 0 && activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket) && activePend.status === 'idle') {
+                if (isTpEdit) {
+                    activePend.nextTp = nextPrice;
+                    const tpIn = document.getElementById('tv-pend-inline-tp');
+                    if (tpIn) tpIn.value = nextPrice.toFixed(decimals);
+                } else {
+                    activePend.nextSl = nextPrice;
+                    const slIn = document.getElementById('tv-pend-inline-sl');
+                    if (slIn) slIn.value = nextPrice.toFixed(decimals);
+                }
+                activePend._activePendField = field;
+                this._syncRRGuidesForPending(activePend);
+                return;
+            }
+
+            if (!opts.isDraft && nextPrice === prevPrice) {
+                const sameKey = `${curOrd.ticket}:pend:${field}`;
+                if (this._pendingTargetConfirm && this._pendingTargetConfirm.key === sameKey) {
+                    this._dismissTargetConfirmBar({ revert: true });
+                } else {
+                    if (isTpEdit) {
+                        data.pendingTpPrice = null;
+                        data.pendingTpCancel = false;
+                        if (prevPrice > 0 && data.tpLine) {
+                            const txt = this._formatPendingTargetText(curOrd, 'tp', prevPrice, data);
+                            data.lastTp = prevPrice;
+                            data.lastTpText = txt;
+                            try { data.tpLine.setPrice(prevPrice); data.tpLine.setText(txt); } catch (_) {}
+                        }
+                    } else {
+                        data.pendingSlPrice = null;
+                        data.pendingSlCancel = false;
+                        if (prevPrice > 0 && data.slLine) {
+                            const txt = this._formatPendingTargetText(curOrd, 'sl', prevPrice, data);
+                            data.lastSl = prevPrice;
+                            data.lastSlText = txt;
+                            try { data.slLine.setPrice(prevPrice); data.slLine.setText(txt); } catch (_) {}
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+
+            const key = `${curOrd.ticket}:pend:${field}`;
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            const isCancel = nextPrice === 0;
+            if (isTpEdit) {
+                data.pendingTpCancel = isCancel;
+                data.pendingTpPrice = isCancel ? 0 : nextPrice;
+                const activeLine = lineObj || data.tpLine;
+                if (activeLine && !data.destroyed) {
+                    const label = isCancel ? 'TP Remove?' : this._formatPendingTargetText(curOrd, 'tp', nextPrice, data);
+                    data.lastTp = isCancel ? prevPrice : nextPrice;
+                    data.lastTpText = label;
+                    try {
+                        if (!isCancel) activeLine.setPrice(nextPrice);
+                        activeLine.setText(label);
+                    } catch (_) {}
+                }
+            } else {
+                data.pendingSlCancel = isCancel;
+                data.pendingSlPrice = isCancel ? 0 : nextPrice;
+                const activeLine = lineObj || data.slLine;
+                if (activeLine && !data.destroyed) {
+                    const label = isCancel ? 'SL Remove?' : this._formatPendingTargetText(curOrd, 'sl', nextPrice, data);
+                    data.lastSl = isCancel ? prevPrice : nextPrice;
+                    data.lastSlText = label;
+                    try {
+                        if (!isCancel) activeLine.setPrice(nextPrice);
+                        activeLine.setText(label);
+                    } catch (_) {}
+                }
+            }
+
+            const globalStealth = this._isGlobalStealthEnabled();
+            const initHide = isTpEdit
+                ? (curOrd.hide_tp !== undefined ? Boolean(curOrd.hide_tp) : globalStealth)
+                : (curOrd.hide_sl !== undefined ? Boolean(curOrd.hide_sl) : globalStealth);
+
+            this._pendingTargetConfirm = {
+                actionType: 'modify_pending_target',
+                key,
+                ticket: curOrd.ticket,
+                ord: curOrd,
+                data,
+                fallbackPos: this._asPositionLikeForOrd(curOrd),
+                lineObj: lineObj || (isTpEdit ? data.tpLine : data.slLine) || null,
+                field,
+                isTpEdit,
+                prevPrice,
+                nextPrice,
+                hideTarget: initHide,
+                mode: 'confirm',
+                status: 'idle',
+                statusText: '',
+                isDraft: Boolean(opts.isDraft && !(prevPrice > 0)),
+                decimals
+            };
+            this._renderTargetConfirmBar();
+        }
+
+        openPendingOrderInlineEditor(ord, data = null, lineObj = null) {
+            if (!ord) return;
+            const now = Date.now();
+            if (now - (this._lastProtectionModalAt || 0) < 180) return;
+            this._lastProtectionModalAt = now;
+
+            const resolvedData = data || (this.nativeOrderLines ? this.nativeOrderLines.get(ord.ticket) : null) || { ord, line: lineObj || null };
+            const curOrd = (resolvedData && resolvedData.ord) ? resolvedData.ord : ord;
+            const resolvedLine = lineObj || (resolvedData && resolvedData.line) || null;
+            const decimals = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+            const curLots = Number(curOrd.lots || this._getSymbolVolumeSpec(curOrd.symbol || this.currentSymbol).min_lot || 0.01);
+            const curPrice = Number(curOrd.price || 0);
+            const curTp = Number(curOrd.tp || 0);
+            const curSl = Number(curOrd.sl || 0);
+            const globalStealth = this._isGlobalStealthEnabled();
+            const key = `${curOrd.ticket}:edit_pending_order`;
+
+            if (this._confirmAutoHideTimer) {
+                clearTimeout(this._confirmAutoHideTimer);
+                this._confirmAutoHideTimer = null;
+            }
+            if (this._pendingTargetConfirm && this._pendingTargetConfirm.key !== key && this._pendingTargetConfirm.status === 'idle') {
+                this._dismissTargetConfirmBar({ revert: true });
+            }
+
+            this._pendingTargetConfirm = {
+                actionType: 'edit_pending_order',
+                key,
+                ticket: curOrd.ticket,
+                ord: curOrd,
+                data: resolvedData,
+                fallbackPos: this._asPositionLikeForOrd(curOrd),
+                lineObj: resolvedLine,
+                isTpEdit: false,
+                prevLots: curLots,
+                nextLots: curLots,
+                prevPrice: curPrice,
+                nextPrice: curPrice,
+                prevTp: curTp,
+                nextTp: curTp,
+                prevSl: curSl,
+                nextSl: curSl,
+                hideTp: curOrd.hide_tp !== undefined ? Boolean(curOrd.hide_tp) : globalStealth,
+                hideSl: curOrd.hide_sl !== undefined ? Boolean(curOrd.hide_sl) : globalStealth,
+                mode: 'edit_pending_order',
+                status: 'idle',
+                statusText: '',
+                decimals
+            };
+            this._renderTargetConfirmBar();
+        }
+
+        _applyPendingOrderInlineConfirm() {
+            const pending = this._pendingTargetConfirm;
+            if (!pending || pending.status === 'sending') return;
+
+            const curOrd = (pending.data && pending.data.ord) ? pending.data.ord : pending.ord;
+            if (!curOrd || !window.TradingEngine) return;
+
+            const bar = document.getElementById('tv-target-confirm-bar');
+            const lotsIn = bar ? bar.querySelector('#tv-pend-inline-lots') : null;
+            const pxIn = bar ? bar.querySelector('#tv-pend-inline-price') : null;
+            const tpIn = bar ? bar.querySelector('#tv-pend-inline-tp') : null;
+            const slIn = bar ? bar.querySelector('#tv-pend-inline-sl') : null;
+
+            const parseOptPrice = (raw) => {
+                const s = String(raw || '').trim();
+                if (!s) return 0;
+                const n = Number(s);
+                if (!Number.isFinite(n) || n < 0) return NaN;
+                return n === 0 ? 0 : this._roundTargetPrice(n, curOrd.symbol || this.currentSymbol);
+            };
+
+            const rawLots = lotsIn ? Number(String(lotsIn.value || '').trim()) : Number(pending.nextLots || curOrd.lots);
+            const nextLots = this._snapLotsToSpec(rawLots, curOrd.symbol || this.currentSymbol);
+            const nextPrice = pxIn ? parseOptPrice(pxIn.value) : Number(pending.nextPrice || curOrd.price);
+            const nextTp = tpIn ? parseOptPrice(tpIn.value) : Number(pending.nextTp || 0);
+            const nextSl = slIn ? parseOptPrice(slIn.value) : Number(pending.nextSl || 0);
+
+            if (!Number.isFinite(nextLots) || nextLots <= 0) {
+                pending.statusText = 'Invalid Lots';
+                this._renderTargetConfirmBar();
+                return;
+            }
+            if (!Number.isFinite(nextPrice) || nextPrice <= 0) {
+                pending.statusText = 'Invalid Entry Price';
+                this._renderTargetConfirmBar();
+                return;
+            }
+            if (!Number.isFinite(nextTp) || !Number.isFinite(nextSl)) {
+                pending.statusText = 'Invalid TP/SL price';
+                this._renderTargetConfirmBar();
+                return;
+            }
+            const isBuy = String(curOrd.type || '').toUpperCase().includes('BUY');
+            if (nextTp > 0 && (isBuy ? nextTp <= nextPrice : nextTp >= nextPrice)) {
+                pending.statusText = isBuy ? 'BUY TP must be > Entry' : 'SELL TP must be < Entry';
+                this._renderTargetConfirmBar();
+                return;
+            }
+            if (nextSl > 0 && (isBuy ? nextSl >= nextPrice : nextSl <= nextPrice)) {
+                pending.statusText = isBuy ? 'BUY SL must be < Entry' : 'SELL SL must be > Entry';
+                this._renderTargetConfirmBar();
+                return;
+            }
+
+            pending.nextLots = nextLots;
+            pending.nextPrice = nextPrice;
+            pending.nextTp = nextTp;
+            pending.nextSl = nextSl;
+            pending.status = 'sending';
+            pending.statusText = Math.abs(nextLots - Number(curOrd.lots || 0)) > 1e-9
+                ? 'Replacing Qty & saving…'
+                : 'Updating order…';
+            this._renderTargetConfirmBar();
+
+            (async () => {
+                const wantHideTp = nextTp > 0 ? Boolean(pending.hideTp) : false;
+                const wantHideSl = nextSl > 0 ? Boolean(pending.hideSl) : false;
+                try {
+                    const t0 = Date.now();
+                    const res = await window.TradingEngine.modifyOrder({
+                        ticket: curOrd.ticket,
+                        accountId: curOrd.account_id,
+                        lots: nextLots,
+                        price: nextPrice,
+                        tp: nextTp,
+                        sl: nextSl,
+                        hideTp: wantHideTp,
+                        hideSl: wantHideSl
+                    });
+                    if (!res || res.success === false) {
+                        throw new Error((res && res.error) ? res.error : 'Broker rejected pending order update');
+                    }
+                    const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
+                    const finalTicket = res.new_ticket || res.ticket || curOrd.ticket;
+                    const replacedNote = res.replaced ? ` (replaced #${curOrd.ticket} → #${finalTicket})` : '';
+                    if (pending.data && !pending.data.destroyed) {
+                        pending.data.pendingTpPrice = null;
+                        pending.data.pendingSlPrice = null;
+                        pending.data.pendingTpCancel = false;
+                        pending.data.pendingSlCancel = false;
+                        pending.data.ord = {
+                            ...curOrd,
+                            ticket: finalTicket,
+                            lots: res.volume !== undefined ? Number(res.volume) : nextLots,
+                            price: nextPrice,
+                            tp: nextTp,
+                            sl: nextSl,
+                            hide_tp: wantHideTp,
+                            hide_sl: wantHideSl
+                        };
+                    }
+                    this.logActivity('Order Modified', `Pending #${finalTicket}${replacedNote} · ${nextLots} lots @ ${nextPrice}${nextTp ? ` TP:${nextTp}${wantHideTp ? '🥷' : ''}` : ''}${nextSl ? ` SL:${nextSl}${wantHideSl ? '🥷' : ''}` : ''}`);
+                    this.syncNativeChartLines();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+
+                    if (this._pendingTargetConfirm === pending) {
+                        pending.ticket = finalTicket;
+                        pending.status = 'done';
+                        pending.statusText = `Applied · ${elapsed}ms`;
+                        this._renderTargetConfirmBar();
+                        this._confirmAutoHideTimer = setTimeout(() => {
+                            if (this._pendingTargetConfirm === pending) {
+                                this._dismissTargetConfirmBar({ revert: false });
+                            }
+                        }, 1800);
+                    }
+                } catch (err) {
+                    const msg = String((err && err.message) || err);
+                    if (this._pendingTargetConfirm === pending) {
+                        pending.status = 'error';
+                        pending.statusText = msg || 'Order modify failed';
+                        this._renderTargetConfirmBar();
+                    }
+                }
+            })();
+        }
+
+        async _executeModifyPendingTarget(pending) {
+            if (!pending || !window.TradingEngine) return;
+            const { data, isTpEdit, nextPrice } = pending;
+            const curOrd = (data && data.ord) ? data.ord : pending.ord;
+            if (!curOrd) return;
+
+            const rounded = nextPrice === 0 ? 0 : this._roundTargetPrice(nextPrice, curOrd.symbol || this.currentSymbol);
+            const entryPx = Number(curOrd.price || 0);
+            const isBuy = String(curOrd.type || '').toUpperCase().includes('BUY');
+            if (rounded > 0 && entryPx > 0) {
+                if (isTpEdit && (isBuy ? rounded <= entryPx : rounded >= entryPx)) {
+                    pending.status = 'error';
+                    pending.statusText = isBuy ? 'BUY TP must be > Entry' : 'SELL TP must be < Entry';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+                if (!isTpEdit && (isBuy ? rounded >= entryPx : rounded <= entryPx)) {
+                    pending.status = 'error';
+                    pending.statusText = isBuy ? 'BUY SL must be < Entry' : 'SELL SL must be > Entry';
+                    this._renderTargetConfirmBar();
+                    return;
+                }
+            }
+
+            pending.status = 'sending';
+            pending.statusText = 'Updating…';
+            this._renderTargetConfirmBar();
+
+            const nextTp = isTpEdit ? rounded : Number(curOrd.tp || 0);
+            const nextSl = isTpEdit ? Number(curOrd.sl || 0) : rounded;
+            const wantHideTp = isTpEdit
+                ? (nextTp > 0 ? Boolean(pending.hideTarget) : false)
+                : Boolean(curOrd.hide_tp);
+            const wantHideSl = !isTpEdit
+                ? (nextSl > 0 ? Boolean(pending.hideTarget) : false)
+                : Boolean(curOrd.hide_sl);
+
+            try {
+                const t0 = Date.now();
+                const res = await window.TradingEngine.modifyOrder({
+                    ticket: curOrd.ticket,
+                    accountId: curOrd.account_id,
+                    tp: isTpEdit ? nextTp : undefined,
+                    sl: !isTpEdit ? nextSl : undefined,
+                    hideTp: isTpEdit ? wantHideTp : undefined,
+                    hideSl: !isTpEdit ? wantHideSl : undefined
+                });
+                if (!res || res.success === false) {
+                    throw new Error((res && res.error) ? res.error : 'Broker rejected pending SL/TP update');
+                }
+                const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
+                if (data && !data.destroyed) {
+                    data.ord = {
+                        ...curOrd,
+                        tp: nextTp,
+                        sl: nextSl,
+                        hide_tp: wantHideTp,
+                        hide_sl: wantHideSl
+                    };
+                    if (isTpEdit) {
+                        data.pendingTpPrice = null;
+                        data.pendingTpCancel = false;
+                    } else {
+                        data.pendingSlPrice = null;
+                        data.pendingSlCancel = false;
+                    }
+                }
+                this.logActivity('Order Modified', `Pending #${curOrd.ticket} ${isTpEdit ? 'TP' : 'SL'} -> ${rounded || 'None'}${pending.hideTarget && rounded > 0 ? ' (🥷 Stealth)' : ''}`);
+                this.syncNativeChartLines();
+                if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'done';
+                    pending.statusText = `Applied · ${elapsed}ms`;
+                    this._renderTargetConfirmBar();
+                    this._confirmAutoHideTimer = setTimeout(() => {
+                        if (this._pendingTargetConfirm === pending) {
+                            this._dismissTargetConfirmBar({ revert: false });
+                        }
+                    }, 1600);
+                }
+            } catch (err) {
+                const msg = String((err && err.message) || err);
+                if (this._pendingTargetConfirm === pending) {
+                    pending.status = 'error';
+                    pending.statusText = msg || 'Pending update failed';
+                    this._renderTargetConfirmBar();
+                }
+            }
+        }
+
         async _executeClosePosition(pending) {
             const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
             if (!curPos || !window.TradingEngine) return;
@@ -5955,6 +6763,24 @@
                         this._dismissTargetConfirmBar({ revert: false });
                         return true;
                     }
+                } else if (
+                    e.target.id === 'tv-pend-inline-lots' ||
+                    e.target.id === 'tv-pend-inline-price' ||
+                    e.target.id === 'tv-pend-inline-tp' ||
+                    e.target.id === 'tv-pend-inline-sl'
+                ) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._applyPendingOrderInlineConfirm();
+                        return true;
+                    }
+                    if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this._dismissTargetConfirmBar({ revert: true });
+                        return true;
+                    }
                 }
                 return false;
             }
@@ -6101,7 +6927,10 @@
                 this._confirmPendingTarget();
                 return;
             }
-            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            const isPendingOrdTarget = pending.actionType === 'modify_pending_target';
+            const curPos = isPendingOrdTarget
+                ? this._asPositionLikeForOrd((pending.data && pending.data.ord) ? pending.data.ord : pending.ord)
+                : ((pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos);
             let rounded = 0;
             if (pending._editFocusField === 'rr' && rrInput) {
                 const rrVal = Number(String(rrInput.value || '').trim());
@@ -6131,12 +6960,15 @@
             pending.mode = 'confirm';
             if (pending.data && !pending.data.destroyed) {
                 const isCancel = rounded === 0;
+                const fmtTarget = (fld, px) => isPendingOrdTarget
+                    ? this._formatPendingTargetText((pending.data && pending.data.ord) || pending.ord, fld, px, pending.data)
+                    : (fld === 'tp' ? this._formatTpText(curPos, px) : this._formatSlText(curPos, px));
                 if (pending.isTpEdit) {
                     pending.data.pendingTpCancel = isCancel;
                     pending.data.pendingTpPrice = isCancel ? 0 : rounded;
                     const activeLine = pending.lineObj || pending.data.tpLine;
                     if (activeLine) {
-                        const lbl = isCancel ? 'TP Remove?' : this._formatTpText(curPos, rounded);
+                        const lbl = isCancel ? 'TP Remove?' : fmtTarget('tp', rounded);
                         pending.data.lastTp = isCancel ? pending.prevPrice : rounded;
                         pending.data.lastTpText = lbl;
                         try {
@@ -6145,7 +6977,7 @@
                         } catch (_) {}
                     }
                 } else {
-                    if (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') {
+                    if (!isPendingOrdTarget && (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn')) {
                         pending.data.pendingDynSlCancel = isCancel;
                         pending.data.pendingDynSlPrice = isCancel ? 0 : rounded;
                         if (!isCancel) {
@@ -6171,7 +7003,7 @@
                         pending.data.pendingSlPrice = isCancel ? 0 : rounded;
                         const activeLine = pending.lineObj || pending.data.slLine;
                         if (activeLine) {
-                            const lbl = isCancel ? 'SL Remove?' : this._formatSlText(curPos, rounded);
+                            const lbl = isCancel ? 'SL Remove?' : fmtTarget('sl', rounded);
                             pending.data.lastSl = isCancel ? pending.prevPrice : rounded;
                             pending.data.lastSlText = lbl;
                             try {
@@ -6478,7 +7310,7 @@
             if (anchorLine && anchorLine._line && anchorLine._line._removed) anchorLine = null;
             if (!anchorLine && pending.data) {
                 if (pending.actionType === 'close_position' || pending.actionType === 'edit_both') anchorLine = pending.data.posLine;
-                else if (pending.actionType === 'cancel_order') anchorLine = pending.data.line;
+                else if (pending.actionType === 'cancel_order' || pending.actionType === 'edit_pending_order') anchorLine = pending.data.line;
                 else if (pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') anchorLine = pending.data.dynSlLine || pending.data.slLine || pending.data.posLine;
                 else anchorLine = pending.isTpEdit ? pending.data.tpLine : pending.data.slLine;
             }
@@ -6593,11 +7425,16 @@
             const isDark = Boolean(theme && theme.isDark);
             const isClosePos = pending.actionType === 'close_position';
             const isCancelOrder = pending.actionType === 'cancel_order';
-            const isEditBoth = pending.actionType === 'edit_both';
+            const isPendOrderEdit = pending.actionType === 'edit_pending_order';
+            const isPendTargetEdit = pending.actionType === 'modify_pending_target';
+            const isEditBoth = pending.actionType === 'edit_both' || isPendOrderEdit;
             const isDynLineEdit = pending.actionType === 'modify_dyn_sl';
             const isSlToggleable = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !pending.isTpEdit && pending.nextPrice > 0 && pending.actionType === 'modify_target');
             const isDynActive = Boolean((isDynLineEdit && pending.nextPrice > 0) || (isSlToggleable && pending.slMode === 'dyn'));
-            const curPos = (pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos;
+            const curOrd = isPendTargetEdit || isPendOrderEdit ? ((pending.data && pending.data.ord) ? pending.data.ord : pending.ord) : null;
+            const curPos = isPendTargetEdit || isPendOrderEdit
+                ? this._asPositionLikeForOrd(curOrd)
+                : ((pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos);
 
             const badgeColor = isClosePos
                 ? '#f23645'
@@ -6833,6 +7670,169 @@
                 return;
             }
 
+            if (pending.mode === 'edit_pending_order') {
+                const sym = (curOrd && curOrd.symbol) || this.currentSymbol;
+                const volSpec = this._getSymbolVolumeSpec(sym);
+                const lotsInit = pending.nextLots > 0 ? pending.nextLots : Number((curOrd && curOrd.lots) || volSpec.min_lot || 0.01);
+                const pxInit = pending.nextPrice > 0 ? pending.nextPrice.toFixed(pending.decimals) : '';
+                const tpInit = pending.nextTp > 0 ? pending.nextTp.toFixed(pending.decimals) : '';
+                const slInit = pending.nextSl > 0 ? pending.nextSl.toFixed(pending.decimals) : '';
+                const hideTpOn = Boolean(pending.hideTp);
+                const hideSlOn = Boolean(pending.hideSl);
+                const errHint = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-left:4px;max-width:160px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
+                bar.innerHTML = `
+                    <span style="padding:0 4px 0 6px;">${ticketTag}</span>
+                    <span style="padding-right:2px;font-size:10px;font-weight:700;color:${mutedColor};">Qty</span>
+                    <button id="tv-pend-inline-lot-dec" type="button" title="Decrease volume (-${volSpec.lot_step})" style="width:14px;height:15px;border:1px solid ${dividerColor};border-radius:2px 0 0 2px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">&minus;</button>
+                    <input id="tv-pend-inline-lots" type="number" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" inputmode="decimal" value="${lotsInit}" style="width:44px;height:15px;border-top:1px solid #2962ff;border-bottom:1px solid #2962ff;border-left:none;border-right:none;border-radius:0;padding:0 3px;font-size:11px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <button id="tv-pend-inline-lot-inc" type="button" title="Increase volume (+${volSpec.lot_step})" style="width:14px;height:15px;margin-right:5px;border:1px solid ${dividerColor};border-radius:0 2px 2px 0;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">+</button>
+                    <span style="padding-right:2px;font-size:10px;font-weight:700;color:#2962ff;">Px</span>
+                    <input id="tv-pend-inline-price" type="number" step="any" inputmode="decimal" value="${pxInit}" placeholder="Entry" style="width:64px;height:15px;margin-right:5px;border:1px solid #2962ff;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <span style="padding-right:2px;font-size:10px;font-weight:700;color:#089981;">TP</span>
+                    <input id="tv-pend-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:62px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <button id="tv-pend-inline-hide-tp" type="button" title="${hideTpOn ? 'TP hidden until fill/arm zone' : 'TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.22)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;">🥷</button>
+                    <span style="padding:0 2px 0 5px;font-size:10px;font-weight:700;color:#f23645;">SL</span>
+                    <input id="tv-pend-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:62px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? 'SL hidden until fill/arm zone' : 'SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.22)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;">🥷</button>
+                    ${errHint}
+                `;
+                renderActionPair({
+                    confirmBg: badgeColor,
+                    confirmSvg: iconCheckSvg,
+                    confirmTitle: 'Save Qty / Price / TP / SL (Enter)',
+                    undoTitle: 'Discard edit (Esc)'
+                });
+                this._positionTargetConfirmBar(bar, pending);
+                this._startConfirmAnchorTracker();
+
+                const lotsInput = bar.querySelector('#tv-pend-inline-lots');
+                const btnLotDec = bar.querySelector('#tv-pend-inline-lot-dec');
+                const btnLotInc = bar.querySelector('#tv-pend-inline-lot-inc');
+                const pxInput = bar.querySelector('#tv-pend-inline-price');
+                const tpInput = bar.querySelector('#tv-pend-inline-tp');
+                const slInput = bar.querySelector('#tv-pend-inline-sl');
+                const btnHideTp = bar.querySelector('#tv-pend-inline-hide-tp');
+                const btnHideSl = bar.querySelector('#tv-pend-inline-hide-sl');
+                const btnApply = queryBoth('#tv-target-confirm-apply');
+                const btnCancel = queryBoth('#tv-target-confirm-cancel');
+
+                const syncInputsToPending = () => {
+                    if (lotsInput) {
+                        const lv = parseFloat(lotsInput.value);
+                        if (Number.isFinite(lv) && lv > 0) pending.nextLots = lv;
+                    }
+                    if (pxInput) {
+                        const pv = parseFloat(pxInput.value);
+                        if (Number.isFinite(pv) && pv > 0) pending.nextPrice = this._roundTargetPrice(pv, sym);
+                    }
+                    if (tpInput) {
+                        const tv = parseFloat(tpInput.value);
+                        pending.nextTp = (tpInput.value.trim() && Number.isFinite(tv) && tv > 0) ? this._roundTargetPrice(tv, sym) : 0;
+                    }
+                    if (slInput) {
+                        const sv = parseFloat(slInput.value);
+                        pending.nextSl = (slInput.value.trim() && Number.isFinite(sv) && sv > 0) ? this._roundTargetPrice(sv, sym) : 0;
+                    }
+                    pending.statusText = '';
+                };
+
+                const previewTargetsOnChart = () => {
+                    if (!pending.data || pending.data.destroyed) return;
+                    if (pending.nextPrice > 0 && pending.data.line) {
+                        pending.data.lastPrice = pending.nextPrice;
+                        try { pending.data.line.setPrice(pending.nextPrice); } catch (_) {}
+                    }
+                    if (pending.nextLots > 0 && pending.data.line) {
+                        pending.data.lastLots = pending.nextLots;
+                        try { pending.data.line.setQuantity(String(pending.nextLots)); } catch (_) {}
+                    }
+                    pending.data.pendingTpCancel = false;
+                    pending.data.pendingTpPrice = pending.nextTp > 0 ? pending.nextTp : 0;
+                    pending.data.pendingSlCancel = false;
+                    pending.data.pendingSlPrice = pending.nextSl > 0 ? pending.nextSl : 0;
+                    this.syncNativeChartLines();
+                };
+
+                if (btnLotDec && lotsInput) {
+                    btnLotDec.onclick = () => {
+                        const next = this._snapLotsToSpec((parseFloat(lotsInput.value) || lotsInit) - volSpec.lot_step, sym);
+                        lotsInput.value = String(next);
+                        pending.nextLots = next;
+                        previewTargetsOnChart();
+                        this._syncRRGuidesForPending(pending);
+                    };
+                }
+                if (btnLotInc && lotsInput) {
+                    btnLotInc.onclick = () => {
+                        const next = this._snapLotsToSpec((parseFloat(lotsInput.value) || lotsInit) + volSpec.lot_step, sym);
+                        lotsInput.value = String(next);
+                        pending.nextLots = next;
+                        previewTargetsOnChart();
+                        this._syncRRGuidesForPending(pending);
+                    };
+                }
+                if (btnHideTp) {
+                    btnHideTp.onclick = () => {
+                        syncInputsToPending();
+                        pending.hideTp = !pending.hideTp;
+                        previewTargetsOnChart();
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                if (btnHideSl) {
+                    btnHideSl.onclick = () => {
+                        syncInputsToPending();
+                        pending.hideSl = !pending.hideSl;
+                        previewTargetsOnChart();
+                        this._renderTargetConfirmBar();
+                    };
+                }
+                if (btnApply) btnApply.onclick = () => this._applyPendingOrderInlineConfirm();
+                if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: true });
+
+                const bindPendKey = (inp, fieldName) => {
+                    if (!inp) return;
+                    inp.onfocus = () => {
+                        pending._activePendField = fieldName;
+                        this._syncRRGuidesForPending(pending);
+                    };
+                    inp.oninput = () => {
+                        pending._activePendField = fieldName;
+                        syncInputsToPending();
+                        previewTargetsOnChart();
+                        this._syncRRGuidesForPending(pending);
+                    };
+                    inp.onkeydown = (ev) => {
+                        if (ev.key === 'Enter') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            this._applyPendingOrderInlineConfirm();
+                        } else if (ev.key === 'Escape') {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            this._dismissTargetConfirmBar({ revert: true });
+                        }
+                    };
+                };
+                bindPendKey(lotsInput, 'lots');
+                bindPendKey(pxInput, 'price');
+                bindPendKey(tpInput, 'tp');
+                bindPendKey(slInput, 'sl');
+
+                const focusTarget = (slInit && !tpInit) ? tpInput : ((tpInit && !slInit) ? (slInput || lotsInput) : (lotsInput || pxInput));
+                pending._activePendField = focusTarget === tpInput ? 'tp' : (focusTarget === slInput ? 'sl' : 'lots');
+                this._syncRRGuidesForPending(pending);
+                if (focusTarget) {
+                    setTimeout(() => {
+                        try {
+                            focusTarget.focus();
+                            focusTarget.select();
+                        } catch (_) {}
+                    }, 0);
+                }
+                return;
+            }
+
             const buildDynControlsHtml = (includeErr = true) => {
                 if (!isDynActive || !(pending.nextPrice > 0)) return '';
                 const tfs = [
@@ -6973,7 +7973,7 @@
                 ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
                 : '';
 
-            const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && (pending.mode === 'edit' || pending.nextPrice > 0) && pending.actionType === 'modify_target');
+            const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && (pending.mode === 'edit' || pending.nextPrice > 0) && (pending.actionType === 'modify_target' || isPendTargetEdit));
             const isHideLegOn = Boolean(pending.hideTarget);
             const stealthChipHtml = isStealthEligible
                 ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isHideLegOn ? '#0d9488' : dividerColor};background:${isHideLegOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isHideLegOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;gap:2px;">${isHideLegOn ? '🥷 Hide' : 'MT5'}</button>`
@@ -6994,7 +7994,9 @@
                         pending.hideTarget = !pending.hideTarget;
                         const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
                         if (activeLine && pending.data && !pending.data.destroyed && pending.nextPrice > 0) {
-                            const txt = pending.isTpEdit ? this._formatTpText(curPos, pending.nextPrice) : this._formatSlText(curPos, pending.nextPrice);
+                            const txt = isPendTargetEdit
+                                ? this._formatPendingTargetText(curOrd, pending.field, pending.nextPrice, pending.data)
+                                : (pending.isTpEdit ? this._formatTpText(curPos, pending.nextPrice) : this._formatSlText(curPos, pending.nextPrice));
                             try {
                                 activeLine.setText(txt);
                                 activeLine.setLineStyle(pending.hideTarget ? 1 : 0);
@@ -7093,7 +8095,9 @@
                     }
                     const activeLine = pending.lineObj || (pending.isTpEdit ? pending.data.tpLine : pending.data.slLine);
                     if (activeLine) {
-                        const txt = this._formatTargetDragText(curPos, pending.data, pending.field, rounded);
+                        const txt = isPendTargetEdit
+                            ? this._formatPendingTargetText(curOrd, pending.field, rounded, pending.data)
+                            : this._formatTargetDragText(curPos, pending.data, pending.field, rounded);
                         if (pending.isTpEdit) {
                             pending.data.lastTp = rounded;
                             pending.data.lastTpText = txt;
@@ -7432,6 +8436,14 @@
                 this._executeCancelOrder(pending);
                 return;
             }
+            if (pending.actionType === 'edit_pending_order') {
+                this._applyPendingOrderInlineConfirm();
+                return;
+            }
+            if (pending.actionType === 'modify_pending_target') {
+                this._executeModifyPendingTarget(pending);
+                return;
+            }
             if (pending.actionType === 'modify_dyn_sl' || (!pending.isTpEdit && pending.slMode === 'dyn')) {
                 this._executeDynSlConfirm(pending);
                 return;
@@ -7628,11 +8640,17 @@
             if (!data) return;
 
             const hadDynPreview = Boolean(pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn');
+            const hadPendOrderPreview = Boolean(pending.actionType === 'edit_pending_order' || pending.actionType === 'modify_pending_target');
             this._removeTargetDecoyLine(data, (pending.actionType === 'edit_both' || hadDynPreview) ? null : (isTpEdit ? 'tp' : 'sl'));
             if (hadDynPreview) {
                 data.pendingDynSlPrice = null;
                 data.pendingDynSlCancel = false;
                 data.pendingSlPrice = null;
+                data.pendingSlCancel = false;
+            } else if (pending.actionType === 'edit_pending_order') {
+                data.pendingTpPrice = null;
+                data.pendingSlPrice = null;
+                data.pendingTpCancel = false;
                 data.pendingSlCancel = false;
             } else if (isTpEdit) {
                 data.pendingTpPrice = null;
@@ -7640,6 +8658,16 @@
             } else {
                 data.pendingSlPrice = null;
                 data.pendingSlCancel = false;
+            }
+
+            if (hadPendOrderPreview && revert && !data.destroyed) {
+                const curOrd = data.ord || pending.ord;
+                if (curOrd && pending.actionType === 'edit_pending_order' && data.line && Number(curOrd.price) > 0) {
+                    data.lastPrice = Number(curOrd.price);
+                    try { data.line.setPrice(Number(curOrd.price)); } catch (_) {}
+                }
+                this.syncNativeChartLines();
+                return;
             }
 
             if (revert && !data.destroyed) {
@@ -8559,45 +9587,163 @@
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Order")
-                    .setModifyTooltip("Drag to adjust Price · Double-click to edit Qty / TP / SL")
+                    .setModifyTooltip("Drag line to move Entry Price · Double-click for inline Qty / Px / TP / SL")
                     .setCancellable(true)
                     .setEditable(true)
+                    .onModify(() => {
+                        this.openPendingOrderInlineEditor(data.ord || ord, data, line);
+                    })
                     .onMove(async () => {
+                        const curOrd = data.ord || ord;
+                        const prevOrdPx = Number(curOrd.price || ordPrice);
                         const newPrice = line.getPrice();
                         if (newPrice && newPrice > 0) {
-                            const p = this._roundTargetPrice(newPrice, ord.symbol || this.currentSymbol) || Number(newPrice.toFixed(this._getSymbolDecimals(ord.symbol || this.currentSymbol)));
+                            const p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol)));
                             if (window.TradingEngine) {
-                                const res = await window.TradingEngine.modifyOrder({ ticket: ord.ticket, price: p, accountId: ord.account_id });
+                                const res = await window.TradingEngine.modifyOrder({ ticket: curOrd.ticket, price: p, accountId: curOrd.account_id });
                                 if (res && res.success === false) {
                                     if (window.FyersAPI && window.FyersAPI.showToast) {
-                                        window.FyersAPI.showToast(`Modify order #${ord.ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                                        window.FyersAPI.showToast(`Modify order #${curOrd.ticket} failed: ${res.error || 'Rejected'}`, 'error');
                                     }
-                                    try { line.setPrice(ordPrice); } catch (_) {}
+                                    data.lastPrice = prevOrdPx;
+                                    try { line.setPrice(prevOrdPx); } catch (_) {}
                                 } else {
                                     data.lastPrice = p;
+                                    if (data.ord) data.ord = { ...curOrd, price: p };
+                                    const activePend = this._pendingTargetConfirm;
+                                    if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                                        activePend.nextPrice = p;
+                                        const pxIn = document.getElementById('tv-pend-inline-price');
+                                        if (pxIn) pxIn.value = p.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol));
+                                    }
+                                    this.syncNativeChartLines();
                                 }
                             } else if (window.PaperTrading) {
-                                window.PaperTrading.modifyOrder({ ticket: ord.ticket, price: p });
+                                window.PaperTrading.modifyOrder({ ticket: curOrd.ticket, price: p });
                             }
                             if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                         }
                     })
                     .onCancel(() => {
-                        this._queueCancelOrderConfirm(data, ord, line);
+                        this._queueCancelOrderConfirm(data, data.ord || ord, line);
                     });
             }
 
-            if (data.lastPrice !== ordPrice) {
+            const isEditingPendPx = Boolean(
+                this._pendingTargetConfirm &&
+                this._pendingTargetConfirm.actionType === 'edit_pending_order' &&
+                String(this._pendingTargetConfirm.ticket) === String(ord.ticket)
+            );
+            if (!isEditingPendPx && data.lastPrice !== ordPrice) {
                 data.lastPrice = ordPrice;
                 line.setPrice(ordPrice);
             }
-            if (data.lastLots !== ord.lots) {
+            if (!isEditingPendPx && data.lastLots !== ord.lots) {
                 data.lastLots = ord.lots;
                 line.setQuantity(String(ord.lots));
             }
             if (data.lastType !== ordText) {
                 data.lastType = ordText;
                 line.setText(ordText);
+            }
+        }
+
+        applyPendingTargetLineProperties(targetLine, ord, data, field) {
+            if (!targetLine || !ord) return;
+            data.ord = ord;
+            const isTp = field === 'tp';
+            const isBuy = String(ord.type || '').toUpperCase().includes('BUY');
+            const effLiveTarget = isTp ? Number(ord.tp || 0) : Number(ord.sl || 0);
+            const targetMode = this._getPendingOrderTargetMode(ord, field);
+            const desiredStyle = targetMode === 'hidden' ? 1 : 0;
+            const desiredColor = isTp ? (targetMode === 'hidden' ? '#0d9488' : '#089981') : '#f23645';
+            const tip = targetMode === 'hidden'
+                ? `🥷 Stealth Hidden ${isTp ? 'TP' : 'SL'} — Held until pending fills · Drag to move · Double-click to edit`
+                : `MT5 Pending ${isTp ? 'TP' : 'SL'} — Drag to move · Double-click to edit`;
+            const targetPrice = isTp
+                ? (data.pendingTpCancel ? effLiveTarget : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effLiveTarget))
+                : (data.pendingSlCancel ? effLiveTarget : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effLiveTarget));
+            const targetText = (isTp ? data.pendingTpCancel : data.pendingSlCancel)
+                ? (isTp ? 'TP Remove?' : 'SL Remove?')
+                : this._formatPendingTargetText(ord, field, targetPrice, data);
+
+            const cfgKey = isTp ? 'tpConfigured' : 'slConfigured';
+            const lastStyleKey = isTp ? 'lastTpLineStyle' : 'lastSlLineStyle';
+            const lastTipKey = isTp ? 'lastTpTooltip' : 'lastSlTooltip';
+            const lastThemeKey = isTp ? 'lastTpThemeDark' : 'lastSlThemeDark';
+            const lastPxKey = isTp ? 'lastTp' : 'lastSl';
+            const lastTxtKey = isTp ? 'lastTpText' : 'lastSlText';
+            const lastLotsKey = isTp ? 'lastTpLots' : 'lastSlLots';
+
+            if (!data[cfgKey]) {
+                data[cfgKey] = true;
+                targetLine
+                    .setDirection(isBuy ? 'sell' : 'buy')
+                    .setLineStyle(desiredStyle)
+                    .setLineWidth(1)
+                    .setExtendLeft(true)
+                    .setCancelTooltip(isTp ? 'Cancel Pending TP' : 'Cancel Pending SL')
+                    .setModifyTooltip(tip)
+                    .setCancellable(true)
+                    .setEditable(true)
+                    .onMoving(() => {
+                        this._onPendingTargetLineMoving(data, data.ord || ord, field, targetLine);
+                    })
+                    .onMove(() => {
+                        const newPrice = targetLine.getPrice();
+                        if (newPrice && newPrice > 0) {
+                            this._queuePendingTargetConfirm(data, data.ord || ord, isTp ? { tp: newPrice } : { sl: newPrice }, targetLine);
+                        }
+                    })
+                    .onCancel(() => {
+                        const curOrd = data.ord || ord;
+                        const liveVal = isTp ? Number(curOrd.tp || 0) : Number(curOrd.sl || 0);
+                        const pendVal = isTp ? data.pendingTpPrice : data.pendingSlPrice;
+                        if (!(liveVal > 0) && pendVal != null) {
+                            this._dismissTargetConfirmBar({ revert: true });
+                        } else {
+                            this._queuePendingTargetConfirm(data, curOrd, isTp ? { tp: 0 } : { sl: 0 }, targetLine);
+                        }
+                    });
+            }
+
+            if (data[lastStyleKey] !== desiredStyle) {
+                data[lastStyleKey] = desiredStyle;
+                try { targetLine.setLineStyle(desiredStyle); } catch (_) {}
+            }
+            if (data[lastTipKey] !== tip) {
+                data[lastTipKey] = tip;
+                try { if (typeof targetLine.setModifyTooltip === 'function') targetLine.setModifyTooltip(tip); } catch (_) {}
+            }
+            const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+            const themeKey = `${isDark}:${targetMode}`;
+            if (data[lastThemeKey] !== themeKey) {
+                data[lastThemeKey] = themeKey;
+                this._styleOrderTargetLine(targetLine, desiredColor, 1);
+            }
+            if (this._isDraggingTargetLine) return;
+
+            const roundedLast = data[lastPxKey] != null ? this._roundTargetPrice(data[lastPxKey], ord.symbol) : null;
+            if (roundedLast !== targetPrice && targetPrice > 0) {
+                data[lastPxKey] = targetPrice;
+                try { targetLine.setPrice(targetPrice); } catch (_) {}
+            }
+            if (data[lastTxtKey] !== targetText) {
+                data[lastTxtKey] = targetText;
+                try { targetLine.setText(targetText); } catch (_) {}
+            }
+            if (data[lastLotsKey] !== ord.lots) {
+                data[lastLotsKey] = ord.lots;
+                try { targetLine.setQuantity(String(ord.lots)); } catch (_) {}
+            }
+            if (this._pendingTargetConfirm && !this._isDraggingTargetLine &&
+                this._pendingTargetConfirm.actionType === 'modify_pending_target' &&
+                String(this._pendingTargetConfirm.ticket) === String(ord.ticket) &&
+                this._pendingTargetConfirm.isTpEdit === isTp &&
+                !this._pendingTargetConfirm.lineObj) {
+                this._pendingTargetConfirm.lineObj = targetLine;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) this._positionTargetConfirmBar(bar, this._pendingTargetConfirm);
             }
         }
 
@@ -8643,6 +9789,10 @@
                 for (const data of this.nativeOrderLines.values()) {
                     if (!data || data.destroyed) continue;
                     collectAdapter(data.line);
+                    collectAdapter(data.tpLine);
+                    collectAdapter(data.slLine);
+                    collectAdapter(data.tpDecoyLine);
+                    collectAdapter(data.slDecoyLine);
                 }
                 if (this._hoverPreview && this._hoverPreview.line) {
                     collectAdapter(this._hoverPreview.line);
@@ -8805,204 +9955,17 @@
             for (const [ticket, data] of this.nativeOrderLines.entries()) {
                 data.destroyed = true;
                 try { if (data.line) data.line.remove(); } catch (_) {}
+                try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
+                try { if (data.slLine) data.slLine.remove(); } catch (_) {}
+                try { if (data.tpDecoyLine) data.tpDecoyLine.remove(); } catch (_) {}
+                try { if (data.slDecoyLine) data.slDecoyLine.remove(); } catch (_) {}
             }
             this.nativeOrderLines.clear();
             this.purgeOrphanedTradingLines();
         }
 
         openPendingOrderEditModal(ord) {
-            if (!ord) return;
-            let modal = document.getElementById(this.settingsModalId);
-            if (!modal) {
-                modal = document.createElement('div');
-                modal.id = this.settingsModalId;
-                document.body.appendChild(modal);
-            }
-
-            const theme = this.getTheme();
-            const isBuy = String(ord.type || '').toUpperCase().includes('BUY');
-            const decimals = this._getSymbolDecimals(ord.symbol || this.currentSymbol);
-            const volSpec = this._getSymbolVolumeSpec(ord.symbol || this.currentSymbol);
-            const ordKind = String(ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT')).replace('_', ' ');
-            const curLots = Number(ord.lots || volSpec.min_lot || 0.01);
-            const curPrice = Number(ord.price || 0);
-            const curTp = Number(ord.tp || 0);
-            const curSl = Number(ord.sl || 0);
-            const initHideTp = ord.hide_tp !== undefined ? Boolean(ord.hide_tp) : this._isGlobalStealthEnabled();
-            const initHideSl = ord.hide_sl !== undefined ? Boolean(ord.hide_sl) : this._isGlobalStealthEnabled();
-
-            modal.style.cssText = `
-                position: fixed;
-                top: 0; left: 0; right: 0; bottom: 0;
-                background: rgba(0,0,0,0.45);
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                z-index: 100000;
-                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-            `;
-
-            modal.innerHTML = `
-                <div style="
-                    background: ${theme.panelBg};
-                    border: 1px solid ${theme.border};
-                    border-radius: 10px;
-                    width: 380px;
-                    max-width: calc(100vw - 24px);
-                    box-shadow: 0 12px 32px rgba(0,0,0,0.3);
-                    overflow: hidden;
-                ">
-                    <div style="padding: 12px 16px; border-bottom: 1px solid ${theme.border}; display: flex; justify-content: space-between; align-items: center;">
-                        <strong style="color: ${theme.text}; font-size: 13.5px;">Modify Pending Order</strong>
-                        <button id="tv-pord-close" style="background: transparent; border: none; font-size: 14px; color: ${theme.textMuted}; cursor: pointer;">✕</button>
-                    </div>
-                    <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 11px; font-size: 12px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <span style="color: ${theme.textMuted};">Order #${ord.ticket}</span>
-                            <strong style="color: ${isBuy ? '#2962ff' : '#f23645'};">${this._escHtml(ordKind)} · ${this._escHtml(ord.symbol)}</strong>
-                        </div>
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                            <div>
-                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Quantity (Lots)</label>
-                                <div style="display: flex; align-items: center; border: 1px solid ${theme.border}; border-radius: 4px; overflow: hidden; background: ${theme.inputBg};">
-                                    <button id="tv-pord-lot-dec" type="button" style="width: 28px; height: 30px; border: none; background: transparent; color: ${theme.textMuted}; font-weight: 700; cursor: pointer;">−</button>
-                                    <input type="number" id="tv-pord-lots-in" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" value="${curLots}" style="flex: 1; min-width: 0; border: none; padding: 6px 4px; font-size: 12px; font-weight: 700; text-align: center; outline: none; background: transparent; color: ${theme.text};">
-                                    <button id="tv-pord-lot-inc" type="button" style="width: 28px; height: 30px; border: none; background: transparent; color: ${theme.textMuted}; font-weight: 700; cursor: pointer;">+</button>
-                                </div>
-                                <div style="font-size: 10px; color: ${theme.textMuted}; margin-top: 3px;">Min ${volSpec.min_lot} · Step ${volSpec.lot_step}</div>
-                            </div>
-                            <div>
-                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Entry Price</label>
-                                <input type="number" id="tv-pord-price-in" step="any" value="${curPrice > 0 ? curPrice.toFixed(decimals) : ''}" style="width: 100%; height: 32px; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; font-weight: 700; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
-                                <div style="font-size: 10px; color: ${theme.textMuted}; margin-top: 3px;">Bid ${this.formatPrice(this.currentBid)} / Ask ${this.formatPrice(this.currentAsk)}</div>
-                            </div>
-                        </div>
-                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                            <div>
-                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Take Profit</label>
-                                <input type="number" id="tv-pord-tp-in" step="any" value="${curTp > 0 ? curTp.toFixed(decimals) : ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
-                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
-                                    <input type="checkbox" id="tv-pord-hide-tp" ${initHideTp ? 'checked' : ''} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
-                                    <span>🥷 Hide TP until fill/arm</span>
-                                </label>
-                            </div>
-                            <div>
-                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Stop Loss</label>
-                                <input type="number" id="tv-pord-sl-in" step="any" value="${curSl > 0 ? curSl.toFixed(decimals) : ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
-                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
-                                    <input type="checkbox" id="tv-pord-hide-sl" ${initHideSl ? 'checked' : ''} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
-                                    <span>🥷 Hide SL until fill/arm</span>
-                                </label>
-                            </div>
-                        </div>
-                        <div style="font-size: 10.5px; color: ${theme.textMuted}; line-height: 1.35;">
-                            Note: Changing Quantity replaces the MT5 pending order automatically while preserving your entry price &amp; TP/SL.
-                        </div>
-                    </div>
-                    <div style="padding: 10px 16px; border-top: 1px solid ${theme.border}; display: flex; justify-content: space-between; gap: 8px;">
-                        <button id="tv-pord-del-btn" type="button" style="padding: 6px 10px; border-radius: 5px; border: 1px solid rgba(242,54,69,0.4); background: rgba(242,54,69,0.08); color: #f23645; font-size: 12px; font-weight: 600; cursor: pointer;">Cancel Order</button>
-                        <div style="display: flex; gap: 8px;">
-                            <button id="tv-pord-cancel-btn" type="button" style="padding: 6px 12px; border-radius: 5px; border: 1px solid ${theme.border}; background: transparent; color: ${theme.text}; font-size: 12px; font-weight: 600; cursor: pointer;">Close</button>
-                            <button id="tv-pord-save-btn" type="button" style="padding: 6px 14px; border-radius: 5px; border: none; background: #2962ff; color: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer;">Save Changes</button>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            const closeModal = () => { modal.style.display = 'none'; };
-            const lotsIn = modal.querySelector('#tv-pord-lots-in');
-            const decBtn = modal.querySelector('#tv-pord-lot-dec');
-            const incBtn = modal.querySelector('#tv-pord-lot-inc');
-            const priceIn = modal.querySelector('#tv-pord-price-in');
-            const tpIn = modal.querySelector('#tv-pord-tp-in');
-            const slIn = modal.querySelector('#tv-pord-sl-in');
-            const hideTpChk = modal.querySelector('#tv-pord-hide-tp');
-            const hideSlChk = modal.querySelector('#tv-pord-hide-sl');
-            const saveBtn = modal.querySelector('#tv-pord-save-btn');
-            const delBtn = modal.querySelector('#tv-pord-del-btn');
-
-            modal.querySelector('#tv-pord-close').onclick = closeModal;
-            modal.querySelector('#tv-pord-cancel-btn').onclick = closeModal;
-            if (decBtn && lotsIn) {
-                decBtn.onclick = () => {
-                    const next = this._snapLotsToSpec((parseFloat(lotsIn.value) || curLots) - volSpec.lot_step, ord.symbol);
-                    lotsIn.value = String(next);
-                };
-            }
-            if (incBtn && lotsIn) {
-                incBtn.onclick = () => {
-                    const next = this._snapLotsToSpec((parseFloat(lotsIn.value) || curLots) + volSpec.lot_step, ord.symbol);
-                    lotsIn.value = String(next);
-                };
-            }
-            if (delBtn) {
-                delBtn.onclick = async () => {
-                    delBtn.disabled = true;
-                    delBtn.textContent = 'Cancelling…';
-                    const res = window.TradingEngine
-                        ? await window.TradingEngine.cancelOrder({ ticket: ord.ticket, accountId: ord.account_id })
-                        : { success: false, error: 'TradingEngine unavailable' };
-                    closeModal();
-                    if (res && res.success === false) {
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast(`Cancel order #${ord.ticket} failed: ${res.error || 'Rejected'}`, 'error');
-                        }
-                    } else {
-                        this.logActivity('Order Cancelled', `Pending order #${ord.ticket} cancelled`);
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast(`Order #${ord.ticket} cancelled`, 'info');
-                        }
-                    }
-                    this.syncNativeChartLines();
-                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                };
-            }
-            if (saveBtn) {
-                saveBtn.onclick = async () => {
-                    const nextLots = this._snapLotsToSpec(parseFloat(lotsIn.value) || curLots, ord.symbol);
-                    const nextPrice = parseFloat(priceIn.value);
-                    const nextTp = tpIn.value.trim() ? parseFloat(tpIn.value) : 0.0;
-                    const nextSl = slIn.value.trim() ? parseFloat(slIn.value) : 0.0;
-                    if (!(nextPrice > 0)) {
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast('Entry Price must be greater than 0', 'error');
-                        }
-                        return;
-                    }
-                    saveBtn.disabled = true;
-                    saveBtn.textContent = 'Saving…';
-                    const res = window.TradingEngine
-                        ? await window.TradingEngine.modifyOrder({
-                            ticket: ord.ticket,
-                            accountId: ord.account_id,
-                            lots: nextLots,
-                            price: nextPrice,
-                            tp: nextTp,
-                            sl: nextSl,
-                            hideTp: Boolean(hideTpChk && hideTpChk.checked),
-                            hideSl: Boolean(hideSlChk && hideSlChk.checked)
-                        })
-                        : { success: false, error: 'TradingEngine unavailable' };
-                    saveBtn.disabled = false;
-                    saveBtn.textContent = 'Save Changes';
-
-                    if (res && res.success) {
-                        closeModal();
-                        const finalTicket = res.ticket || ord.ticket;
-                        const replacedNote = res.replaced_ticket ? ` (replaced #${res.replaced_ticket} → #${finalTicket})` : '';
-                        const msg = `✓ Order #${finalTicket} updated: ${nextLots} lots @ ${this.formatPrice(nextPrice)}${replacedNote}`;
-                        this.logActivity('Order Modified', msg);
-                        if (window.FyersAPI && window.FyersAPI.showToast) {
-                            window.FyersAPI.showToast(msg, 'success');
-                        }
-                        this.syncNativeChartLines();
-                        if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                    } else if (window.FyersAPI && window.FyersAPI.showToast) {
-                        window.FyersAPI.showToast(`Modify order #${ord.ticket} failed: ${(res && res.error) || 'Rejected'}`, 'error');
-                    }
-                };
-            }
-            setTimeout(() => { if (lotsIn) { lotsIn.focus(); lotsIn.select(); } }, 30);
+            return this.openPendingOrderInlineEditor(ord);
         }
 
         openProtectionModal(pos, opts = {}) {
@@ -12535,7 +13498,7 @@
                         ? window.MT5API.orders
                         : (window.PaperTrading ? window.PaperTrading.getOrders() : (this.orders || []));
                     const ord = (liveOrders || []).find(o => Number(o.ticket) === ticket);
-                    if (ord) this.openPendingOrderEditModal(ord);
+                    if (ord) this.openPendingOrderInlineEditor(ord);
                 };
             });
             panel.querySelectorAll('.tv-btn-ord-cancel').forEach(btn => {
