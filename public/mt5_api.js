@@ -28,6 +28,8 @@
             this._notifiedOrderEvents = this._loadNotifiedOrderEvents();
             this._stealthEventsCacheKey = 'mt5_stealth_events_cache_v1';
             this._stealthSeenIdsKey = 'mt5_stealth_seen_ids_v1';
+            this._stealthBootMs = Date.now();
+            this._stealthBaselineHydrated = false;
             this.stealthEventHistory = this._loadStealthEventHistory();
             this.stealthEventsSeen = this._loadStealthSeenIds();
 
@@ -6321,7 +6323,9 @@
             this._persistStealthTargetsCache();
 
             if (Array.isArray(msg.events)) {
-                this._mergeStealthEvents(msg.events, true);
+                const isBaselinePass = !this._stealthBaselineHydrated;
+                this._stealthBaselineHydrated = true;
+                this._mergeStealthEvents(msg.events, !isBaselinePass, incoming);
             }
             this.notifyStealthListeners();
         }
@@ -6397,18 +6401,33 @@
             } catch (_) {}
         }
 
-        _mergeStealthEvents(eventsList, emitNew = false) {
+        _mergeStealthEvents(eventsList, emitNew = false, activeTargets = null) {
             if (!Array.isArray(eventsList) || eventsList.length === 0) return;
             if (!Array.isArray(this.stealthEventHistory)) this.stealthEventHistory = [];
             if (!this.stealthEventsSeen) this.stealthEventsSeen = new Set();
 
             const nowMs = Date.now();
             const ttlMs = 48 * 3600 * 1000;
+            const bootMs = Number(this._stealthBootMs || nowMs);
+            const openTicketSet = new Set();
+            if (Array.isArray(activeTargets)) {
+                activeTargets.forEach(t => { if (t && t.ticket != null) openTicketSet.add(String(t.ticket)); });
+            } else if (this.stealthTargets) {
+                this.stealthTargets.forEach(t => { if (t && t.ticket != null) openTicketSet.add(String(t.ticket)); });
+            }
+            (this.positions || []).forEach(p => { if (p && p.ticket != null) openTicketSet.add(String(p.ticket)); });
+            (this.accounts || []).forEach(a => {
+                if (Array.isArray(a && a.positions)) {
+                    a.positions.forEach(p => { if (p && p.ticket != null) openTicketSet.add(String(p.ticket)); });
+                }
+            });
+
             const byId = new Map();
             this.stealthEventHistory.forEach(e => {
                 if (e && e.id) byId.set(String(e.id), e);
             });
             let changed = false;
+            const closureEvents = new Set(['tp_gapped_closed', 'rule_closed', 'rule_removed']);
             eventsList.forEach(ev => {
                 if (!ev || !ev.id) return;
                 const tsMs = Number(ev.ts || 0) * 1000;
@@ -6421,7 +6440,12 @@
                 if (!this.stealthEventsSeen.has(idStr)) {
                     this.stealthEventsSeen.add(idStr);
                     changed = true;
-                    if (emitNew) {
+                    const isFresh = tsMs > 0
+                        ? ((nowMs - tsMs) <= 20000 && tsMs >= (bootMs - 5000))
+                        : false;
+                    const evName = String(ev.event || '');
+                    const ticketStillOpen = ev.ticket != null && openTicketSet.has(String(ev.ticket));
+                    if (emitNew && isFresh && (ticketStillOpen || closureEvents.has(evName))) {
                         try {
                             window.dispatchEvent(new CustomEvent('mt5_stealth_event', { detail: ev }));
                         } catch (_) {}

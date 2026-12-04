@@ -362,11 +362,12 @@
                     const brokerName = accObj ? (accObj.label || accObj.name || `MT5 ${accObj.login || ''}`.trim()) : 'MT5 Bridge';
                     this.logActivity(title, `#${ev.ticket || ''} ${ev.symbol || ''} — ${ev.message}`.trim(), brokerName, statusLabel);
 
+                    const evAgeMs = ev.ts ? (Date.now() - (Number(ev.ts) * 1000)) : 0;
                     const toastEvents = new Set([
                         'tp_armed', 'tp_rehidden', 'sl_armed', 'sl_rehidden',
                         'tp_gapped_closed', 'sl_gap_warning', 'sl_restored', 'tp_arm_failed', 'sl_arm_failed'
                     ]);
-                    if (toastEvents.has(evName) && window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                    if (evAgeMs <= 25000 && toastEvents.has(evName) && window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                         const kind = isErr ? 'error' : 'success';
                         window.FyersAPI.showToast(`🥷 #${ev.ticket || ''} ${ev.message}`, kind);
                     }
