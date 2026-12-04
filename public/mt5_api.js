@@ -58,6 +58,7 @@
             } catch (_) {}
             const activeCachedAcc = this.accounts.find(a => String(a.id) === String(this.activeAccountId));
             this.positions = (activeCachedAcc && Array.isArray(activeCachedAcc.positions)) ? [...activeCachedAcc.positions] : [];
+            this.orders = (activeCachedAcc && Array.isArray(activeCachedAcc.orders)) ? [...activeCachedAcc.orders] : [];
             this.ws = null;
             this.activeSymbol = 'EURUSD';
             this.tickListeners = new Map();
@@ -67,6 +68,8 @@
             };
             this.accountListeners = new Set();
             this.positionListeners = new Set();
+            this.orderListeners = new Set();
+            this.symbolSpecListeners = new Set();
             this.dynamicSlListeners = new Set();
             this.stealthListeners = new Set();
             this.notificationListeners = new Set();
@@ -1984,6 +1987,7 @@
             }
             if (this.activeAccountId) {
                 this.fetchPositions(this.activeAccountId);
+                this.fetchOrders(this.activeAccountId).catch(() => {});
                 this.fetchDynamicSlRules(this.activeAccountId).catch(() => {});
             }
 
@@ -2515,8 +2519,10 @@
                 });
 
                 this.positions = (targetAcc && Array.isArray(targetAcc.positions)) ? [...targetAcc.positions] : [];
+                this.orders = (targetAcc && Array.isArray(targetAcc.orders)) ? [...targetAcc.orders] : [];
                 this.notifyAccountListeners();
                 this.notifyPositionListeners(this.positions);
+                this.notifyOrderListeners(this.orders);
                 this.reconnectWebSocket();
 
                 if (!skipChartSwitch) {
@@ -2540,6 +2546,7 @@
                         account_id: id
                     }, 2500).then(() => {
                         this.fetchPositions(id);
+                        this.fetchOrders(id).catch(() => {});
                         this.loadAllSymbolsCache();
                     }).catch(() => {
                         if (ep.url) {
@@ -3907,9 +3914,10 @@
                             this._allSymbols = wsRes.symbols;
                             if (!this._symbolMap) this._symbolMap = new Map();
                             this._allSymbols.forEach(s => {
-                                this._symbolMap.set(s.symbol.toUpperCase(), s);
+                                this._symbolMap.set(String(s.symbol || s.name || '').toUpperCase(), s);
                             });
                             console.log(`[MT5API] Cached ${this._allSymbols.length} MT5 symbols in local memory via WebSocket.`);
+                            this.notifySymbolSpecListeners();
                             return this._allSymbols;
                         }
                     } catch (_) {}
@@ -3936,9 +3944,10 @@
                     this._allSymbols = list;
                     if (!this._symbolMap) this._symbolMap = new Map();
                     this._allSymbols.forEach(s => {
-                        this._symbolMap.set(s.symbol.toUpperCase(), s);
+                        this._symbolMap.set(String(s.symbol || s.name || '').toUpperCase(), s);
                     });
                     console.log(`[MT5API] Cached ${this._allSymbols.length} MT5 symbols in local memory for instant search.`);
+                    this.notifySymbolSpecListeners();
                     return this._allSymbols;
                 } catch (e) {
                     console.warn('[MT5API] Failed to cache symbols:', e.message);
@@ -4854,8 +4863,9 @@
                         }
                         socket._wsAuthed = true;
 
-                        // 3. Immediately sync positions, Dynamic SL rules, and floating PnL on connection
+                        // 3. Immediately sync positions, pending orders, Dynamic SL rules, and floating PnL on connection
                         this.fetchPositions().catch(() => {});
+                        this.fetchOrders().catch(() => {});
                         this.fetchDynamicSlRules().catch(() => {});
 
                         ep._reconnectAttempts = 0;
@@ -4939,6 +4949,8 @@
                                     this.positions = newPositions;
                                     this.notifyPositionListeners(this.positions);
                                 }
+                            } else if (msg.type === 'orders') {
+                                this._applyWebSocketOrdersUpdate(ep.id, msg.orders);
                             } else if (msg.type === 'accounts') {
                                 this.handleWebSocketAccountsUpdate(ep.id, msg);
                             } else if (msg.type === 'dynamic_sl') {
@@ -5462,6 +5474,9 @@
                         if (wsRes.success && (effHideSl || effHideTp)) {
                             this.fetchStealthTargets(targetAcc).catch(() => {});
                         }
+                        if (wsRes.pending || effectiveType.includes('LIMIT') || effectiveType.includes('STOP')) {
+                            this.fetchOrders(targetAcc).catch(() => {});
+                        }
                         this.fetchPositions(targetAcc).catch(() => {});
                         return wsRes;
                     }
@@ -5503,6 +5518,9 @@
                 }
                 if (data && data.success && (effHideSl || effHideTp)) {
                     this.fetchStealthTargets(targetAcc).catch(() => {});
+                }
+                if (data && (data.pending || effectiveType.includes('LIMIT') || effectiveType.includes('STOP'))) {
+                    this.fetchOrders(targetAcc).catch(() => {});
                 }
                 this.fetchPositions(targetAcc).catch(() => {});
                 return data;
@@ -5756,8 +5774,271 @@
             }
         }
 
+        _normalizeSymbolSpec(raw) {
+            if (!raw || typeof raw !== 'object') return null;
+            const minLot = Number(raw.min_lot ?? raw.volume_min ?? 0.01);
+            const maxLot = Number(raw.max_lot ?? raw.volume_max ?? 100.0);
+            const lotStep = Number(raw.lot_step ?? raw.volume_step ?? 0.01);
+            const digits = Number(raw.digits ?? 2);
+            const point = Number(raw.point || (digits > 0 ? Math.pow(10, -digits) : 0.01));
+            const sym = String(raw.symbol || raw.name || '').trim();
+            if (!sym && !(minLot > 0)) return null;
+            const stepStr = Number.isFinite(lotStep) && lotStep > 0 ? lotStep.toString() : '0.01';
+            const volPrecision = Math.min(6, Math.max(2, (stepStr.includes('.') ? stepStr.split('.')[1].length : 0)));
+            return {
+                symbol: sym,
+                min_lot: (Number.isFinite(minLot) && minLot > 0) ? minLot : 0.01,
+                max_lot: (Number.isFinite(maxLot) && maxLot > 0) ? maxLot : 100.0,
+                lot_step: (Number.isFinite(lotStep) && lotStep > 0) ? lotStep : 0.01,
+                vol_precision: volPrecision,
+                digits: Number.isFinite(digits) ? digits : 2,
+                point,
+                contract_size: Number(raw.contract_size || raw.trade_contract_size || 0) || 0,
+                trade_mode: raw.trade_mode,
+                tradeable: raw.tradeable !== false,
+                exchange: raw.exchange || ''
+            };
+        }
+
+        getSymbolSpec(symbol, accountId = null) {
+            const targetId = accountId || this.activeAccountId;
+            const rawUpper = String(symbol || this.activeSymbol || '').toUpperCase().trim();
+            const stripped = rawUpper.includes(':') ? rawUpper.split(':').pop() : rawUpper;
+            const noSep = stripped.replace(/[\/\-]/g, '');
+            const candidates = Array.from(new Set([stripped, noSep, noSep.replace(/(PRO|ECN|RAW|STD|M|C)$/i, '')].filter(Boolean)));
+            const findInList = (list) => {
+                if (!Array.isArray(list)) return null;
+                for (const c of candidates) {
+                    const hit = list.find(s => String(s && (s.symbol || s.name) || '').toUpperCase() === c);
+                    if (hit && (hit.min_lot != null || hit.volume_min != null)) return hit;
+                }
+                for (const c of candidates) {
+                    const hit = list.find(s => {
+                        const sn = String(s && (s.symbol || s.name) || '').toUpperCase();
+                        return sn && sn.replace(/[.\-_]/g, '').startsWith(c) && (s.min_lot != null || s.volume_min != null);
+                    });
+                    if (hit) return hit;
+                }
+                return null;
+            };
+
+            if (this._symbolSpecMap) {
+                for (const c of candidates) {
+                    const key = `${targetId || 'default'}:${c}`;
+                    if (this._symbolSpecMap.has(key)) return this._symbolSpecMap.get(key);
+                }
+            }
+
+            if (this._symbolMap) {
+                for (const c of candidates) {
+                    const m = this._symbolMap.get(c);
+                    if (m && (m.min_lot != null || m.volume_min != null)) return this._normalizeSymbolSpec(m);
+                }
+            }
+            if (targetId && this._accountSymbolsCache && this._accountSymbolsCache.has(targetId)) {
+                const hit = findInList(this._accountSymbolsCache.get(targetId));
+                if (hit) return this._normalizeSymbolSpec(hit);
+            }
+            if (Array.isArray(this._allSymbols) && this._allSymbols.length > 0) {
+                const hit = findInList(this._allSymbols);
+                if (hit) return this._normalizeSymbolSpec(hit);
+            }
+            if (targetId) {
+                try {
+                    const rawLocal = localStorage.getItem(`mt5_symbols_${targetId}`);
+                    if (rawLocal) {
+                        const parsed = JSON.parse(rawLocal);
+                        const hit = findInList(parsed);
+                        if (hit) return this._normalizeSymbolSpec(hit);
+                    }
+                } catch (_) {}
+            }
+            return null;
+        }
+
+        async ensureSymbolSpec(symbol, accountId = null) {
+            const cached = this.getSymbolSpec(symbol, accountId);
+            if (cached) return cached;
+            const targetId = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetId);
+            if (!ep || !ep.url) return null;
+            const cleanSym = String(symbol || '').split(':').pop().trim();
+            if (!cleanSym) return null;
+            try {
+                const accParam = targetId ? `&account_id=${encodeURIComponent(targetId)}` : '';
+                const res = await fetch(`${ep.url}/api/symbol_info?symbol=${encodeURIComponent(cleanSym)}${accParam}`, {
+                    headers: this.getReqHeaders(ep),
+                    signal: AbortSignal.timeout(4000)
+                });
+                if (!res.ok) return null;
+                const info = await res.json();
+                const norm = this._normalizeSymbolSpec(info);
+                if (norm) {
+                    if (!this._symbolSpecMap) this._symbolSpecMap = new Map();
+                    this._symbolSpecMap.set(`${targetId || 'default'}:${cleanSym.toUpperCase()}`, norm);
+                    if (norm.symbol) this._symbolSpecMap.set(`${targetId || 'default'}:${norm.symbol.toUpperCase()}`, norm);
+                    this.notifySymbolSpecListeners();
+                }
+                return norm;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        _applyWebSocketOrdersUpdate(endpointId, rawOrders) {
+            const list = Array.isArray(rawOrders) ? rawOrders : [];
+            const epAccounts = (this.accounts || []).filter(acc => !acc.endpointId || acc.endpointId === endpointId);
+            epAccounts.forEach(acc => {
+                acc.orders = list.filter(o => !o.account_id || String(o.account_id) === String(acc.id));
+            });
+            const curActive = this.getActiveAccount();
+            if (curActive) {
+                const activeEp = this.getEndpointForAccount(curActive.id);
+                if (!activeEp || activeEp.id === endpointId) {
+                    this.orders = list.filter(o => !o.account_id || String(o.account_id) === String(curActive.id));
+                    curActive.orders = this.orders;
+                    this.notifyOrderListeners(this.orders);
+                }
+            } else if (list.length === 0 || epAccounts.length <= 1) {
+                this.orders = list;
+                this.notifyOrderListeners(this.orders);
+            }
+        }
+
+        async fetchOrders(accountId = null) {
+            const targetAcc = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetAcc);
+            if (!ep) return this.orders || [];
+
+            const applyList = (orders) => {
+                const clean = Array.isArray(orders) ? orders : [];
+                if (targetAcc) {
+                    const matched = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+                    if (matched) matched.orders = clean;
+                    if (String(this.activeAccountId) === String(targetAcc)) {
+                        this.orders = clean;
+                        this.notifyOrderListeners(this.orders);
+                    }
+                } else {
+                    this.orders = clean;
+                    this.notifyOrderListeners(this.orders);
+                }
+                return clean;
+            };
+
+            try {
+                const wsRes = await this.wsRequest(ep.id, {
+                    action: 'get_orders',
+                    account_id: targetAcc ? String(targetAcc) : null
+                }, 3000);
+                if (wsRes && wsRes.success && Array.isArray(wsRes.orders)) {
+                    return applyList(wsRes.orders);
+                }
+            } catch (_) {}
+
+            if (ep.url) {
+                try {
+                    const accParam = targetAcc ? `?account_id=${encodeURIComponent(targetAcc)}` : '';
+                    const res = await fetch(`${ep.url}/api/orders${accParam}`, {
+                        headers: this.getReqHeaders(ep)
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        return applyList(data.orders || []);
+                    }
+                } catch (_) {}
+            }
+            return this.orders || [];
+        }
+
+        async modifyPendingOrder({ ticket, price = null, sl = null, tp = null, hideSl = null, hideTp = null, accountId = null }) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                const payload = {
+                    account_id: targetAcc,
+                    ticket: Number(ticket)
+                };
+                if (price !== null && price !== undefined && Number(price) > 0) payload.price = Number(price);
+                if (sl !== null && sl !== undefined && !Number.isNaN(Number(sl))) payload.sl = Number(sl);
+                if (tp !== null && tp !== undefined && !Number.isNaN(Number(tp))) payload.tp = Number(tp);
+                if (hideSl !== null && hideSl !== undefined) payload.hide_sl = Boolean(hideSl);
+                if (hideTp !== null && hideTp !== undefined) payload.hide_tp = Boolean(hideTp);
+
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) wsReady = await this.waitForWebSocketReady(ep.id, 2200);
+                if (wsReady) {
+                    try {
+                        const wsRes = await this.wsRequest(ep.id, { action: 'order_modify_pending', ...payload }, 15000);
+                        if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
+                            this.fetchOrders(targetAcc).catch(() => {});
+                            return wsRes;
+                        }
+                    } catch (_) {}
+                }
+
+                if (!ep.url) return { success: false, error: 'Bridge URL offline' };
+                const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/pending/modify', {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                this.fetchOrders(targetAcc).catch(() => {});
+                return data || { success: false, error: 'Invalid response' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        async cancelPendingOrder({ ticket, accountId = null }) {
+            try {
+                const targetAcc = accountId || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc);
+                if (!ep) return { success: false, error: 'Bridge endpoint offline' };
+
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                let wsReady = Boolean(sock && sock.readyState === WebSocket.OPEN);
+                if (!wsReady) wsReady = await this.waitForWebSocketReady(ep.id, 2200);
+                if (wsReady) {
+                    try {
+                        const wsRes = await this.wsRequest(ep.id, {
+                            action: 'order_cancel',
+                            account_id: targetAcc,
+                            ticket: Number(ticket)
+                        }, 15000);
+                        if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined)) {
+                            if (wsRes.success) {
+                                this.orders = (this.orders || []).filter(o => String(o.ticket) !== String(ticket));
+                                this.notifyOrderListeners(this.orders);
+                            }
+                            this.fetchOrders(targetAcc).catch(() => {});
+                            return wsRes;
+                        }
+                    } catch (_) {}
+                }
+
+                if (!ep.url) return { success: false, error: 'Bridge URL offline' };
+                const res = await this._fetchOrderWithGistRetry(ep, '/api/orders/pending/cancel', {
+                    method: 'POST',
+                    body: JSON.stringify({ account_id: targetAcc, ticket: Number(ticket) })
+                });
+                const data = await res.json();
+                if (data && data.success) {
+                    this.orders = (this.orders || []).filter(o => String(o.ticket) !== String(ticket));
+                    this.notifyOrderListeners(this.orders);
+                }
+                this.fetchOrders(targetAcc).catch(() => {});
+                return data || { success: false, error: 'Invalid response' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
         // --- Multi-Bridge Parallel Broadcast Execution ---
-        async broadcastOrder({ accountIds, symbol, type, baseLots, sl = 0.0, tp = 0.0, entryTimeframe = null }) {
+        async broadcastOrder({ accountIds, symbol, type, orderType = 'market', price = 0.0, baseLots, sl = 0.0, tp = 0.0, entryTimeframe = null }) {
             try {
                 const activeAccountIds = (accountIds || []).filter(id => !this.isAccountPaused(id));
                 if (activeAccountIds.length === 0) {
@@ -5778,6 +6059,12 @@
                 }
 
                 const cleanSym = (symbol || 'EURUSD').split(':').pop();
+                let effectiveType = String(type || 'BUY').toUpperCase();
+                if (orderType === 'limit' && !effectiveType.includes('LIMIT')) {
+                    effectiveType = effectiveType === 'BUY' ? 'BUY_LIMIT' : 'SELL_LIMIT';
+                } else if (orderType === 'stop' && !effectiveType.includes('STOP')) {
+                    effectiveType = effectiveType === 'BUY' ? 'BUY_STOP' : 'SELL_STOP';
+                }
                 const resolvedEntryTf = this._normalizeTfToken(entryTimeframe || this.activeResolution || '');
 
                 // Group deduped accounts by their optimal bridge endpoint
@@ -5802,7 +6089,8 @@
                             action: 'order_broadcast',
                             account_ids: accIds,
                             symbol: cleanSym,
-                            type: type.toUpperCase(),
+                            type: effectiveType,
+                            price: Number(price) || 0.0,
                             base_lots: Number(baseLots),
                             sl: Number(sl) || 0.0,
                             tp: Number(tp) || 0.0,
@@ -5822,7 +6110,8 @@
                                 body: JSON.stringify({
                                     account_ids: accIds,
                                     symbol: cleanSym,
-                                    type: type.toUpperCase(),
+                                    type: effectiveType,
+                                    price: Number(price) || 0.0,
                                     base_lots: Number(baseLots),
                                     sl: Number(sl) || 0.0,
                                     tp: Number(tp) || 0.0,
@@ -6740,6 +7029,27 @@
             const posToSend = customPositions !== null ? customPositions : this.positions;
             this.positionListeners.forEach(cb => {
                 try { cb(posToSend); } catch (_) {}
+            });
+        }
+
+        onOrderUpdate(cb) {
+            if (typeof cb === 'function') this.orderListeners.add(cb);
+        }
+
+        notifyOrderListeners(customOrders = null) {
+            const list = customOrders !== null ? customOrders : this.orders;
+            this.orderListeners.forEach(cb => {
+                try { cb(list); } catch (_) {}
+            });
+        }
+
+        onSymbolSpecUpdate(cb) {
+            if (typeof cb === 'function') this.symbolSpecListeners.add(cb);
+        }
+
+        notifySymbolSpecListeners() {
+            this.symbolSpecListeners.forEach(cb => {
+                try { cb(); } catch (_) {}
             });
         }
 

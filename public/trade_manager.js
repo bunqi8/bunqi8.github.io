@@ -12,7 +12,9 @@
     class TradingEngine {
         constructor() {
             this.adapters = {};
-            this.activeBrokerMode = localStorage.getItem('tv_trading_broker_mode') || 'auto'; // 'auto', 'paper', 'mt5', 'fyers'
+            const savedMode = localStorage.getItem('tv_trading_broker_mode') || 'auto';
+            // Paper trading fallback is disabled for live MT5; coerce stale 'paper' preference back to 'auto'
+            this.activeBrokerMode = (savedMode === 'paper') ? 'auto' : savedMode; // 'auto', 'mt5', 'fyers'
             this.positionListeners = new Set();
             this.initAdapters();
         }
@@ -94,9 +96,17 @@
                     };
                 },
                 getPositions: async () => window.MT5API ? await window.MT5API.fetchPositions() : [],
-                getOrders: async () => [],
-                cancelOrder: async (ticket) => window.MT5API ? await window.MT5API.closePosition({ ticket }) : { success: false },
-                getHistory: async () => [],
+                getOrders: async () => window.MT5API ? await window.MT5API.fetchOrders() : [],
+                modifyOrder: async (params) => window.MT5API ? await window.MT5API.modifyPendingOrder(params || {}) : { success: false, error: 'MT5 API not initialized' },
+                cancelOrder: async (ticketOrParams, accountId = null) => {
+                    if (!window.MT5API) return { success: false, error: 'MT5 API not initialized' };
+                    const ticket = (ticketOrParams && typeof ticketOrParams === 'object') ? ticketOrParams.ticket : ticketOrParams;
+                    const accId = (ticketOrParams && typeof ticketOrParams === 'object') ? (ticketOrParams.accountId || ticketOrParams.account_id || accountId) : accountId;
+                    return await window.MT5API.cancelPendingOrder({ ticket, accountId: accId });
+                },
+                getHistory: async () => window.MT5API ? await window.MT5API.fetchOrderHistory() : [],
+                getSymbolSpec: (symbol, accountId = null) => window.MT5API ? window.MT5API.getSymbolSpec(symbol, accountId) : null,
+                ensureSymbolSpec: async (symbol, accountId = null) => window.MT5API ? await window.MT5API.ensureSymbolSpec(symbol, accountId) : null,
                 placeOrder: async (params) => {
                     if (!window.MT5API) return { success: false, error: 'MT5 API not initialized' };
                     const multiAccounts = Array.from(window.MT5API.multiAccountSelection || []);
@@ -168,6 +178,9 @@
                 },
                 onPositionUpdate: (cb) => {
                     if (window.MT5API) window.MT5API.onPositionUpdate(cb);
+                },
+                onOrderUpdate: (cb) => {
+                    if (window.MT5API && typeof window.MT5API.onOrderUpdate === 'function') window.MT5API.onOrderUpdate(cb);
                 }
             });
 
@@ -233,6 +246,10 @@
         }
 
         setBrokerMode(mode) {
+            if (mode === 'paper') {
+                // Paper trading is deferred until explicitly enabled; keep live routing active
+                return;
+            }
             this.activeBrokerMode = mode;
             try {
                 localStorage.setItem('tv_trading_broker_mode', mode);
@@ -269,11 +286,10 @@
         }
 
         getActiveBrokerKey(symbol = null) {
-            if (this.activeBrokerMode === 'paper') return 'paper';
             if (this.activeBrokerMode === 'mt5') return 'mt5';
             if (this.activeBrokerMode === 'fyers') return 'fyers';
 
-            // 'auto' mode: route by chart market type
+            // 'auto' mode: strictly route to real live broker for chart market (Paper disabled for MT5 live)
             const market = this.getMarketType(symbol);
             if (market === 'indian') {
                 return 'fyers';
@@ -284,7 +300,7 @@
 
         getActiveAdapter(symbol = null) {
             const key = this.getActiveBrokerKey(symbol);
-            return this.adapters[key] || this.adapters['paper'];
+            return this.adapters[key] || this.adapters['mt5'];
         }
 
         isBrokerConnected(symbol = null) {
@@ -467,10 +483,10 @@
             return await adapter.getOrders();
         }
 
-        async cancelOrder(ticket, brokerKey = null) {
+        async cancelOrder(ticketOrParams, brokerKey = null, accountId = null) {
             const adapter = brokerKey ? this.adapters[brokerKey] : this.getActiveAdapter();
-            if (!adapter || typeof adapter.cancelOrder !== 'function') return { success: false };
-            return await adapter.cancelOrder(ticket);
+            if (!adapter || typeof adapter.cancelOrder !== 'function') return { success: false, error: 'Cancel order not supported' };
+            return await adapter.cancelOrder(ticketOrParams, accountId);
         }
 
         async getHistory(brokerKey = null) {

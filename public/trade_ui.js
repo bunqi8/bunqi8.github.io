@@ -81,7 +81,7 @@
             this.limitPrice = 0.0;
             this.stopPrice = 0.0;
             this.priceMode = 'price'; // 'price' or 'offset'
-            this.lots = this.settings.defaultLots || 1.0;
+            this.lots = 0.01;
             this.isExitsExpanded = true;
             this.isExtraSettingsExpanded = false;
             this.timeInForce = 'Week';
@@ -132,6 +132,7 @@
             this.isMouseOverChart = false;
             this._hoveredStealthTarget = null;
             this.positions = [];
+            this.orders = (window.MT5API && Array.isArray(window.MT5API.orders)) ? [...window.MT5API.orders] : [];
             this.nativeLines = new Map(); // Official TradingView line tool adapters
             this.nativeOrderLines = new Map(); // Official TradingView pending order line tool adapters
             this._lineEpoch = 0;
@@ -148,6 +149,7 @@
             window.TradeUIInstance = this;
             window.tradeUIInstance = this;
 
+            this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true, fetchIfMissing: false });
             this.init();
         }
 
@@ -157,13 +159,18 @@
                 oneClickTrading: false,
                 dockMode: 'docked',
                 dockSide: 'right',
-                defaultLots: 1.0,
+                defaultLots: 0.01,
+                symbolLots: {},
                 bottomPanelHeight: 270,
                 soundEnabled: true
             };
             try {
                 const saved = localStorage.getItem('tv_trading_settings_v8');
-                return saved ? Object.assign(defaults, JSON.parse(saved)) : defaults;
+                const merged = saved ? Object.assign(defaults, JSON.parse(saved)) : defaults;
+                if (!merged.symbolLots || typeof merged.symbolLots !== 'object') {
+                    merged.symbolLots = {};
+                }
+                return merged;
             } catch (_) {
                 return defaults;
             }
@@ -209,9 +216,117 @@
                 this.settings.dockMode = this.dockMode;
                 this.settings.dockSide = this.dockSide;
                 this.settings.defaultLots = this.lots;
+                if (!this.settings.symbolLots || typeof this.settings.symbolLots !== 'object') {
+                    this.settings.symbolLots = {};
+                }
                 this.settings.bottomPanelHeight = this.bottomPanelHeight;
                 localStorage.setItem('tv_trading_settings_v8', JSON.stringify(this.settings));
             } catch (_) {}
+        }
+
+        _normalizeSymbolKey(symbol) {
+            const s = String(symbol || this.currentSymbol || '').toUpperCase().trim();
+            return s.includes(':') ? s.split(':').pop().trim() : s;
+        }
+
+        _getSymbolVolumeSpec(symbol = this.currentSymbol) {
+            const clean = this._normalizeSymbolKey(symbol);
+            const isIndian = clean.includes('NIFTY') || clean.includes('BANKNIFTY') || clean.includes('SENSEX') || String(symbol || '').toUpperCase().includes('NSE:');
+            if (!isIndian && window.MT5API && typeof window.MT5API.getSymbolSpec === 'function') {
+                const spec = window.MT5API.getSymbolSpec(symbol);
+                if (spec && spec.min_lot > 0) return spec;
+            }
+            if (isIndian) {
+                return { symbol: clean, min_lot: 1, max_lot: 100000, lot_step: 1, vol_precision: 0 };
+            }
+            return { symbol: clean, min_lot: 0.01, max_lot: 100.0, lot_step: 0.01, vol_precision: 2 };
+        }
+
+        _snapLotsToSpec(rawLots, symbol = this.currentSymbol) {
+            const spec = this._getSymbolVolumeSpec(symbol);
+            const vMin = spec.min_lot || 0.01;
+            const vMax = spec.max_lot || 100.0;
+            const vStep = spec.lot_step || 0.01;
+            const prec = Number.isFinite(spec.vol_precision) ? spec.vol_precision : 2;
+            const parsed = Number(rawLots);
+            if (!Number.isFinite(parsed) || parsed <= 0) return Number(vMin.toFixed(prec));
+            const clamped = Math.max(vMin, Math.min(parsed, vMax));
+            const stepped = Math.round(clamped / vStep) * vStep;
+            const safe = Math.max(vMin, Math.min(vMax, stepped));
+            return Number(safe.toFixed(prec));
+        }
+
+        _formatLotsDisplay(val, symbol = this.currentSymbol) {
+            const spec = this._getSymbolVolumeSpec(symbol);
+            const prec = Number.isFinite(spec.vol_precision) ? spec.vol_precision : 2;
+            const num = Number(val);
+            if (!Number.isFinite(num) || num <= 0) return Number(spec.min_lot || 0.01).toFixed(prec);
+            const fixed = num.toFixed(prec);
+            return fixed.includes('.') ? fixed.replace(/\.?0+$/, (m) => (m.startsWith('.') ? '' : m)) : fixed;
+        }
+
+        _syncDefaultLotsForSymbol(symbol = this.currentSymbol, opts = {}) {
+            const symKey = this._normalizeSymbolKey(symbol);
+            const specMap = (this.settings && this.settings.symbolLots) || {};
+            const hasExplicit = symKey && Object.prototype.hasOwnProperty.call(specMap, symKey) && Number(specMap[symKey]) > 0;
+            const spec = this._getSymbolVolumeSpec(symbol);
+            const desired = hasExplicit ? this._snapLotsToSpec(specMap[symKey], symbol) : this._snapLotsToSpec(spec.min_lot, symbol);
+            if (!opts.onlyIfAuto || !hasExplicit) {
+                this.lots = desired;
+            }
+            if (opts.fetchIfMissing !== false && window.MT5API && typeof window.MT5API.ensureSymbolSpec === 'function' && window.MT5API.isMt5Symbol(symbol)) {
+                const cachedSpec = typeof window.MT5API.getSymbolSpec === 'function' ? window.MT5API.getSymbolSpec(symbol) : null;
+                if (!cachedSpec) {
+                    window.MT5API.ensureSymbolSpec(symbol).then((fetched) => {
+                        if (fetched && this._normalizeSymbolKey(this.currentSymbol) === symKey) {
+                            this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true, fetchIfMissing: false });
+                            this.renderOnChartWidget();
+                            if (this.isOrderTicketOpen) this.renderSideOrderTicket();
+                        }
+                    }).catch(() => {});
+                }
+            }
+            return this.lots;
+        }
+
+        stepLots(deltaSteps) {
+            const spec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const cur = Number(this.lots) || spec.min_lot;
+            const next = this._snapLotsToSpec(cur + (Number(deltaSteps) * (spec.lot_step || 0.01)), this.currentSymbol);
+            this.setLots(next, true);
+        }
+
+        _ensureLiveBrokerReady() {
+            const activeKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol) : 'mt5';
+            if (activeKey === 'mt5') {
+                if (!window.MT5API || !window.MT5API.isConnected || !window.MT5API.getActiveAccount()) {
+                    const msg = 'MT5 terminal is offline — connect your live MT5 account first (Paper auto-fallback is disabled).';
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast(msg, 'error');
+                    }
+                    if (window.MT5UI && typeof window.MT5UI.openConnectModal === 'function') {
+                        try { window.MT5UI.openConnectModal(); } catch (_) {}
+                    }
+                    return false;
+                }
+                const acc = window.MT5API.getActiveAccount();
+                if (acc && window.MT5API.isAccountPaused(acc.id)) {
+                    const msg = `MT5 account #${acc.login || acc.id} is paused (Standby). Resume it in MT5 Fleet to trade live.`;
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast(msg, 'error');
+                    }
+                    return false;
+                }
+            } else if (activeKey === 'fyers') {
+                if (!window.TradingEngine || !window.TradingEngine.isBrokerConnected(this.currentSymbol)) {
+                    const msg = 'Fyers broker session is offline — connect Fyers before placing live orders.';
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast(msg, 'error');
+                    }
+                    return false;
+                }
+            }
+            return true;
         }
 
         _escHtml(val) {
@@ -280,6 +395,7 @@
             if (window.MT5API && Array.isArray(window.MT5API.positions) && window.MT5API.positions.length > 0 && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
                 this.positions = [...window.MT5API.positions];
             }
+            this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true });
 
             // Bind to TradingEngine positions
             if (window.TradingEngine) {
@@ -288,6 +404,29 @@
                     this.syncNativeChartLines();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     this.updateBottomLauncherBadge();
+                });
+            }
+            if (window.MT5API && typeof window.MT5API.onOrderUpdate === 'function') {
+                window.MT5API.onOrderUpdate((orders) => {
+                    this.orders = orders || [];
+                    this.syncNativeChartLines();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                    this.updateBottomLauncherBadge();
+                });
+            }
+            if (window.MT5API && typeof window.MT5API.onSymbolSpecUpdate === 'function') {
+                window.MT5API.onSymbolSpecUpdate(() => {
+                    this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true, fetchIfMissing: false });
+                    this.renderOnChartWidget();
+                    if (this.isOrderTicketOpen) this.renderSideOrderTicket();
+                });
+            }
+            if (window.MT5API && typeof window.MT5API.onAccountUpdate === 'function') {
+                window.MT5API.onAccountUpdate(() => {
+                    this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true });
+                    this.renderOnChartWidget();
+                    if (this.isOrderTicketOpen) this.renderSideOrderTicket();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                 });
             }
             if (window.MT5API && typeof window.MT5API.onDynamicSlUpdate === 'function') {
@@ -435,10 +574,12 @@
                     this.hideKeypad();
                 } else if (e.shiftKey && e.key.toUpperCase() === 'B') {
                     e.preventDefault();
+                    if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('BUY');
                     else this.openOrderTicket('BUY');
                 } else if (e.shiftKey && e.key.toUpperCase() === 'S') {
                     e.preventDefault();
+                    if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('SELL');
                     else this.openOrderTicket('SELL');
                 }
@@ -764,13 +905,17 @@
                     }
                     this.lastLiveCandlePrice = null; // Reset for new symbol so live datafeed populates it
                     this._waitingForDataLoaded = false;
-                    const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(newSym) : 'paper';
+                    const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(newSym) : 'mt5';
+                    this._syncDefaultLotsForSymbol(newSym);
                     if (activeBrokerKey === 'paper' && window.PaperTrading) {
                         this.positions = window.PaperTrading.getPositions();
+                        this.orders = window.PaperTrading.getOrders();
                     } else if (activeBrokerKey === 'mt5' && window.MT5API) {
                         this.positions = Array.isArray(window.MT5API.positions) ? [...window.MT5API.positions] : [];
+                        this.orders = Array.isArray(window.MT5API.orders) ? [...window.MT5API.orders] : [];
                     } else {
                         this.positions = [];
+                        this.orders = [];
                     }
                     this.clearAllNativeChartLines();
                     this.syncNativeChartLines();
@@ -1032,6 +1177,86 @@
                     border-color: #2962ff !important;
                     color: #2962ff !important;
                 }
+                .tv-legend-lot-wrap {
+                    display: inline-flex !important;
+                    align-items: center !important;
+                    height: 34px !important;
+                    margin-left: 5px !important;
+                    border: 1px solid rgba(0,0,0,0.14) !important;
+                    border-radius: 6px !important;
+                    background: #ffffff !important;
+                    overflow: hidden !important;
+                    box-sizing: border-box !important;
+                }
+                .tv-legend-lot-step {
+                    width: 20px !important;
+                    height: 100% !important;
+                    border: none !important;
+                    background: transparent !important;
+                    color: #787b86 !important;
+                    font-size: 13px !important;
+                    font-weight: 700 !important;
+                    cursor: pointer !important;
+                    display: inline-flex !important;
+                    align-items: center !important;
+                    justify-content: center !important;
+                    padding: 0 !important;
+                }
+                .tv-legend-lot-step:hover {
+                    background: #f0f3fa !important;
+                    color: #131722 !important;
+                }
+                .tv-legend-lot-input {
+                    width: 42px !important;
+                    height: 100% !important;
+                    border: none !important;
+                    outline: none !important;
+                    background: transparent !important;
+                    color: #131722 !important;
+                    font-size: 11.5px !important;
+                    font-weight: 700 !important;
+                    text-align: center !important;
+                    font-feature-settings: 'tnum' !important;
+                    padding: 0 2px !important;
+                }
+                .tv-legend-acc-pill {
+                    height: 34px !important;
+                    margin-left: 4px !important;
+                    padding: 0 8px !important;
+                    border-radius: 6px !important;
+                    border: 1px solid rgba(0,0,0,0.14) !important;
+                    background: #ffffff !important;
+                    display: inline-flex !important;
+                    align-items: center !important;
+                    gap: 5px !important;
+                    font-size: 11px !important;
+                    font-weight: 600 !important;
+                    color: #131722 !important;
+                    cursor: pointer !important;
+                    white-space: nowrap !important;
+                    box-sizing: border-box !important;
+                }
+                .tv-legend-acc-pill:hover {
+                    border-color: #2962ff !important;
+                    background: #f8faff !important;
+                }
+                body.theme-dark .tv-legend-lot-wrap,
+                [data-theme="dark"] .tv-legend-lot-wrap,
+                body.theme-dark .tv-legend-acc-pill,
+                [data-theme="dark"] .tv-legend-acc-pill {
+                    background: #1e222d !important;
+                    border-color: #2a2e39 !important;
+                    color: #d1d4dc !important;
+                }
+                body.theme-dark .tv-legend-lot-input,
+                [data-theme="dark"] .tv-legend-lot-input {
+                    color: #d1d4dc !important;
+                }
+                body.theme-dark .tv-legend-lot-step:hover,
+                [data-theme="dark"] .tv-legend-lot-step:hover {
+                    background: #2a2e39 !important;
+                    color: #ffffff !important;
+                }
                 body.theme-dark .tv-legend-icon-btn,
                 [data-theme="dark"] .tv-legend-icon-btn {
                     background: #1e222d !important;
@@ -1214,8 +1439,17 @@
             this.syncPricesWithChart();
 
             const isBrokerConnected = window.TradingEngine ? window.TradingEngine.isBrokerConnected(this.currentSymbol) : false;
+            const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol) : 'mt5';
             const isOneClick = Boolean(this.settings.oneClickTrading);
             const isGlobalStealth = this._isGlobalStealthEnabled();
+            const volSpec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const activeMt5Acc = (activeBrokerKey === 'mt5' && window.MT5API) ? window.MT5API.getActiveAccount() : null;
+            const multiAccCount = (activeBrokerKey === 'mt5' && window.MT5API && window.MT5API.multiAccountSelection) ? window.MT5API.multiAccountSelection.size : 0;
+            const accBadgeLabel = activeBrokerKey === 'mt5'
+                ? (multiAccCount > 1
+                    ? `Fleet ×${multiAccCount}`
+                    : (activeMt5Acc ? (activeMt5Acc.nickname || activeMt5Acc.broker || activeMt5Acc.server || `MT5 #${activeMt5Acc.login || ''}`).slice(0, 14) : 'MT5 Offline'))
+                : (isBrokerConnected ? activeBrokerKey.toUpperCase() : 'Offline');
 
             const spreadPoints = this.getSpreadFormatted();
             const bidFormatted = this.formatPrice(this.currentBid);
@@ -1224,17 +1458,25 @@
             const curConnectedAttr = widget.getAttribute('data-connected');
             const curOneClickAttr = widget.getAttribute('data-oneclick');
             const curStealthAttr = widget.getAttribute('data-stealth');
-            const needsFullRebuild = curConnectedAttr !== String(isBrokerConnected) || curOneClickAttr !== String(isOneClick) || curStealthAttr !== String(isGlobalStealth);
+            const curAccAttr = widget.getAttribute('data-acc');
+            const needsFullRebuild = curConnectedAttr !== String(isBrokerConnected)
+                || curOneClickAttr !== String(isOneClick)
+                || curStealthAttr !== String(isGlobalStealth)
+                || curAccAttr !== accBadgeLabel;
 
             if (!needsFullRebuild) {
                 const bidDisp = widget.querySelector('#tv-native-bid-disp');
                 const askDisp = widget.querySelector('#tv-native-ask-disp');
                 const spreadDisp = widget.querySelector('#tv-native-spread-disp');
+                const lotInput = widget.querySelector('#tv-native-lot-input');
 
                 if (bidDisp && askDisp && spreadDisp) {
                     bidDisp.innerHTML = this.formatPipPriceHtml(this.currentBid);
                     askDisp.innerHTML = this.formatPipPriceHtml(this.currentAsk);
                     spreadDisp.innerText = spreadPoints;
+                    if (lotInput && (!iframeDoc || iframeDoc.activeElement !== lotInput)) {
+                        lotInput.value = String(this.lots);
+                    }
                     const btnInstant = widget.querySelector('#tv-native-btn-instant');
                     const btnStealth = widget.querySelector('#tv-native-btn-stealth');
                     const btnTicket = widget.querySelector('#tv-native-btn-ticket');
@@ -1256,6 +1498,7 @@
             widget.setAttribute('data-connected', String(isBrokerConnected));
             widget.setAttribute('data-oneclick', String(isOneClick));
             widget.setAttribute('data-stealth', String(isGlobalStealth));
+            widget.setAttribute('data-acc', accBadgeLabel);
 
             // Solid Filled when connected, Outlined when disconnected
             const sellTextColor = isBrokerConnected ? '#ffffff' : '#f23645';
@@ -1285,6 +1528,13 @@
                     </span>
                 </button>
 
+                <!-- LOT SIZE STEPPER (Native MT5 min_lot / lot_step) -->
+                <div class="tv-legend-lot-wrap" title="Order Volume (Min ${volSpec.min_lot}, Step ${volSpec.lot_step})">
+                    <button id="tv-native-lot-dec" type="button" class="tv-legend-lot-step" title="Decrease by ${volSpec.lot_step}">−</button>
+                    <input id="tv-native-lot-input" type="text" class="tv-legend-lot-input" value="${this.lots}" aria-label="Order Lots">
+                    <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
+                </div>
+
                 <!-- MINIMAL QUICK ACTIONS (Instant Toggle, Global Stealth Toggle & Order Ticket Toggle) -->
                 <div class="tv-legend-actions-wrap">
                     <!-- Instant Orders (1-Click) Toggle Button -->
@@ -1304,13 +1554,19 @@
                     </button>
 
                     <!-- Order Ticket Panel Open Button -->
-                    <button id="tv-native-btn-ticket" type="button" class="tv-legend-icon-btn ${this.isOrderTicketOpen ? 'tv-legend-icon-btn-active' : ''}" title="Order Panel">
+                    <button id="tv-native-btn-ticket" type="button" class="tv-legend-icon-btn ${this.isOrderTicketOpen ? 'tv-legend-icon-btn-active' : ''}" title="Order Panel (Market / Limit / Stop)">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="3" y="3" width="18" height="18" rx="3" ry="3"/>
                             <line x1="15" y1="3" x2="15" y2="21"/>
                         </svg>
                     </button>
                 </div>
+
+                <!-- LIVE BROKER ACCOUNT PILL -->
+                <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Connected live execution account (click to switch)' : 'MT5 Offline — click to connect'}">
+                    <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
+                    <span>${this._escHtml(accBadgeLabel)}</span>
+                </button>
 
                 <!-- Floating Tooltip Container -->
                 <div id="${this.tooltipId}" class="tv-legend-tooltip"></div>
@@ -1325,6 +1581,10 @@
             const btnInstant = widget.querySelector('#tv-native-btn-instant');
             const btnStealth = widget.querySelector('#tv-native-btn-stealth');
             const btnTicket = widget.querySelector('#tv-native-btn-ticket');
+            const btnLotDec = widget.querySelector('#tv-native-lot-dec');
+            const btnLotInc = widget.querySelector('#tv-native-lot-inc');
+            const lotInput = widget.querySelector('#tv-native-lot-input');
+            const accPill = widget.querySelector('#tv-native-acc-pill');
             const tooltip = widget.querySelector('#' + this.tooltipId);
 
             const showTooltip = (targetEl, text, hotkey) => {
@@ -1348,38 +1608,60 @@
             };
 
             if (btnSell) {
-                btnSell.onmouseenter = () => showTooltip(btnSell, this.settings.oneClickTrading ? 'Sell Market (Instant Order)' : 'Sell (Open Ticket)', 'Shift S');
+                btnSell.onmouseenter = () => showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Instant)` : 'Sell (Open Ticket)', 'Shift S');
                 btnSell.onmouseleave = hideTooltip;
                 btnSell.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
-                    if (!isBrokerConnected) {
-                        if (window.TradingEngine) {
-                            window.TradingEngine.setBrokerMode('paper');
-                            this.renderOnChartWidget();
-                            if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                        }
-                    }
+                    if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('SELL');
                     else this.openOrderTicket('SELL');
                 };
             }
 
             if (btnBuy) {
-                btnBuy.onmouseenter = () => showTooltip(btnBuy, this.settings.oneClickTrading ? 'Buy Market (Instant Order)' : 'Buy (Open Ticket)', 'Shift B');
+                btnBuy.onmouseenter = () => showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Instant)` : 'Buy (Open Ticket)', 'Shift B');
                 btnBuy.onmouseleave = hideTooltip;
                 btnBuy.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
-                    if (!isBrokerConnected) {
-                        if (window.TradingEngine) {
-                            window.TradingEngine.setBrokerMode('paper');
-                            this.renderOnChartWidget();
-                            if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                        }
-                    }
+                    if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('BUY');
                     else this.openOrderTicket('BUY');
+                };
+            }
+
+            if (btnLotDec) {
+                btnLotDec.onclick = (e) => {
+                    e.stopPropagation();
+                    this.stepLots(-1);
+                };
+            }
+            if (btnLotInc) {
+                btnLotInc.onclick = (e) => {
+                    e.stopPropagation();
+                    this.stepLots(1);
+                };
+            }
+            if (lotInput) {
+                lotInput.onclick = (e) => e.stopPropagation();
+                lotInput.onchange = (e) => {
+                    const snapped = this._snapLotsToSpec(parseFloat(e.target.value), this.currentSymbol);
+                    this.setLots(snapped, true);
+                    lotInput.value = String(this.lots);
+                };
+                lotInput.onkeydown = (e) => {
+                    if (e.key === 'Enter') {
+                        lotInput.blur();
+                    }
+                };
+            }
+            if (accPill) {
+                accPill.onclick = (e) => {
+                    e.stopPropagation();
+                    if (window.MT5UI && typeof window.MT5UI.openConnectModal === 'function') {
+                        window.MT5UI.openConnectModal();
+                    }
                 };
             }
 
@@ -2428,12 +2710,13 @@
             }
 
             // Synchronize active pending order lines (Limit / Stop)
-            const allOrders = (window.PaperTrading && activeBrokerKey === 'paper') 
-                ? window.PaperTrading.getOrders() 
-                : [];
+            const allOrders = (activeBrokerKey === 'mt5' && window.MT5API)
+                ? (Array.isArray(window.MT5API.orders) ? window.MT5API.orders : (this.orders || []))
+                : ((window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getOrders() : []);
             const symOrders = (allOrders || []).filter(o => {
                 const oSym = (o.symbol || '').split(':').pop().toUpperCase().trim();
-                return oSym === currentSym && (o.status === 'working' || !o.status);
+                const statusLower = String(o.status || 'working').toLowerCase();
+                return oSym === currentSym && (statusLower === 'working' || !o.status);
             });
             const activeOrderTickets = new Set(symOrders.map(o => o.ticket));
 
@@ -5408,7 +5691,7 @@
                 const t0 = Date.now();
                 let res = null;
                 if (window.TradingEngine) {
-                    res = await window.TradingEngine.cancelOrder(ord.ticket);
+                    res = await window.TradingEngine.cancelOrder({ ticket: ord.ticket, accountId: ord.account_id });
                 } else if (window.PaperTrading) {
                     res = await window.PaperTrading.cancelOrder(ord.ticket);
                 }
@@ -8228,7 +8511,8 @@
             if (!line) return;
             const isBuy = (ord.type || '').toUpperCase().includes('BUY');
             const ordPrice = Number(ord.price);
-            const ordText = (ord.type || 'LIMIT').replace('_', ' ');
+            const rawKind = ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT');
+            const ordText = String(rawKind).replace('_', ' ');
 
             if (!data.configured) {
                 data.configured = true;
@@ -8242,12 +8526,20 @@
                     .setModifyTooltip("Drag to adjust Order Price")
                     .setCancellable(true)
                     .setEditable(true)
-                    .onMove(() => {
+                    .onMove(async () => {
                         const newPrice = line.getPrice();
                         if (newPrice && newPrice > 0) {
-                            const p = Number(newPrice.toFixed(2));
+                            const p = this._roundTargetPrice(newPrice, ord.symbol || this.currentSymbol) || Number(newPrice.toFixed(this._getSymbolDecimals(ord.symbol || this.currentSymbol)));
                             if (window.TradingEngine) {
-                                window.TradingEngine.modifyOrder({ ticket: ord.ticket, price: p });
+                                const res = await window.TradingEngine.modifyOrder({ ticket: ord.ticket, price: p, accountId: ord.account_id });
+                                if (res && res.success === false) {
+                                    if (window.FyersAPI && window.FyersAPI.showToast) {
+                                        window.FyersAPI.showToast(`Modify order #${ord.ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                                    }
+                                    try { line.setPrice(ordPrice); } catch (_) {}
+                                } else {
+                                    data.lastPrice = p;
+                                }
                             } else if (window.PaperTrading) {
                                 window.PaperTrading.modifyOrder({ ticket: ord.ticket, price: p });
                             }
@@ -10161,15 +10453,27 @@
                     e.stopPropagation();
                     const p = parseFloat(cell.getAttribute('data-price'));
                     if (isNaN(p)) return;
-                    const orderType = p < this.currentBid ? 'limit' : 'stop';
+                    const orderType = p < this.currentAsk ? 'limit' : 'stop';
                     if (this.settings.oneClickTrading) {
+                        if (!this._ensureLiveBrokerReady()) return;
                         if (window.TradingEngine) {
                             window.TradingEngine.placeOrder({
                                 symbol: this.currentSymbol,
-                                side: 'BUY',
+                                type: 'BUY',
                                 orderType: orderType,
                                 price: p,
-                                lots: this.lots
+                                lots: this.lots,
+                                entryTimeframe: this._getActiveChartResolution()
+                            }).then(res => {
+                                if (res && res.success) {
+                                    this.playExecutionSound();
+                                    if (window.FyersAPI && window.FyersAPI.showToast) {
+                                        window.FyersAPI.showToast(`✓ BUY ${orderType.toUpperCase()} ${this.lots} ${this.currentSymbol} @ ${this.formatPrice(p)}`, 'success');
+                                    }
+                                    this.syncNativeChartLines();
+                                } else if (window.FyersAPI && window.FyersAPI.showToast) {
+                                    window.FyersAPI.showToast(`Order failed: ${(res && res.error) || 'Rejected'}`, 'error');
+                                }
                             });
                         }
                     } else {
@@ -10187,15 +10491,27 @@
                     e.stopPropagation();
                     const p = parseFloat(cell.getAttribute('data-price'));
                     if (isNaN(p)) return;
-                    const orderType = p > this.currentAsk ? 'limit' : 'stop';
+                    const orderType = p > this.currentBid ? 'limit' : 'stop';
                     if (this.settings.oneClickTrading) {
+                        if (!this._ensureLiveBrokerReady()) return;
                         if (window.TradingEngine) {
                             window.TradingEngine.placeOrder({
                                 symbol: this.currentSymbol,
-                                side: 'SELL',
+                                type: 'SELL',
                                 orderType: orderType,
                                 price: p,
-                                lots: this.lots
+                                lots: this.lots,
+                                entryTimeframe: this._getActiveChartResolution()
+                            }).then(res => {
+                                if (res && res.success) {
+                                    this.playExecutionSound();
+                                    if (window.FyersAPI && window.FyersAPI.showToast) {
+                                        window.FyersAPI.showToast(`✓ SELL ${orderType.toUpperCase()} ${this.lots} ${this.currentSymbol} @ ${this.formatPrice(p)}`, 'success');
+                                    }
+                                    this.syncNativeChartLines();
+                                } else if (window.FyersAPI && window.FyersAPI.showToast) {
+                                    window.FyersAPI.showToast(`Order failed: ${(res && res.error) || 'Rejected'}`, 'error');
+                                }
                             });
                         }
                     } else {
@@ -10293,14 +10609,11 @@
             panel.querySelectorAll('.tv-ticket-preset-chip').forEach(chip => {
                 chip.onclick = (e) => {
                     e.stopPropagation();
-                    const qty = parseFloat(e.currentTarget.getAttribute('data-qty')) || 1.0;
-                    this.lots = qty;
-                    this.settings.defaultLots = qty;
-                    this.saveSettings();
+                    const rawQty = parseFloat(e.currentTarget.getAttribute('data-qty'));
+                    const qty = this._snapLotsToSpec(rawQty, this.currentSymbol);
+                    this.setLots(qty, true);
                     const unitsIn = panel.querySelector('#tv-ticket-units-in');
-                    if (unitsIn) unitsIn.value = qty;
-                    this.updateFinancialSummary();
-                    this.updateTicketButtonSummary();
+                    if (unitsIn) unitsIn.value = this.lots;
                     if (presetsPop) presetsPop.style.display = 'none';
                 };
             });
@@ -10425,13 +10738,23 @@
             const unitsIn = panel.querySelector('#tv-ticket-units-in');
             if (unitsIn) {
                 unitsIn.oninput = (e) => {
-                    const val = Math.max(0.001, parseFloat(e.target.value) || 1.0);
-                    this.lots = val;
-                    this.settings.defaultLots = val;
+                    const parsed = parseFloat(e.target.value);
+                    if (!Number.isFinite(parsed) || parsed <= 0) return;
+                    const snapped = this._snapLotsToSpec(parsed, this.currentSymbol);
+                    this.lots = snapped;
+                    if (!this.settings.symbolLots) this.settings.symbolLots = {};
+                    this.settings.symbolLots[this._normalizeSymbolKey(this.currentSymbol)] = snapped;
+                    this.saveSettings();
                     this.updateFinancialSummary();
                     this.updateTicketButtonSummary();
+                    this.renderOnChartWidget();
                     const equivVal = panel.querySelector('#tv-ticket-units-equiv-val');
                     if (equivVal) equivVal.innerText = `${this.calculateRequiredMarginUSD()} USD`;
+                };
+                unitsIn.onblur = () => {
+                    const snapped = this._snapLotsToSpec(parseFloat(unitsIn.value), this.currentSymbol);
+                    this.setLots(snapped, true);
+                    unitsIn.value = String(this.lots);
                 };
             }
 
@@ -10449,10 +10772,8 @@
                         multiplier = 100;
                     }
                     const calculatedLots = (usdVal * 50) / (refPrice * multiplier);
-                    this.lots = Math.max(0.001, Math.round(calculatedLots * 100) / 100);
-                    this.settings.defaultLots = this.lots;
-                    this.updateFinancialSummary();
-                    this.updateTicketButtonSummary();
+                    const snapped = this._snapLotsToSpec(calculatedLots, this.currentSymbol);
+                    this.setLots(snapped, true);
                     const equivVal = panel.querySelector('#tv-ticket-units-equiv-val');
                     if (equivVal) equivVal.innerText = `${this.lots} unit`;
                 };
@@ -10914,11 +11235,9 @@
 
         getExecuteButtonTitle(isBuy) {
             const action = isBuy ? 'Buy' : 'Sell';
-            if (this.orderType === 'market') return action;
-            if (this.orderType === 'limit') return action;
-            if (this.orderType === 'stop') {
-                return this.currentSymbol.includes('NIFTY') ? `${action} Stop` : action;
-            }
+            if (this.orderType === 'market') return `${action} Market`;
+            if (this.orderType === 'limit') return `${action} Limit`;
+            if (this.orderType === 'stop') return `${action} Stop`;
             return action;
         }
 
@@ -10926,18 +11245,16 @@
             const refPrice = this.orderType === 'market' 
                 ? (isBuy ? askFormatted : bidFormatted)
                 : (this.limitPrice ? this.formatPrice(this.limitPrice) : (isBuy ? askFormatted : bidFormatted));
-            
+            const cleanSym = this._normalizeSymbolKey(displaySymbol);
+            const side = isBuy ? 'BUY' : 'SELL';
             if (this.orderType === 'market') {
-                return `${this.lots} ${displaySymbol} MARKET`;
+                return `${this.lots} ${cleanSym} @ ${refPrice} MKT`;
             } else if (this.orderType === 'limit') {
-                return `${this.lots} ${displaySymbol} @ ${refPrice} LIMIT`;
+                return `${this.lots} ${cleanSym} @ ${refPrice} ${side} LIMIT`;
             } else if (this.orderType === 'stop') {
-                if (this.currentSymbol.includes('NIFTY')) {
-                    return `${this.lots} ${displaySymbol} @ ${refPrice}`;
-                }
-                return `${this.lots} ${displaySymbol} @ ${refPrice} STOP`;
+                return `${this.lots} ${cleanSym} @ ${refPrice} ${side} STOP`;
             }
-            return `${this.lots} ${displaySymbol} @ ${refPrice}`;
+            return `${this.lots} ${cleanSym} @ ${refPrice}`;
         }
 
         updateTicketButtonSummary() {
@@ -11019,8 +11336,12 @@
                 currency: 'USD'
             };
 
-            const curPositions = (window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getPositions() : (this.positions || []);
-            const curOrders = (window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getOrders() : [];
+            const curPositions = (window.PaperTrading && activeBrokerKey === 'paper')
+                ? window.PaperTrading.getPositions()
+                : (this.positions || []);
+            const curOrders = (activeBrokerKey === 'mt5' && window.MT5API)
+                ? (Array.isArray(window.MT5API.orders) ? window.MT5API.orders : (this.orders || []))
+                : ((window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getOrders() : []);
             const history = (window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getHistory() : [];
 
             // Calculate live KPIs
@@ -11470,36 +11791,42 @@
                     </thead>
                     <tbody>
                         ${curOrders.map(o => {
-                            const isBuy = o.type === 'BUY';
+                            const isBuy = String(o.type || '').toUpperCase().includes('BUY');
                             const sideColor = isBuy ? '#2962ff' : '#f23645';
                             const status = o.status || 'Working';
                             const statusColor = status === 'Filled' ? '#089981' : (status === 'Working' ? '#2962ff' : '#787b86');
-                            const symFormatted = o.symbol.includes(':') ? o.symbol : `OANDA:${o.symbol}`;
+                            const symFormatted = o.symbol.includes(':') ? o.symbol : `MT5:${o.symbol}`;
+                            const ordTypeLabel = (o.mt5_type || (o.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(o.orderType).toUpperCase()}` : 'LIMIT')).replace('_', ' ');
+                            const placedStr = o.time || (o.open_time ? new Date(Number(o.open_time)).toLocaleString() : '—');
+                            const expStr = o.expiration && Number(o.expiration) > 0 ? new Date(Number(o.expiration)).toLocaleString() : 'GTC';
+                            const isLimitKind = String(ordTypeLabel).includes('LIMIT');
+                            const limitPxCell = isLimitKind ? (o.price || '—') : '—';
+                            const stopPxCell = !isLimitKind ? (o.price || '—') : '—';
 
                             return `
                                 <tr style="height: 38px; border-bottom: 1px solid #f0f3fa; transition: background 0.1s;">
                                     <td style="padding: 0 16px;">
                                         <div style="display: flex; align-items: center; gap: 6px;">
-                                            <div style="width: 16px; height: 16px; border-radius: 50%; background: #f59e0b; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">O</div>
+                                            <div style="width: 16px; height: 16px; border-radius: 50%; background: #2962ff; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 8.5px; font-weight: 800;">M</div>
                                             <span style="background: #2962ff; color: #ffffff; font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 3px; letter-spacing: 0.3px;">${symFormatted}</span>
                                         </div>
                                     </td>
                                     <td style="padding: 0 12px; color: ${sideColor}; font-weight: 600;">${isBuy ? 'Buy' : 'Sell'}</td>
-                                    <td style="padding: 0 12px; color: ${theme.text}; font-weight: 500;">${o.orderType ? o.orderType.toUpperCase() : 'LIMIT'}</td>
+                                    <td style="padding: 0 12px; color: ${theme.text}; font-weight: 500;">${ordTypeLabel}</td>
                                     <td style="padding: 0 12px; text-align: right; font-weight: 600; color: ${theme.text};">${o.lots}</td>
-                                    <td style="padding: 0 12px; text-align: right; color: ${theme.text};">${o.price || '—'}</td>
-                                    <td style="padding: 0 12px; text-align: right; color: ${theme.textMuted};">—</td>
+                                    <td style="padding: 0 12px; text-align: right; color: ${theme.text};">${limitPxCell}</td>
+                                    <td style="padding: 0 12px; text-align: right; color: ${theme.text};">${stopPxCell}</td>
                                     <td style="padding: 0 12px; text-align: right; color: ${theme.text};">${o.fillPrice || '—'}</td>
-                                    <td style="padding: 0 12px; text-align: right; color: ${theme.textMuted};">${o.tp || '—'}</td>
-                                    <td style="padding: 0 12px; text-align: right; color: ${theme.textMuted};">${o.sl || '—'}</td>
-                                    <td style="padding: 0 12px; color: ${theme.textMuted};">—</td>
+                                    <td style="padding: 0 12px; text-align: right; color: ${theme.textMuted};">${o.tp && Number(o.tp) > 0 ? o.tp : '—'}${o.hide_tp ? ' 🥷' : ''}</td>
+                                    <td style="padding: 0 12px; text-align: right; color: ${theme.textMuted};">${o.sl && Number(o.sl) > 0 ? o.sl : '—'}${o.hide_sl ? ' 🥷' : ''}</td>
+                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${o.comment || '—'}</td>
                                     <td style="padding: 0 12px; font-weight: 600; color: ${statusColor};">${status}</td>
-                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${o.time || '2026-10-22 03:17:09'}</td>
-                                    <td style="padding: 0 12px; color: ${theme.textMuted}; font-family: monospace;">${o.ticket || '3703008190'}</td>
+                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${placedStr}</td>
+                                    <td style="padding: 0 12px; color: ${theme.textMuted}; font-family: monospace;">${o.ticket || '—'}</td>
                                     <td style="padding: 0 12px; color: ${theme.textMuted};">—</td>
-                                    <td style="padding: 0 12px; color: ${theme.textMuted};">2026-11-22 03:17:09</td>
+                                    <td style="padding: 0 12px; color: ${theme.textMuted};">${expStr}</td>
                                     <td style="padding: 0 16px; text-align: center;">
-                                        <button type="button" class="tv-btn-ord-cancel" data-ticket="${o.ticket}" title="Cancel Order" style="background: transparent; border: none; color: #f23645; cursor: pointer; padding: 2px;">
+                                        <button type="button" class="tv-btn-ord-cancel" data-ticket="${o.ticket}" data-account="${o.account_id || ''}" title="Cancel Pending Order" style="background: transparent; border: none; color: #f23645; cursor: pointer; padding: 2px;">
                                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
                                         </button>
                                     </td>
@@ -11845,11 +12172,21 @@
 
             // Order cancel buttons
             panel.querySelectorAll('.tv-btn-ord-cancel').forEach(btn => {
-                btn.onclick = (e) => {
+                btn.onclick = async () => {
                     const ticket = parseInt(btn.getAttribute('data-ticket'), 10);
+                    const accountId = btn.getAttribute('data-account') || null;
                     if (window.TradingEngine) {
-                        window.TradingEngine.cancelOrder(ticket);
-                        this.logActivity('Order Cancelled', `Order #${ticket} cancelled`);
+                        const res = await window.TradingEngine.cancelOrder({ ticket, accountId });
+                        if (res && res.success === false) {
+                            if (window.FyersAPI && window.FyersAPI.showToast) {
+                                window.FyersAPI.showToast(`Cancel order #${ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                            }
+                        } else {
+                            this.logActivity('Order Cancelled', `Order #${ticket} cancelled`);
+                            if (window.FyersAPI && window.FyersAPI.showToast) {
+                                window.FyersAPI.showToast(`Order #${ticket} cancelled`, 'info');
+                            }
+                        }
                         this.syncNativeChartLines();
                         this.renderBottomTradingPanel();
                     }
@@ -12163,9 +12500,11 @@
         // 9. ORDER EXECUTION & PRICING HELPERS
         // ==========================================
         executeInstantOrder(side) {
+            if (!this._ensureLiveBrokerReady()) return;
             this.syncPricesWithChart();
             const price = side === 'BUY' ? this.currentAsk : this.currentBid;
-            const lots = this.lots || 1.0;
+            const spec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
 
             const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
             let iframeDoc = null;
@@ -12188,7 +12527,8 @@
                     if (res && res.success) {
                         this.playExecutionSound();
                         const brokerName = window.TradingEngine.getActiveAdapter(this.currentSymbol).name;
-                        let msg = `✓ [${brokerName}] 1-Click ${side} ${lots} ${this.currentSymbol} filled @ ${price}!`;
+                        const fillPx = res.price ? this.formatPrice(res.price) : this.formatPrice(price);
+                        let msg = `✓ [${brokerName}] 1-Click ${side} ${lots} ${this.currentSymbol} filled @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
                         if (res.total_accounts && res.total_accounts > 1) {
                             msg = `✓ [Fleet Multi-Copy] Filled on ${res.successful_orders}/${res.total_accounts} accounts`;
                             if (res.skipped_orders > 0) {
@@ -12204,19 +12544,25 @@
                         if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     } else {
                         const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Connection or Margin Error');
-                        alert(`Order Notice: ${errMsg}`);
+                        if (window.FyersAPI && window.FyersAPI.showToast) {
+                            window.FyersAPI.showToast(`Order Rejected: ${errMsg}`, 'error');
+                        } else {
+                            alert(`Order Notice: ${errMsg}`);
+                        }
                     }
                 });
             }
         }
 
         async executeTicketOrder() {
+            if (!this._ensureLiveBrokerReady()) return;
             const btn = document.getElementById('tv-ticket-btn-execute');
             if (btn) btn.style.opacity = '0.7';
 
             this.syncPricesWithChart();
             const type = this.selectedSide;
-            const lots = this.lots || 1.0;
+            const spec = this._getSymbolVolumeSpec(this.currentSymbol);
+            const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
             const isBuy = type === 'BUY';
             const price = this.orderType === 'market' 
                 ? (isBuy ? this.currentAsk : this.currentBid)
@@ -12249,7 +12595,9 @@
 
             if (res && res.success) {
                 this.playExecutionSound();
-                let msg = `✓ [${brokerName}] ${type} ${lots} ${this.currentSymbol} ${this.orderType.toUpperCase()} submitted!`;
+                const ordLabel = (res.order_type || `${type}${this.orderType === 'market' ? '' : '_' + this.orderType.toUpperCase()}`).replace('_', ' ');
+                const fillPx = res.price ? this.formatPrice(res.price) : this.formatPrice(price);
+                let msg = `✓ [${brokerName}] ${ordLabel} ${lots} ${this.currentSymbol} @ ${fillPx}${res.ticket ? ` (#${res.ticket})` : ''}`;
                 if (res.total_accounts && res.total_accounts > 1) {
                     msg = `✓ [Fleet Multi-Copy] Filled on ${res.successful_orders}/${res.total_accounts} accounts`;
                     if (res.skipped_orders > 0) {
@@ -12257,7 +12605,7 @@
                         msg += ` (${res.skipped_orders} skipped: ${skipReasons})`;
                     }
                 }
-                this.logActivity('Order Submitted', msg, brokerName);
+                this.logActivity(res.pending ? 'Pending Order Placed' : 'Order Submitted', msg, brokerName);
                 if (window.FyersAPI && window.FyersAPI.showToast) {
                     window.FyersAPI.showToast(msg, 'success');
                 }
@@ -12265,7 +12613,12 @@
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
             } else {
                 const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Execution rejected by broker');
-                alert(`Order Execution Notice: ${errMsg}`);
+                this.logActivity('Order Rejected', `${type} ${lots} ${this.currentSymbol}: ${errMsg}`, brokerName, 'Failed');
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Order Rejected: ${errMsg}`, 'error');
+                } else {
+                    alert(`Order Execution Notice: ${errMsg}`);
+                }
             }
         }
 
@@ -12845,13 +13198,21 @@
             }
         }
 
-        setLots(val) {
-            this.lots = val;
-            this.settings.defaultLots = val;
+        setLots(val, userExplicit = false) {
+            const snapped = this._snapLotsToSpec(val, this.currentSymbol);
+            this.lots = snapped;
+            this.settings.defaultLots = snapped;
+            if (userExplicit) {
+                if (!this.settings.symbolLots || typeof this.settings.symbolLots !== 'object') {
+                    this.settings.symbolLots = {};
+                }
+                this.settings.symbolLots[this._normalizeSymbolKey(this.currentSymbol)] = snapped;
+            }
             this.saveSettings();
 
             const unitsIn = document.getElementById('tv-ticket-units-in');
             if (unitsIn) unitsIn.value = this.lots;
+            this.renderOnChartWidget();
             this.updateFinancialSummary();
             this.updateTicketButtonSummary();
         }
