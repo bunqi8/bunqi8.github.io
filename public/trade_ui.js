@@ -135,6 +135,8 @@
             this.orders = (window.MT5API && Array.isArray(window.MT5API.orders)) ? [...window.MT5API.orders] : [];
             this.nativeLines = new Map(); // Official TradingView line tool adapters
             this.nativeOrderLines = new Map(); // Official TradingView pending order line tool adapters
+            this._hoverPreview = null;
+            this._hoverPreviewEpoch = 0;
             this._lineEpoch = 0;
             this._symbolDailyMeta = new Map();
             this._lastDocTitle = '';
@@ -762,6 +764,7 @@
 
             // Always update browser tab title even when tab is in the background
             this._scheduleDocumentTitleUpdate();
+            this._updateOrderHoverPreview();
 
             this.schedulePriceUiUpdate();
         }
@@ -1608,11 +1611,18 @@
             };
 
             if (btnSell) {
-                btnSell.onmouseenter = () => showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Instant)` : 'Sell (Open Ticket)', 'Shift S');
-                btnSell.onmouseleave = hideTooltip;
+                btnSell.onmouseenter = () => {
+                    showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Instant)` : 'Sell (Open Ticket)', 'Shift S');
+                    this._showOrderHoverPreview({ side: 'SELL', orderType: 'market' });
+                };
+                btnSell.onmouseleave = () => {
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                };
                 btnSell.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
+                    this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('SELL');
                     else this.openOrderTicket('SELL');
@@ -1620,11 +1630,18 @@
             }
 
             if (btnBuy) {
-                btnBuy.onmouseenter = () => showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Instant)` : 'Buy (Open Ticket)', 'Shift B');
-                btnBuy.onmouseleave = hideTooltip;
+                btnBuy.onmouseenter = () => {
+                    showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Instant)` : 'Buy (Open Ticket)', 'Shift B');
+                    this._showOrderHoverPreview({ side: 'BUY', orderType: 'market' });
+                };
+                btnBuy.onmouseleave = () => {
+                    hideTooltip();
+                    this._hideOrderHoverPreview();
+                };
                 btnBuy.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
+                    this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
                     if (this.settings.oneClickTrading) this.executeInstantOrder('BUY');
                     else this.openOrderTicket('BUY');
@@ -8630,7 +8647,116 @@
             } catch (_) {}
         }
 
+        _resolveHoverPreviewValues(spec = {}) {
+            const side = String(spec.side || this.selectedSide || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+            const isBuy = side === 'BUY';
+            const mode = String(spec.orderType || 'market').toLowerCase();
+            const isMarket = mode === 'market';
+            const rawPx = isMarket
+                ? (isBuy ? Number(this.currentAsk) : Number(this.currentBid))
+                : (Number(spec.price || this.limitPrice) || (isBuy ? Number(this.currentAsk) : Number(this.currentBid)));
+            if (!(rawPx > 0)) return null;
+            const lots = Number(this.lots) || this._getSymbolVolumeSpec(this.currentSymbol).min_lot || 0.01;
+            const formattedPx = this.formatPrice(rawPx);
+            const tag = isMarket
+                ? (this.settings.oneClickTrading ? 'MKT · 1-Click' : 'MKT Preview')
+                : `${mode.toUpperCase()} Preview`;
+            return {
+                side,
+                isBuy,
+                mode,
+                price: rawPx,
+                lots,
+                text: `${side} ${tag} @ ${formattedPx}`
+            };
+        }
+
+        _showOrderHoverPreview(spec = {}) {
+            try {
+                if (!window.tvWidget) return;
+                const chart = window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart();
+                if (!chart || typeof chart.createOrderLine !== 'function' || !this.isChartReadyForTradingPrimitives(chart)) return;
+
+                const vals = this._resolveHoverPreviewValues(spec);
+                if (!vals) return;
+
+                if (this._hoverPreview && this._hoverPreview.line && !this._hoverPreview.creating) {
+                    this._hoverPreview.spec = { ...spec, side: vals.side, orderType: vals.mode };
+                    this._updateOrderHoverPreview();
+                    return;
+                }
+
+                const epoch = ++this._hoverPreviewEpoch;
+                const state = {
+                    spec: { ...spec, side: vals.side, orderType: vals.mode },
+                    epoch,
+                    creating: true,
+                    line: null,
+                    lastPrice: null,
+                    lastText: null,
+                    lastLots: null,
+                    lastDir: null
+                };
+                this._hoverPreview = state;
+
+                chart.createOrderLine().then(line => {
+                    if (!line) return;
+                    if (epoch !== this._hoverPreviewEpoch || this._hoverPreview !== state) {
+                        try { line.remove(); } catch (_) {}
+                        return;
+                    }
+                    state.creating = false;
+                    state.line = line;
+                    this._markLineNonPersistent(line);
+                    line
+                        .setLineStyle(2)
+                        .setLineWidth(1)
+                        .setExtendLeft(true)
+                        .setCancellable(false)
+                        .setEditable(false);
+                    this._updateOrderHoverPreview();
+                }).catch(() => {
+                    if (this._hoverPreview === state) this._hoverPreview = null;
+                });
+            } catch (_) {}
+        }
+
+        _updateOrderHoverPreview() {
+            const st = this._hoverPreview;
+            if (!st || !st.line || st.creating) return;
+            const vals = this._resolveHoverPreviewValues(st.spec || {});
+            if (!vals) return;
+            try {
+                if (st.lastDir !== vals.side) {
+                    st.lastDir = vals.side;
+                    st.line.setDirection(vals.isBuy ? 'buy' : 'sell');
+                    st.line.setLineColor(vals.isBuy ? '#2962ff' : '#f23645');
+                }
+                if (st.lastPrice !== vals.price) {
+                    st.lastPrice = vals.price;
+                    st.line.setPrice(vals.price);
+                }
+                if (st.lastLots !== vals.lots) {
+                    st.lastLots = vals.lots;
+                    st.line.setQuantity(String(vals.lots));
+                }
+                if (st.lastText !== vals.text) {
+                    st.lastText = vals.text;
+                    st.line.setText(vals.text);
+                }
+            } catch (_) {}
+        }
+
+        _hideOrderHoverPreview() {
+            this._hoverPreviewEpoch++;
+            if (this._hoverPreview && this._hoverPreview.line) {
+                try { this._hoverPreview.line.remove(); } catch (_) {}
+            }
+            this._hoverPreview = null;
+        }
+
         clearAllNativeChartLines() {
+            this._hideOrderHoverPreview();
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
             this._draggingTargetTicket = null;
@@ -10710,12 +10836,16 @@
             }
 
             if (splitSell) {
+                splitSell.onmouseenter = () => this._showOrderHoverPreview({ side: 'SELL', orderType: this.orderType, price: this.limitPrice });
+                splitSell.onmouseleave = () => this._hideOrderHoverPreview();
                 splitSell.onclick = () => {
                     this.selectedSide = 'SELL';
                     this.renderSideOrderTicket();
                 };
             }
             if (splitBuy) {
+                splitBuy.onmouseenter = () => this._showOrderHoverPreview({ side: 'BUY', orderType: this.orderType, price: this.limitPrice });
+                splitBuy.onmouseleave = () => this._hideOrderHoverPreview();
                 splitBuy.onclick = () => {
                     this.selectedSide = 'BUY';
                     this.renderSideOrderTicket();
@@ -11091,7 +11221,12 @@
             // Execute button
             const btnExecute = panel.querySelector('#tv-ticket-btn-execute');
             if (btnExecute) {
-                btnExecute.onclick = () => this.executeTicketOrder();
+                btnExecute.onmouseenter = () => this._showOrderHoverPreview({ side: this.selectedSide, orderType: this.orderType, price: this.limitPrice });
+                btnExecute.onmouseleave = () => this._hideOrderHoverPreview();
+                btnExecute.onclick = () => {
+                    this._hideOrderHoverPreview();
+                    this.executeTicketOrder();
+                };
             }
 
             // Floating drag handler
@@ -13212,6 +13347,7 @@
 
             const unitsIn = document.getElementById('tv-ticket-units-in');
             if (unitsIn) unitsIn.value = this.lots;
+            this._updateOrderHoverPreview();
             this.renderOnChartWidget();
             this.updateFinancialSummary();
             this.updateTicketButtonSummary();
