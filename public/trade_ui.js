@@ -3036,45 +3036,72 @@
             if (!existing) document.body.appendChild(banner);
         }
 
+        _getTargetStealthMode(pos, field) {
+            const sRule = this._getStealthRuleForPos(pos);
+            const pend = (this._pendingTargetConfirm && pos && String(this._pendingTargetConfirm.ticket) === String(pos.ticket) && this._pendingTargetConfirm.status !== 'done')
+                ? this._pendingTargetConfirm
+                : null;
+            if (pend) {
+                if (field === 'tp') {
+                    if (pend.actionType === 'modify_target' && pend.isTpEdit && pend.hideTarget !== undefined) {
+                        if (!pend.hideTarget) return 'mt5';
+                        return (sRule && sRule.hide_tp && sRule.tp_revealed) ? 'armed' : 'hidden';
+                    }
+                    if (pend.actionType === 'edit_both' && pend.hideTp !== undefined) {
+                        if (!pend.hideTp) return 'mt5';
+                        return (sRule && sRule.hide_tp && sRule.tp_revealed) ? 'armed' : 'hidden';
+                    }
+                } else {
+                    if (pend.actionType === 'modify_target' && !pend.isTpEdit && pend.slMode !== 'dyn' && pend.hideTarget !== undefined) {
+                        if (!pend.hideTarget) return 'mt5';
+                        if (sRule && sRule.sl_gap_warning) return 'gapped';
+                        return (sRule && sRule.hide_sl && sRule.sl_revealed) ? 'armed' : 'hidden';
+                    }
+                    if (pend.actionType === 'edit_both' && pend.hideSl !== undefined) {
+                        if (!pend.hideSl) return 'mt5';
+                        if (sRule && sRule.sl_gap_warning) return 'gapped';
+                        return (sRule && sRule.hide_sl && sRule.sl_revealed) ? 'armed' : 'hidden';
+                    }
+                    if ((pend.slMode === 'dyn' || pend.actionType === 'modify_dyn_sl') && pend.dynStealth !== undefined) {
+                        if (!pend.dynStealth) return 'mt5';
+                        if (sRule && sRule.sl_gap_warning) return 'gapped';
+                        return (sRule && sRule.hide_sl && sRule.sl_revealed) ? 'armed' : 'hidden';
+                    }
+                }
+            }
+            if (sRule) {
+                if (field === 'tp' && sRule.hide_tp) {
+                    return sRule.tp_revealed ? 'armed' : 'hidden';
+                }
+                if (field === 'sl' && sRule.hide_sl) {
+                    if (sRule.sl_gap_warning) return 'gapped';
+                    return sRule.sl_revealed ? 'armed' : 'hidden';
+                }
+            }
+            return 'mt5';
+        }
+
         _formatTpText(pos, tpPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, tpPrice);
             const sign = pnl >= 0 ? '+' : '-';
-            const sRule = this._getStealthRuleForPos(pos);
-            const isPendHide = Boolean(
-                this._pendingTargetConfirm &&
-                pos &&
-                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
-                this._pendingTargetConfirm.status !== 'done' &&
-                ((this._pendingTargetConfirm.actionType === 'modify_target' && this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.hideTarget) ||
-                 (this._pendingTargetConfirm.actionType === 'edit_both' && this._pendingTargetConfirm.hideTp))
-            );
-            let stealthTag = '';
-            if (isPendHide && !(sRule && sRule.hide_tp)) stealthTag = '🥷 ';
-            else if (sRule && sRule.hide_tp) stealthTag = sRule.tp_revealed ? '🛡️ ' : '🥷 ';
-            return `${this._getOrderTicketTag(pos)}${stealthTag}TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            const mode = this._getTargetStealthMode(pos, 'tp');
+            const prefix = mode === 'hidden'
+                ? '🥷 Hid TP'
+                : (mode === 'armed' ? '🛡️ Arm TP' : 'MT5 TP');
+            return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatSlText(pos, slPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, slPrice);
             const sign = pnl > 0.004 ? '+' : '-';
             const sRule = this._getStealthRuleForPos(pos);
-            const isPendHide = Boolean(
-                this._pendingTargetConfirm &&
-                pos &&
-                String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
-                this._pendingTargetConfirm.status !== 'done' &&
-                ((this._pendingTargetConfirm.actionType === 'modify_target' && !this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.hideTarget) ||
-                 (this._pendingTargetConfirm.actionType === 'edit_both' && this._pendingTargetConfirm.hideSl))
-            );
-            let stealthTag = '';
-            if (sRule && sRule.sl_gap_warning) {
-                stealthTag = `⚠️ GAPPED (Live:${sRule.sl_gap_live_sl || 'Pending'}) `;
-            } else if (isPendHide && !(sRule && sRule.hide_sl)) {
-                stealthTag = '🥷 ';
-            } else if (sRule && sRule.hide_sl) {
-                stealthTag = sRule.sl_revealed ? '🛡️ ' : '🥷 ';
-            }
-            return `${this._getOrderTicketTag(pos)}${stealthTag}SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            const mode = this._getTargetStealthMode(pos, 'sl');
+            const prefix = mode === 'gapped'
+                ? `⚠️ GAPPED (MT5:${(sRule && sRule.sl_gap_live_sl) || 'Pending'}) SL`
+                : (mode === 'hidden'
+                    ? '🥷 Hid SL'
+                    : (mode === 'armed' ? '🛡️ Arm SL' : 'MT5 SL'));
+            return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _normalizeDynTf(res) {
@@ -7386,7 +7413,16 @@
             const isBuy = pos.type === 'BUY';
             const effLiveTp = this._getEffectiveTargetPrice(pos, 'tp');
             const sRule = this._getStealthRuleForPos(pos);
-            const isStealthUnrevealed = Boolean(sRule && sRule.hide_tp && !sRule.tp_revealed);
+            const tpMode = this._getTargetStealthMode(pos, 'tp');
+            // 0 = Solid (MT5 broker TP), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
+            const desiredTpStyle = tpMode === 'hidden' ? 1 : (tpMode === 'armed' ? 2 : 0);
+            const desiredTpColor = tpMode === 'hidden' ? '#0d9488' : '#089981';
+            const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist})` : '';
+            const tpTip = tpMode === 'hidden'
+                ? `🥷 Stealth Hidden TP — NOT on MT5 broker yet${armHint} · Drag to move · Double-click to edit`
+                : (tpMode === 'armed'
+                    ? `🛡️ Stealth Armed TP — Currently LIVE on MT5 near price · Auto re-hides on retreat`
+                    : `MT5 Broker TP — Live on broker server · Drag to move · Double-click to edit`);
             const tpPrice = data.pendingTpCancel
                 ? effLiveTp
                 : (data.pendingTpPrice != null ? Number(data.pendingTpPrice) : effLiveTp);
@@ -7396,11 +7432,11 @@
                 data.tpConfigured = true;
                 tpLine
                     .setDirection(isBuy ? 'sell' : 'buy')
-                    .setLineStyle(isStealthUnrevealed ? 2 : 1) // Dotted if Stealth Hidden, Dashed if Live MT5
+                    .setLineStyle(desiredTpStyle)
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Take Profit")
-                    .setModifyTooltip("Drag to move · Double-click to type price")
+                    .setModifyTooltip(tpTip)
                     .setCancellable(true)
                     .setEditable(true)
                     .onMoving(() => {
@@ -7422,17 +7458,21 @@
                     });
             }
 
-            const desiredTpStyle = isStealthUnrevealed ? 2 : 1;
             if (data.lastTpLineStyle !== desiredTpStyle) {
                 data.lastTpLineStyle = desiredTpStyle;
                 try { tpLine.setLineStyle(desiredTpStyle); } catch (_) {}
             }
+            if (data.lastTpTooltip !== tpTip) {
+                data.lastTpTooltip = tpTip;
+                try { if (typeof tpLine.setModifyTooltip === 'function') tpLine.setModifyTooltip(tpTip); } catch (_) {}
+            }
 
             const isDarkThemeTp = Boolean(this.getTheme && this.getTheme().isDark);
-            if (data.lastTpThemeDark !== isDarkThemeTp) {
-                data.lastTpThemeDark = isDarkThemeTp;
+            const tpThemeModeKey = `${isDarkThemeTp}:${tpMode}`;
+            if (data.lastTpThemeDark !== tpThemeModeKey) {
+                data.lastTpThemeDark = tpThemeModeKey;
                 data._groupVisKey = null;
-                this._styleOrderTargetLine(tpLine, '#089981', 1);
+                this._styleOrderTargetLine(tpLine, desiredTpColor, 1);
             }
             if (!tpLine._tvOrderRendererPatched || String(tpLine._tvGroupTicket) !== String(pos.ticket)) {
                 this._patchLineOrderIdCanvasRenderer(tpLine, pos.ticket);
@@ -7467,9 +7507,17 @@
             const isBuy = pos.type === 'BUY';
             const effLiveSl = this._getEffectiveTargetPrice(pos, 'sl');
             const sRule = this._getStealthRuleForPos(pos);
-            const isSlGapped = Boolean(sRule && sRule.sl_gap_warning);
-            const isStealthSlUnrevealed = Boolean(sRule && sRule.hide_sl && !sRule.sl_revealed && !isSlGapped);
-            const desiredSlStyle = isSlGapped ? 0 : (isStealthSlUnrevealed ? 2 : 1);
+            const slMode = this._getTargetStealthMode(pos, 'sl');
+            // 0 = Solid (MT5 broker SL or Gapped), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
+            const desiredSlStyle = slMode === 'hidden' ? 1 : (slMode === 'armed' ? 2 : 0);
+            const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist})` : '';
+            const slTip = slMode === 'gapped'
+                ? `⚠️ ${(sRule && sRule.sl_gap_reason) || 'Stealth SL gapped inside broker stops zone — tightest protective SL active'}`
+                : (slMode === 'hidden'
+                    ? `🥷 Stealth Hidden SL — NOT on MT5 broker yet${armHint} · Drag to move · Double-click to edit`
+                    : (slMode === 'armed'
+                        ? `🛡️ Stealth Armed SL — Currently LIVE on MT5 near price · Auto re-hides on retreat`
+                        : `MT5 Broker SL — Live on broker server · Drag to move · Double-click to edit`));
             const slPrice = data.pendingSlCancel
                 ? effLiveSl
                 : (data.pendingSlPrice != null ? Number(data.pendingSlPrice) : effLiveSl);
@@ -7479,10 +7527,11 @@
                 (this._pendingTargetConfirm.slMode === 'dyn' || this._pendingTargetConfirm.actionType === 'modify_dyn_sl')
             );
             const dynSafetyPnl = isEditingDynSafety ? this._estimatePositionPnlAtPrice(pos, slPrice) : 0;
+            const slStealthTag = isEditingDynSafety && slMode === 'hidden' ? '🥷 Hid ' : (isEditingDynSafety && slMode === 'armed' ? '🛡️ Arm ' : '');
             const slText = data.pendingSlCancel
                 ? 'SL Remove?'
                 : (isEditingDynSafety
-                    ? `${this._getOrderTicketTag(pos)}Safety SL ${(dynSafetyPnl > 0.004 ? '+' : '-')}$${Math.abs(dynSafetyPnl).toFixed(2)}`
+                    ? `${this._getOrderTicketTag(pos)}${slStealthTag}Safety SL ${(dynSafetyPnl > 0.004 ? '+' : '-')}$${Math.abs(dynSafetyPnl).toFixed(2)}`
                     : this._formatSlText(pos, slPrice));
 
             if (!data.slConfigured) {
@@ -7493,7 +7542,7 @@
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Stop Loss")
-                    .setModifyTooltip("Drag to move · Double-click to type price")
+                    .setModifyTooltip(slTip)
                     .setCancellable(true)
                     .setEditable(true)
                     .onMoving(() => {
@@ -7518,6 +7567,10 @@
             if (data.lastSlLineStyle !== desiredSlStyle) {
                 data.lastSlLineStyle = desiredSlStyle;
                 try { slLine.setLineStyle(desiredSlStyle); } catch (_) {}
+            }
+            if (data.lastSlTooltip !== slTip) {
+                data.lastSlTooltip = slTip;
+                try { if (typeof slLine.setModifyTooltip === 'function') slLine.setModifyTooltip(slTip); } catch (_) {}
             }
 
             const isDarkThemeSl = Boolean(this.getTheme && this.getTheme().isDark);
