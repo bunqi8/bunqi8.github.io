@@ -62,6 +62,8 @@
             this.rateLimitedUntil = (() => {
                 try { return Number(localStorage.getItem('tv_gh_build_status_rl_until') || 0) || 0; } catch (_) { return 0; }
             })();
+            this.refreshConfig = this._loadRefreshConfig();
+            this.unfocusedSince = (typeof document !== 'undefined' && (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()))) ? Date.now() : 0;
             this.isChecking = false;
             this.isPopoverOpen = false;
             this.isHovered = false;
@@ -76,6 +78,41 @@
             this.alertBanner = null;
             this._mounted = false;
             this._posTimer = null;
+        }
+
+        _loadRefreshConfig() {
+            const defaults = {
+                focusedSec: 90,
+                backgroundSec: 600,
+                wakeThresholdSec: 20
+            };
+            try {
+                const raw = localStorage.getItem('tv_commit_refresh_settings_v1');
+                if (!raw) return defaults;
+                const parsed = JSON.parse(raw);
+                return {
+                    focusedSec: parsed.focusedSec !== undefined ? Number(parsed.focusedSec) : defaults.focusedSec,
+                    backgroundSec: parsed.backgroundSec !== undefined ? Number(parsed.backgroundSec) : defaults.backgroundSec,
+                    wakeThresholdSec: parsed.wakeThresholdSec !== undefined ? Number(parsed.wakeThresholdSec) : defaults.wakeThresholdSec
+                };
+            } catch (_) {
+                return defaults;
+            }
+        }
+
+        _saveRefreshConfig(partial) {
+            this.refreshConfig = { ...this._loadRefreshConfig(), ...partial };
+            try {
+                localStorage.setItem('tv_commit_refresh_settings_v1', JSON.stringify(this.refreshConfig));
+            } catch (_) {}
+            this.render();
+        }
+
+        _isWindowFocusedAndVisible() {
+            if (typeof document === 'undefined') return true;
+            if (document.hidden || document.visibilityState === 'hidden') return false;
+            if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+            return true;
         }
 
         init() {
@@ -96,29 +133,64 @@
                 }
             });
 
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') {
-                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) > 30000 });
+            const markUnfocused = () => {
+                if (!this.unfocusedSince) {
+                    this.unfocusedSince = Date.now();
                 }
-            });
+                if (this._mounted && this.isPopoverOpen) this.render();
+            };
 
-            // Poll deployed build_info.json every 45s (free CDN/Pages check) & GitHub API every 5m cleanly;
-            // also fast-poll every 15s when an update/deploy is actively in progress!
+            const onReturnFocus = () => {
+                if (typeof document !== 'undefined' && document.hidden) return;
+                const now = Date.now();
+                const awayMs = this.unfocusedSince ? (now - this.unfocusedSince) : 0;
+                this.unfocusedSince = 0;
+                const wakeMs = Math.max(5000, Number(this.refreshConfig.wakeThresholdSec || 20) * 1000);
+                const sinceLastCheck = now - (this.lastCheckedAt || 0);
+                if (awayMs >= wakeMs || sinceLastCheck >= wakeMs) {
+                    // Instant refresh after returning from unfocused/minimized state
+                    this.refresh({ checkRemote: true, force: true });
+                } else if (this._mounted && this.isPopoverOpen) {
+                    this.render();
+                }
+            };
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) markUnfocused();
+                else onReturnFocus();
+            });
+            window.addEventListener('blur', markUnfocused);
+            window.addEventListener('focus', onReturnFocus);
+
+            // Adaptive scheduler: uses Focused cadence when active & focused, slower Background cadence when unfocused/minimized
             setInterval(() => {
-                const needRemote = (Date.now() - this.lastRemoteCheckedAt) >= 300000;
-                this.refresh({ checkRemote: needRemote });
-            }, 45000);
+                const isFocused = this._isWindowFocusedAndVisible();
+                const targetSec = isFocused
+                    ? Number(this.refreshConfig.focusedSec)
+                    : Number(this.refreshConfig.backgroundSec);
+                if (!Number.isFinite(targetSec) || targetSec <= 0) return;
+
+                const now = Date.now();
+                const intervalMs = targetSec * 1000;
+                const elapsedCheck = now - (this.lastCheckedAt || 0);
+                if (elapsedCheck >= intervalMs) {
+                    const needRemote = (now - (this.lastRemoteCheckedAt || 0)) >= intervalMs;
+                    this.refresh({ checkRemote: needRemote });
+                }
+            }, 5000);
 
             this._fastPollTimer = setInterval(() => {
+                if (!this._isWindowFocusedAndVisible()) return;
+                if (Number(this.refreshConfig.focusedSec) <= 0) return;
                 const st = this.computeFrontendState();
                 if (st && (st.kind === 'deploying' || st.kind === 'pending_pages')) {
-                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 20000 });
+                    this.refresh({ checkRemote: (Date.now() - this.lastRemoteCheckedAt) >= 15000 });
                 }
             }, 15000);
 
             // Refresh relative age strings ("2m ago") every 20s cleanly
             setInterval(() => {
-                if (this._mounted) this.render();
+                if (this._mounted && !document.hidden) this.render();
             }, 20000);
         }
 
@@ -311,6 +383,10 @@
                     if (tokens.length > 0 || force) {
                         this.lastRemoteCheckedAt = Date.now();
                         const { cRes, rRes } = await this._fetchGitHubStatusPair(tokens);
+                        if ((cRes && cRes.ok) || (rRes && rRes.ok)) {
+                            this.rateLimitedUntil = 0;
+                            try { localStorage.removeItem('tv_gh_build_status_rl_until'); } catch (_) {}
+                        }
                         if ((cRes && cRes.status === 403) || (rRes && rRes.status === 403)) {
                             const resetHeader = (cRes && cRes.headers && cRes.headers.get('X-RateLimit-Reset'))
                                 || (rRes && rRes.headers && rRes.headers.get('X-RateLimit-Reset'));
@@ -637,6 +713,9 @@
         }
 
         renderPopover(st) {
+            if (this.popover && typeof document !== 'undefined' && document.activeElement && this.popover.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') {
+                return;
+            }
             const loaded = this.loadedBuild || {};
             const live = this.liveDeployedBuild || {};
             const remote = this.remoteCommit || {};
@@ -724,6 +803,46 @@
                         : `<div style="color:#9ca3af;font-size:11px;line-height:1.35;">Protected — requires valid Bridge token &amp; Gist connection.</div>`}
                 </div>
 
+                <div style="border:1px solid #2a2e39;border-radius:7px;padding:8px 10px;margin-bottom:10px;background:#1a1e2b;box-sizing:border-box;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                        <span style="font-weight:700;font-size:11px;color:#9ca3af;text-transform:uppercase;letter-spacing:0.4px;">Auto-Refresh Cadence</span>
+                        <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;background:${this._isWindowFocusedAndVisible() ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'};color:${this._isWindowFocusedAndVisible() ? '#34d399' : '#fbbf24'};">${this._isWindowFocusedAndVisible() ? '● Focused' : '◐ Background / Minimized'}</span>
+                    </div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;">
+                        <label style="display:flex;flex-direction:column;gap:3px;color:#9ca3af;">
+                            <span>When Focused</span>
+                            <select id="tv-commit-focused-interval" style="background:#131722;color:#e5e7eb;border:1px solid #363c4e;border-radius:5px;padding:4px 6px;font-size:11px;outline:none;cursor:pointer;">
+                                ${[
+                                    { v: 15, label: '15 sec (Fast)' },
+                                    { v: 30, label: '30 sec' },
+                                    { v: 60, label: '1 min' },
+                                    { v: 90, label: '90 sec (Default)' },
+                                    { v: 180, label: '3 min' },
+                                    { v: 300, label: '5 min' },
+                                    { v: 0, label: 'Manual only' }
+                                ].map(opt => `<option value="${opt.v}" ${Number(this.refreshConfig.focusedSec) === opt.v ? 'selected' : ''}>${opt.label}</option>`).join('')}
+                            </select>
+                        </label>
+                        <label style="display:flex;flex-direction:column;gap:3px;color:#9ca3af;">
+                            <span>When Unfocused</span>
+                            <select id="tv-commit-bg-interval" style="background:#131722;color:#e5e7eb;border:1px solid #363c4e;border-radius:5px;padding:4px 6px;font-size:11px;outline:none;cursor:pointer;">
+                                ${[
+                                    { v: 180, label: '3 min' },
+                                    { v: 300, label: '5 min' },
+                                    { v: 600, label: '10 min (Default)' },
+                                    { v: 900, label: '15 min' },
+                                    { v: 1800, label: '30 min' },
+                                    { v: 0, label: 'Pause until return' }
+                                ].map(opt => `<option value="${opt.v}" ${Number(this.refreshConfig.backgroundSec) === opt.v ? 'selected' : ''}>${opt.label}</option>`).join('')}
+                            </select>
+                        </label>
+                    </div>
+                    <div style="margin-top:6px;font-size:10px;color:#8b949e;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <span>⚡ Auto-checks immediately when you return to tab</span>
+                        ${this.rateLimitedUntil > Date.now() ? `<span style="color:#fbbf24;">Cooldown (${Math.ceil((this.rateLimitedUntil - Date.now()) / 60000)}m)</span>` : ''}
+                    </div>
+                </div>
+
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                     <span style="font-size:10.5px;color:#6b7280;">Checked ${this.lastCheckedAt ? escapeHtml(formatAge(new Date(this.lastCheckedAt).toISOString())) : 'never'}</span>
                     <div style="display:flex;gap:6px;">
@@ -741,6 +860,19 @@
 
             const relBtn = document.getElementById('tv-commit-reload-btn');
             if (relBtn) relBtn.onclick = () => window.location.reload();
+
+            const focusedSel = document.getElementById('tv-commit-focused-interval');
+            if (focusedSel) {
+                focusedSel.onchange = (e) => {
+                    this._saveRefreshConfig({ focusedSec: Number(e.target.value) });
+                };
+            }
+            const bgSel = document.getElementById('tv-commit-bg-interval');
+            if (bgSel) {
+                bgSel.onchange = (e) => {
+                    this._saveRefreshConfig({ backgroundSec: Number(e.target.value) });
+                };
+            }
         }
     }
 
