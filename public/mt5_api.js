@@ -5951,7 +5951,7 @@
             return this.orders || [];
         }
 
-        async modifyPendingOrder({ ticket, price = null, sl = null, tp = null, hideSl = null, hideTp = null, accountId = null }) {
+        async modifyPendingOrder({ ticket, price = null, lots = null, sl = null, tp = null, hideSl = null, hideTp = null, accountId = null }) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
                 const ep = this.getEndpointForAccount(targetAcc);
@@ -5962,6 +5962,7 @@
                     ticket: Number(ticket)
                 };
                 if (price !== null && price !== undefined && Number(price) > 0) payload.price = Number(price);
+                if (lots !== null && lots !== undefined && Number(lots) > 0) payload.lots = Number(lots);
                 if (sl !== null && sl !== undefined && !Number.isNaN(Number(sl))) payload.sl = Number(sl);
                 if (tp !== null && tp !== undefined && !Number.isNaN(Number(tp))) payload.tp = Number(tp);
                 if (hideSl !== null && hideSl !== undefined) payload.hide_sl = Boolean(hideSl);

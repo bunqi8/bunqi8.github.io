@@ -2752,6 +2752,7 @@
                 if (!data) {
                     data = {
                         line: null,
+                        ord: ord,
                         creating: false,
                         configured: false,
                         destroyed: false,
@@ -2760,6 +2761,8 @@
                         lastType: null
                     };
                     this.nativeOrderLines.set(ord.ticket, data);
+                } else {
+                    data.ord = ord;
                 }
 
                 if (!data.line && !data.creating) {
@@ -4788,7 +4791,7 @@
         _handleChartCanvasDblClick(e, iframeDoc) {
             try {
                 if (!e || !e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') return;
-                if (this.nativeLines.size === 0) return;
+                if (this.nativeLines.size === 0 && this.nativeOrderLines.size === 0) return;
 
                 const chart = window.tvWidget
                     ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
@@ -4858,6 +4861,16 @@
                         e.preventDefault();
                         e.stopPropagation();
                         this._openProtectionModalSafe(curPos, data, data.posLine);
+                        return;
+                    }
+                }
+
+                for (const data of this.nativeOrderLines.values()) {
+                    if (!data || data.destroyed || !data.ord) continue;
+                    if (hitsAdapter(data.line)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this.openPendingOrderEditModal(data.ord);
                         return;
                     }
                 }
@@ -8526,10 +8539,16 @@
 
         applyPendingOrderLineProperties(line, ord, data) {
             if (!line) return;
+            data.ord = ord;
             const isBuy = (ord.type || '').toUpperCase().includes('BUY');
             const ordPrice = Number(ord.price);
             const rawKind = ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT');
-            const ordText = String(rawKind).replace('_', ' ');
+            const dec = this._getSymbolDecimals(ord.symbol || this.currentSymbol);
+            const baseTxt = String(rawKind).replace('_', ' ');
+            const targetParts = [];
+            if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
+            if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
+            const ordText = targetParts.length > 0 ? `${baseTxt} · ${targetParts.join(' · ')}` : baseTxt;
 
             if (!data.configured) {
                 data.configured = true;
@@ -8540,7 +8559,7 @@
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip("Cancel Order")
-                    .setModifyTooltip("Drag to adjust Order Price")
+                    .setModifyTooltip("Drag to adjust Price · Double-click to edit Qty / TP / SL")
                     .setCancellable(true)
                     .setEditable(true)
                     .onMove(async () => {
@@ -8624,6 +8643,9 @@
                 for (const data of this.nativeOrderLines.values()) {
                     if (!data || data.destroyed) continue;
                     collectAdapter(data.line);
+                }
+                if (this._hoverPreview && this._hoverPreview.line) {
+                    collectAdapter(this._hoverPreview.line);
                 }
 
                 const tools = model.allLineTools();
@@ -8786,6 +8808,201 @@
             }
             this.nativeOrderLines.clear();
             this.purgeOrphanedTradingLines();
+        }
+
+        openPendingOrderEditModal(ord) {
+            if (!ord) return;
+            let modal = document.getElementById(this.settingsModalId);
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = this.settingsModalId;
+                document.body.appendChild(modal);
+            }
+
+            const theme = this.getTheme();
+            const isBuy = String(ord.type || '').toUpperCase().includes('BUY');
+            const decimals = this._getSymbolDecimals(ord.symbol || this.currentSymbol);
+            const volSpec = this._getSymbolVolumeSpec(ord.symbol || this.currentSymbol);
+            const ordKind = String(ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT')).replace('_', ' ');
+            const curLots = Number(ord.lots || volSpec.min_lot || 0.01);
+            const curPrice = Number(ord.price || 0);
+            const curTp = Number(ord.tp || 0);
+            const curSl = Number(ord.sl || 0);
+            const initHideTp = ord.hide_tp !== undefined ? Boolean(ord.hide_tp) : this._isGlobalStealthEnabled();
+            const initHideSl = ord.hide_sl !== undefined ? Boolean(ord.hide_sl) : this._isGlobalStealthEnabled();
+
+            modal.style.cssText = `
+                position: fixed;
+                top: 0; left: 0; right: 0; bottom: 0;
+                background: rgba(0,0,0,0.45);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                z-index: 100000;
+                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+            `;
+
+            modal.innerHTML = `
+                <div style="
+                    background: ${theme.panelBg};
+                    border: 1px solid ${theme.border};
+                    border-radius: 10px;
+                    width: 380px;
+                    max-width: calc(100vw - 24px);
+                    box-shadow: 0 12px 32px rgba(0,0,0,0.3);
+                    overflow: hidden;
+                ">
+                    <div style="padding: 12px 16px; border-bottom: 1px solid ${theme.border}; display: flex; justify-content: space-between; align-items: center;">
+                        <strong style="color: ${theme.text}; font-size: 13.5px;">Modify Pending Order</strong>
+                        <button id="tv-pord-close" style="background: transparent; border: none; font-size: 14px; color: ${theme.textMuted}; cursor: pointer;">✕</button>
+                    </div>
+                    <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 11px; font-size: 12px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <span style="color: ${theme.textMuted};">Order #${ord.ticket}</span>
+                            <strong style="color: ${isBuy ? '#2962ff' : '#f23645'};">${this._escHtml(ordKind)} · ${this._escHtml(ord.symbol)}</strong>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Quantity (Lots)</label>
+                                <div style="display: flex; align-items: center; border: 1px solid ${theme.border}; border-radius: 4px; overflow: hidden; background: ${theme.inputBg};">
+                                    <button id="tv-pord-lot-dec" type="button" style="width: 28px; height: 30px; border: none; background: transparent; color: ${theme.textMuted}; font-weight: 700; cursor: pointer;">−</button>
+                                    <input type="number" id="tv-pord-lots-in" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" value="${curLots}" style="flex: 1; min-width: 0; border: none; padding: 6px 4px; font-size: 12px; font-weight: 700; text-align: center; outline: none; background: transparent; color: ${theme.text};">
+                                    <button id="tv-pord-lot-inc" type="button" style="width: 28px; height: 30px; border: none; background: transparent; color: ${theme.textMuted}; font-weight: 700; cursor: pointer;">+</button>
+                                </div>
+                                <div style="font-size: 10px; color: ${theme.textMuted}; margin-top: 3px;">Min ${volSpec.min_lot} · Step ${volSpec.lot_step}</div>
+                            </div>
+                            <div>
+                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Entry Price</label>
+                                <input type="number" id="tv-pord-price-in" step="any" value="${curPrice > 0 ? curPrice.toFixed(decimals) : ''}" style="width: 100%; height: 32px; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; font-weight: 700; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <div style="font-size: 10px; color: ${theme.textMuted}; margin-top: 3px;">Bid ${this.formatPrice(this.currentBid)} / Ask ${this.formatPrice(this.currentAsk)}</div>
+                            </div>
+                        </div>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                            <div>
+                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Take Profit</label>
+                                <input type="number" id="tv-pord-tp-in" step="any" value="${curTp > 0 ? curTp.toFixed(decimals) : ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
+                                    <input type="checkbox" id="tv-pord-hide-tp" ${initHideTp ? 'checked' : ''} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
+                                    <span>🥷 Hide TP until fill/arm</span>
+                                </label>
+                            </div>
+                            <div>
+                                <label style="display: block; margin-bottom: 4px; color: ${theme.textMuted}; font-weight: 600;">Stop Loss</label>
+                                <input type="number" id="tv-pord-sl-in" step="any" value="${curSl > 0 ? curSl.toFixed(decimals) : ''}" placeholder="0.00 (None)" style="width: 100%; box-sizing: border-box; border: 1px solid ${theme.border}; border-radius: 4px; padding: 6px 8px; font-size: 12px; outline: none; background: ${theme.inputBg}; color: ${theme.text};">
+                                <label style="display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; cursor: pointer; font-size: 11px; color: ${theme.textMuted}; font-weight: 600;">
+                                    <input type="checkbox" id="tv-pord-hide-sl" ${initHideSl ? 'checked' : ''} style="accent-color: #0d9488; width: 13px; height: 13px; cursor: pointer;" />
+                                    <span>🥷 Hide SL until fill/arm</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div style="font-size: 10.5px; color: ${theme.textMuted}; line-height: 1.35;">
+                            Note: Changing Quantity replaces the MT5 pending order automatically while preserving your entry price &amp; TP/SL.
+                        </div>
+                    </div>
+                    <div style="padding: 10px 16px; border-top: 1px solid ${theme.border}; display: flex; justify-content: space-between; gap: 8px;">
+                        <button id="tv-pord-del-btn" type="button" style="padding: 6px 10px; border-radius: 5px; border: 1px solid rgba(242,54,69,0.4); background: rgba(242,54,69,0.08); color: #f23645; font-size: 12px; font-weight: 600; cursor: pointer;">Cancel Order</button>
+                        <div style="display: flex; gap: 8px;">
+                            <button id="tv-pord-cancel-btn" type="button" style="padding: 6px 12px; border-radius: 5px; border: 1px solid ${theme.border}; background: transparent; color: ${theme.text}; font-size: 12px; font-weight: 600; cursor: pointer;">Close</button>
+                            <button id="tv-pord-save-btn" type="button" style="padding: 6px 14px; border-radius: 5px; border: none; background: #2962ff; color: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer;">Save Changes</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            const closeModal = () => { modal.style.display = 'none'; };
+            const lotsIn = modal.querySelector('#tv-pord-lots-in');
+            const decBtn = modal.querySelector('#tv-pord-lot-dec');
+            const incBtn = modal.querySelector('#tv-pord-lot-inc');
+            const priceIn = modal.querySelector('#tv-pord-price-in');
+            const tpIn = modal.querySelector('#tv-pord-tp-in');
+            const slIn = modal.querySelector('#tv-pord-sl-in');
+            const hideTpChk = modal.querySelector('#tv-pord-hide-tp');
+            const hideSlChk = modal.querySelector('#tv-pord-hide-sl');
+            const saveBtn = modal.querySelector('#tv-pord-save-btn');
+            const delBtn = modal.querySelector('#tv-pord-del-btn');
+
+            modal.querySelector('#tv-pord-close').onclick = closeModal;
+            modal.querySelector('#tv-pord-cancel-btn').onclick = closeModal;
+            if (decBtn && lotsIn) {
+                decBtn.onclick = () => {
+                    const next = this._snapLotsToSpec((parseFloat(lotsIn.value) || curLots) - volSpec.lot_step, ord.symbol);
+                    lotsIn.value = String(next);
+                };
+            }
+            if (incBtn && lotsIn) {
+                incBtn.onclick = () => {
+                    const next = this._snapLotsToSpec((parseFloat(lotsIn.value) || curLots) + volSpec.lot_step, ord.symbol);
+                    lotsIn.value = String(next);
+                };
+            }
+            if (delBtn) {
+                delBtn.onclick = async () => {
+                    delBtn.disabled = true;
+                    delBtn.textContent = 'Cancelling…';
+                    const res = window.TradingEngine
+                        ? await window.TradingEngine.cancelOrder({ ticket: ord.ticket, accountId: ord.account_id })
+                        : { success: false, error: 'TradingEngine unavailable' };
+                    closeModal();
+                    if (res && res.success === false) {
+                        if (window.FyersAPI && window.FyersAPI.showToast) {
+                            window.FyersAPI.showToast(`Cancel order #${ord.ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                        }
+                    } else {
+                        this.logActivity('Order Cancelled', `Pending order #${ord.ticket} cancelled`);
+                        if (window.FyersAPI && window.FyersAPI.showToast) {
+                            window.FyersAPI.showToast(`Order #${ord.ticket} cancelled`, 'info');
+                        }
+                    }
+                    this.syncNativeChartLines();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                };
+            }
+            if (saveBtn) {
+                saveBtn.onclick = async () => {
+                    const nextLots = this._snapLotsToSpec(parseFloat(lotsIn.value) || curLots, ord.symbol);
+                    const nextPrice = parseFloat(priceIn.value);
+                    const nextTp = tpIn.value.trim() ? parseFloat(tpIn.value) : 0.0;
+                    const nextSl = slIn.value.trim() ? parseFloat(slIn.value) : 0.0;
+                    if (!(nextPrice > 0)) {
+                        if (window.FyersAPI && window.FyersAPI.showToast) {
+                            window.FyersAPI.showToast('Entry Price must be greater than 0', 'error');
+                        }
+                        return;
+                    }
+                    saveBtn.disabled = true;
+                    saveBtn.textContent = 'Saving…';
+                    const res = window.TradingEngine
+                        ? await window.TradingEngine.modifyOrder({
+                            ticket: ord.ticket,
+                            accountId: ord.account_id,
+                            lots: nextLots,
+                            price: nextPrice,
+                            tp: nextTp,
+                            sl: nextSl,
+                            hideTp: Boolean(hideTpChk && hideTpChk.checked),
+                            hideSl: Boolean(hideSlChk && hideSlChk.checked)
+                        })
+                        : { success: false, error: 'TradingEngine unavailable' };
+                    saveBtn.disabled = false;
+                    saveBtn.textContent = 'Save Changes';
+
+                    if (res && res.success) {
+                        closeModal();
+                        const finalTicket = res.ticket || ord.ticket;
+                        const replacedNote = res.replaced_ticket ? ` (replaced #${res.replaced_ticket} → #${finalTicket})` : '';
+                        const msg = `✓ Order #${finalTicket} updated: ${nextLots} lots @ ${this.formatPrice(nextPrice)}${replacedNote}`;
+                        this.logActivity('Order Modified', msg);
+                        if (window.FyersAPI && window.FyersAPI.showToast) {
+                            window.FyersAPI.showToast(msg, 'success');
+                        }
+                        this.syncNativeChartLines();
+                        if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                    } else if (window.FyersAPI && window.FyersAPI.showToast) {
+                        window.FyersAPI.showToast(`Modify order #${ord.ticket} failed: ${(res && res.error) || 'Rejected'}`, 'error');
+                    }
+                };
+            }
+            setTimeout(() => { if (lotsIn) { lotsIn.focus(); lotsIn.select(); } }, 30);
         }
 
         openProtectionModal(pos, opts = {}) {
@@ -11961,9 +12178,14 @@
                                     <td style="padding: 0 12px; color: ${theme.textMuted};">—</td>
                                     <td style="padding: 0 12px; color: ${theme.textMuted};">${expStr}</td>
                                     <td style="padding: 0 16px; text-align: center;">
-                                        <button type="button" class="tv-btn-ord-cancel" data-ticket="${o.ticket}" data-account="${o.account_id || ''}" title="Cancel Pending Order" style="background: transparent; border: none; color: #f23645; cursor: pointer; padding: 2px;">
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                                        </button>
+                                        <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                                            <button type="button" class="tv-btn-ord-edit" data-ticket="${o.ticket}" data-account="${o.account_id || ''}" title="Edit Pending Order (Qty / Price / TP / SL)" style="background: transparent; border: none; color: ${theme.textMuted}; cursor: pointer; padding: 2px;">
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                            </button>
+                                            <button type="button" class="tv-btn-ord-cancel" data-ticket="${o.ticket}" data-account="${o.account_id || ''}" title="Cancel Pending Order" style="background: transparent; border: none; color: #f23645; cursor: pointer; padding: 2px;">
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                                            </button>
+                                        </div>
                                     </td>
                                 </tr>
                             `;
@@ -12305,7 +12527,17 @@
                 };
             });
 
-            // Order cancel buttons
+            // Order edit & cancel buttons
+            panel.querySelectorAll('.tv-btn-ord-edit').forEach(btn => {
+                btn.onclick = () => {
+                    const ticket = parseInt(btn.getAttribute('data-ticket'), 10);
+                    const liveOrders = (window.MT5API && Array.isArray(window.MT5API.orders))
+                        ? window.MT5API.orders
+                        : (window.PaperTrading ? window.PaperTrading.getOrders() : (this.orders || []));
+                    const ord = (liveOrders || []).find(o => Number(o.ticket) === ticket);
+                    if (ord) this.openPendingOrderEditModal(ord);
+                };
+            });
             panel.querySelectorAll('.tv-btn-ord-cancel').forEach(btn => {
                 btn.onclick = async () => {
                     const ticket = parseInt(btn.getAttribute('data-ticket'), 10);
