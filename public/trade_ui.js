@@ -3277,8 +3277,9 @@
 
         _getOrderTicketTag(pos) {
             if (!pos) return '';
-            const multiCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
-            if (multiCount <= 1) return '';
+            const posCount = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            const ordCount = this.nativeOrderLines ? this.nativeOrderLines.size : 0;
+            if (posCount + ordCount <= 1) return '';
             const group = this._getOrderGroupTheme(pos.ticket);
             const raw = String(pos.ticket || '');
             const shortId = raw.length > 4 ? raw.slice(-4) : raw;
@@ -4942,12 +4943,15 @@
             const tick = () => {
                 this._confirmTrackerRaf = null;
                 const pending = this._pendingTargetConfirm;
-                if (!pending || this._isDraggingTargetLine) return;
-                const bar = document.getElementById('tv-target-confirm-bar');
-                if (!bar || bar.style.display === 'none') return;
-                this._positionTargetConfirmBar(bar, pending);
-                if (pending.status === 'idle') {
-                    this._syncRRGuidesForPending(pending);
+                if (!pending) return;
+                if (!this._isDraggingTargetLine) {
+                    const bar = document.getElementById('tv-target-confirm-bar');
+                    if (bar && bar.style.display !== 'none') {
+                        this._positionTargetConfirmBar(bar, pending);
+                        if (pending.status === 'idle') {
+                            this._syncRRGuidesForPending(pending);
+                        }
+                    }
                 }
                 this._confirmTrackerRaf = requestAnimationFrame(tick);
             };
@@ -5650,10 +5654,20 @@
             try {
                 const ctx = this._getLinePaneContext(lineObj);
                 if (!ctx) return null;
-                const { metrics, iframeRect, canvasRect, paneLeft, paneWidth, paneHeight } = ctx;
+                const { metrics, iframeRect, canvasRect, paneLeft, paneWidth, paneHeight, ps, firstVal } = ctx;
+
+                // Prefer live coordinate directly from priceScale so rapid pan/zoom tracks with zero frame lag
+                let liveY = metrics.y;
+                try {
+                    const linePx = (lineObj && typeof lineObj.getPrice === 'function') ? Number(lineObj.getPrice()) : NaN;
+                    if (ps && typeof ps.priceToCoordinate === 'function' && firstVal != null && Number.isFinite(linePx) && linePx > 0) {
+                        const coordY = Number(ps.priceToCoordinate(linePx, firstVal));
+                        if (Number.isFinite(coordY)) liveY = coordY;
+                    }
+                } catch (_) {}
 
                 // Hide bar cleanly if the anchored line has been panned off-screen vertically
-                if (metrics.y < -4 || metrics.y > paneHeight + 4) {
+                if (liveY < -4 || liveY > paneHeight + 4) {
                     return { hidden: true };
                 }
 
@@ -5661,14 +5675,13 @@
                     ? barEl.getBoundingClientRect()
                     : null;
                 const barW = (barRect && barRect.width > 0) ? barRect.width : (opts.dock ? 180 : 320);
-                const lineScreenY = iframeRect.top + canvasRect.top + metrics.y;
+                const lineScreenY = iframeRect.top + canvasRect.top + liveY;
                 const hasCacheBox = metrics.cache && Number.isFinite(metrics.cache.top) && Number.isFinite(metrics.cache.bottom);
+                const cacheH = hasCacheBox ? Math.max(20, Math.min(26, Math.round(metrics.cache.bottom - metrics.cache.top))) : 22;
                 const boxTop = hasCacheBox
-                    ? (iframeRect.top + canvasRect.top + metrics.cache.top)
+                    ? (Number.isFinite(metrics.y) ? (iframeRect.top + canvasRect.top + metrics.cache.top + (liveY - metrics.y)) : (lineScreenY - cacheH / 2))
                     : (lineScreenY - 11);
-                const boxBottom = hasCacheBox
-                    ? (iframeRect.top + canvasRect.top + metrics.cache.bottom)
-                    : (lineScreenY + 11);
+                const boxBottom = boxTop + cacheH;
                 const lineH = Math.max(20, Math.min(26, Math.round(boxBottom - boxTop) || 21));
                 const barH = (barRect && barRect.height > 0) ? barRect.height : (opts.dock ? lineH : 34);
 
@@ -6077,8 +6090,7 @@
             const prefix = mode === 'hidden'
                 ? (field === 'tp' ? '🥷 Hid TP' : '🥷 Hid SL')
                 : (field === 'tp' ? 'MT5 TP' : 'MT5 SL');
-            const shortTkt = String(ord.ticket || '');
-            const tag = shortTkt ? `#${shortTkt.length > 5 ? shortTkt.slice(-5) : shortTkt} · ` : '';
+            const tag = this._getOrderTicketTag(posLike);
             const rr = this._computeRRGuideTargets(posLike, data || {}, field, price);
             const rrSuffix = (rr && Number.isFinite(rr.liveRatio) && rr.liveRatio > 0) ? ` (${rr.liveRatio.toFixed(1)}x)` : '';
             return `${tag}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}${rrSuffix}`;
@@ -6328,6 +6340,9 @@
                     if (slIn) slIn.value = nextPrice.toFixed(decimals);
                 }
                 activePend._activePendField = field;
+                const bar = document.getElementById('tv-target-confirm-bar');
+                if (bar) this._positionTargetConfirmBar(bar, activePend);
+                this._startConfirmAnchorTracker();
                 this._syncRRGuidesForPending(activePend);
                 return;
             }
@@ -9968,7 +9983,8 @@
             const targetParts = [];
             if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
             if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
-            const ordText = targetParts.length > 0 ? `${baseTxt} · ${targetParts.join(' · ')}` : baseTxt;
+            const ordTag = this._getOrderTicketTag(ord);
+            const ordText = targetParts.length > 0 ? `${ordTag}${baseTxt} · ${targetParts.join(' · ')}` : `${ordTag}${baseTxt}`;
 
             if (!data.configured) {
                 data.configured = true;
