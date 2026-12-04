@@ -5918,7 +5918,9 @@
                     exit_preset: String(params.exitPreset || params.exit_preset || ((params.exitMode || params.exit_mode) === 'specific_price' ? 'custom' : 'market')).toLowerCase(),
                     exit_price: Number(params.exitPrice != null ? params.exitPrice : (params.exit_price || 0)),
                     hard_sl: Number(params.hardSl != null ? params.hardSl : (params.hard_sl || 0)),
-                    digits: Number(params.digits || 0)
+                    digits: Number(params.digits || 0),
+                    wick_trail: params.wickTrail !== undefined ? Boolean(params.wickTrail) : (params.wick_trail !== undefined ? Boolean(params.wick_trail) : true),
+                    hard_sl_locked: Boolean(params.hardSlLocked !== undefined ? params.hardSlLocked : params.hard_sl_locked)
                 };
 
                 let result = null;
