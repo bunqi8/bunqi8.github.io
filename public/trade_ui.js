@@ -1285,26 +1285,54 @@
                     flex-direction: row !important;
                     align-items: stretch !important;
                     border-radius: 8px !important;
-                    border: 1px solid rgba(19, 23, 34, 0.12) !important;
-                    background: rgba(255, 255, 255, 0.96) !important;
-                    backdrop-filter: blur(8px) !important;
-                    -webkit-backdrop-filter: blur(8px) !important;
-                    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08) !important;
+                    border: 1px solid rgba(19, 23, 34, 0.09) !important;
+                    background: rgba(255, 255, 255, 0.16) !important;
+                    box-shadow: none !important;
+                    opacity: 0.78 !important;
                     padding: 3px !important;
                     gap: 4px !important;
                     box-sizing: border-box !important;
                     position: relative !important;
                     font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
+                    transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease !important;
+                }
+                .tv-dock-card:hover,
+                .tv-dock-card:focus-within {
+                    opacity: 1 !important;
+                    background: rgba(255, 255, 255, 0.88) !important;
+                    border-color: rgba(19, 23, 34, 0.14) !important;
+                    backdrop-filter: blur(6px) !important;
+                    -webkit-backdrop-filter: blur(6px) !important;
+                    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08) !important;
                 }
                 .tv-dock-card.tv-dock-dark {
-                    border-color: rgba(255, 255, 255, 0.13) !important;
-                    background: rgba(30, 34, 45, 0.96) !important;
+                    border-color: rgba(255, 255, 255, 0.10) !important;
+                    background: rgba(19, 23, 34, 0.22) !important;
+                    box-shadow: none !important;
+                }
+                .tv-dock-card.tv-dock-dark:hover,
+                .tv-dock-card.tv-dock-dark:focus-within {
+                    opacity: 1 !important;
+                    background: rgba(30, 34, 45, 0.88) !important;
+                    border-color: rgba(255, 255, 255, 0.16) !important;
+                    backdrop-filter: blur(6px) !important;
+                    -webkit-backdrop-filter: blur(6px) !important;
                     box-shadow: 0 3px 14px rgba(0, 0, 0, 0.42) !important;
                 }
                 .tv-dock-card-instant {
                     padding: 3px 4px !important;
                     align-items: center !important;
                     gap: 4px !important;
+                }
+                .tv-dock-card-instant .tv-legend-lot-wrap,
+                .tv-dock-card-instant .tv-legend-icon-btn:not(.tv-legend-icon-btn-active),
+                .tv-dock-card-instant .tv-legend-acc-pill {
+                    background: rgba(255, 255, 255, 0.28) !important;
+                }
+                .tv-dock-card-instant.tv-dock-dark .tv-legend-lot-wrap,
+                .tv-dock-card-instant.tv-dock-dark .tv-legend-icon-btn:not(.tv-legend-icon-btn-active),
+                .tv-dock-card-instant.tv-dock-dark .tv-legend-acc-pill {
+                    background: rgba(255, 255, 255, 0.06) !important;
                 }
                 .tv-dock-card .tv-legend-lot-wrap,
                 .tv-dock-card .tv-legend-icon-btn,
@@ -1352,13 +1380,13 @@
                     font-size: 9.5px !important;
                     font-weight: 600 !important;
                     font-feature-settings: 'tnum' !important;
-                    background: #f0f3fa !important;
+                    background: rgba(240, 243, 250, 0.45) !important;
                     color: #5d606b !important;
                     border: 1px solid rgba(19, 23, 34, 0.08) !important;
                     pointer-events: none !important;
                 }
                 .tv-dock-dark .tv-dom-spread-badge {
-                    background: #2a2e39 !important;
+                    background: rgba(42, 46, 57, 0.48) !important;
                     color: #b2b5be !important;
                     border-color: rgba(255, 255, 255, 0.1) !important;
                 }
@@ -1370,12 +1398,15 @@
                     height: 23px !important;
                     padding: 0 5px !important;
                     border-radius: 4px !important;
-                    background: #f8f9fd !important;
+                    background: rgba(248, 249, 253, 0.30) !important;
                     pointer-events: none !important;
                     box-sizing: border-box !important;
                 }
+                .tv-dock-card:hover .tv-dom-quote-cell {
+                    background: rgba(248, 249, 253, 0.78) !important;
+                }
                 .tv-dock-dark .tv-dom-quote-cell {
-                    background: rgba(255, 255, 255, 0.05) !important;
+                    background: rgba(255, 255, 255, 0.04) !important;
                 }
                 .tv-dom-quote-tag {
                     font-size: 8.5px !important;
@@ -1492,12 +1523,12 @@
                 .tv-dock-controls .tv-legend-lot-wrap {
                     height: 23px !important;
                     border-radius: 5px !important;
-                    border-color: rgba(19, 23, 34, 0.12) !important;
-                    background: #f8f9fd !important;
+                    border-color: rgba(19, 23, 34, 0.10) !important;
+                    background: rgba(248, 249, 253, 0.28) !important;
                 }
                 .tv-dock-dark .tv-dock-controls .tv-legend-lot-wrap {
-                    background: rgba(255, 255, 255, 0.05) !important;
-                    border-color: rgba(255, 255, 255, 0.12) !important;
+                    background: rgba(255, 255, 255, 0.04) !important;
+                    border-color: rgba(255, 255, 255, 0.10) !important;
                 }
                 .tv-dock-controls .tv-legend-lot-step {
                     width: 18px !important;
@@ -1515,14 +1546,14 @@
                     padding: 0 7px !important;
                     border-radius: 5px !important;
                     font-size: 10.5px !important;
-                    background: #f8f9fd !important;
-                    border-color: rgba(19, 23, 34, 0.12) !important;
+                    background: rgba(248, 249, 253, 0.28) !important;
+                    border-color: rgba(19, 23, 34, 0.10) !important;
                     flex: 1 1 auto !important;
                     justify-content: center !important;
                 }
                 .tv-dock-dark .tv-dock-controls .tv-legend-acc-pill {
-                    background: rgba(255, 255, 255, 0.05) !important;
-                    border-color: rgba(255, 255, 255, 0.12) !important;
+                    background: rgba(255, 255, 255, 0.04) !important;
+                    border-color: rgba(255, 255, 255, 0.10) !important;
                     color: #d1d4dc !important;
                 }
                 .tv-dock-mini-btn {
@@ -1530,8 +1561,8 @@
                     min-width: 24px !important;
                     padding: 0 5px !important;
                     border-radius: 5px !important;
-                    border: 1px solid rgba(19, 23, 34, 0.12) !important;
-                    background: #f8f9fd !important;
+                    border: 1px solid rgba(19, 23, 34, 0.10) !important;
+                    background: rgba(248, 249, 253, 0.28) !important;
                     color: #5d606b !important;
                     font-size: 10px !important;
                     font-weight: 600 !important;
