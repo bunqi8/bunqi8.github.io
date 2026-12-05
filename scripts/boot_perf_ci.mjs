@@ -544,11 +544,35 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const mainHovW = mainR._cache.right - mainR._cache.left;
                   ordR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
                   const ordHovW = ordR._cache.right - ordR._cache.left;
+                  // Verify hover projection pill (#tv-line-hover-projection) follows ss2 design (rounded 4px closed pill, 5px gap, matched card height, #ticket chip)
+                  let hoverProjSs2Ok = false;
+                  try {
+                    const nlData = ui.nativeLines?.get(paperPos.ticket);
+                    const testTpLine = nlData?.tpLine || posEntry;
+                    const mockData = nlData || { pos: paperPos };
+                    if (testTpLine && paperPos) {
+                      ui._renderLineHoverProjection({ kind: 'tp', data: mockData, pos: paperPos, lineObj: testTpLine });
+                      const pEl = document.getElementById('tv-line-hover-projection');
+                      const tpHit = ui._getLineCanvasHitMetrics(testTpLine);
+                      const tpRect = ui._getLinePaneContext?.(testTpLine);
+                      const gapOk = (!tpHit?.cache || !tpRect) ? true : (parseInt(pEl.style.left, 10) + pEl.getBoundingClientRect().width <= (tpRect.paneLeft + tpHit.cache.left - 3));
+                      const hMatchOk = (!tpHit?.cache || !Number.isFinite(tpHit.cache.top)) ? true : Math.abs(parseInt(pEl.style.height, 10) - Math.max(16, Math.round(tpHit.cache.bottom - tpHit.cache.top))) <= 1;
+                      const tpProjOk = Boolean(pEl && pEl.style.display !== 'none' && pEl.style.borderRadius === '4px' && pEl.style.borderRightStyle !== 'none' && pEl.textContent.includes(`#${paperPos.ticket}`) && gapOk && hMatchOk);
+                      ui._renderLineHoverProjection({ kind: 'pos', data: mockData, pos: paperPos, lineObj: posEntry || testTpLine });
+                      const pPosEl = document.getElementById('tv-line-hover-projection');
+                      const posChip = pPosEl?.firstElementChild;
+                      const posProjOk = Boolean(pPosEl && pPosEl.style.borderRadius === '4px' && pPosEl.style.borderRightStyle !== 'none' && posChip && posChip.textContent.includes(`#${paperPos.ticket}`) && posChip.style.backgroundColor);
+                      ui._hideLineHoverProjection();
+                      hoverProjSs2Ok = tpProjOk && posProjOk;
+                    } else {
+                      hoverProjSs2Ok = true;
+                    }
+                  } catch (_) {}
                   roundedCardOk = mainR._tvPatchedRoundedCard && ordR._tvPatchedRoundedCard
                     && unhoveredCloseW === 0 && unhoveredCancelW === 0
                     && hoveredCloseW === 20 && hoveredCancelW === 16
                     && mainHovW === mainUnhovW + 20 && ordHovW === ordUnhovW + 16
-                    && mainQtyLeftOk && mainArcsOk && ordChevronOk;
+                    && mainQtyLeftOk && mainArcsOk && ordChevronOk && hoverProjSs2Ok;
                 } catch (_) {}
                 hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && roundedCardOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }

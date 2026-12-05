@@ -6019,13 +6019,14 @@
                     ? `<span title="Stealth hidden on server" style="color:#0d9488;font-weight:700;">🥷</span>`
                     : (sMode === 'armed' ? `<span title="Stealth armed on MT5" style="color:#0ea5e9;font-weight:700;">🛡️</span>` : '');
 
+                const hasTicketChip = true;
                 bodyHtml = `
-                    <span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pos.ticket}</span>
-                    ${stealthBadge ? `${stealthBadge}` : ''}
-                    <span style="color:${mutedColor};">&middot;</span>
-                    <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
-                    <span style="color:${mutedColor};">&middot;</span>
-                    <span style="font-variant-numeric:tabular-nums;">Bal${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
+                    <span style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;background:${this._hexWithAlpha(accentColor, isDark ? 0.14 : 0.06)};border-right:1px solid ${this._hexWithAlpha(accentColor, 0.28)};color:${accentColor};font-variant-numeric:tabular-nums;font-weight:700;font-size:10px;flex-shrink:0;">#${pos.ticket}${stealthBadge ? ` ${stealthBadge}` : ''}</span>
+                    <span style="display:inline-flex;align-items:center;gap:5px;padding:0 7px;">
+                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
+                        <span style="color:${mutedColor};">&middot;</span>
+                        <span style="font-variant-numeric:tabular-nums;">Bal${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
+                    </span>
                 `;
             } else {
                 const entryPrice = Number(pos.open_price || 0);
@@ -6054,11 +6055,12 @@
                 }
 
                 bodyHtml = `
-                    <span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pos.ticket}</span>
-                    <span style="color:${mutedColor};">&middot;</span>
-                    <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${entryPrice.toFixed(decimals)}</span>
-                    <span style="color:${mutedColor};">&middot;</span>
-                    ${parts.join(`<span style="color:${mutedColor};">&middot;</span>`)}
+                    <span style="display:inline-flex;align-items:center;height:100%;padding:0 6px;background:${accentColor};color:#ffffff;font-variant-numeric:tabular-nums;font-weight:700;font-size:10.5px;flex-shrink:0;">#${pos.ticket}</span>
+                    <span style="display:inline-flex;align-items:center;gap:5px;padding:0 7px;">
+                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${entryPrice.toFixed(decimals)}</span>
+                        <span style="color:${mutedColor};">&middot;</span>
+                        ${parts.join(`<span style="color:${mutedColor};">&middot;</span>`)}
+                    </span>
                 `;
             }
 
@@ -6068,12 +6070,13 @@
                 z-index: 10040;
                 display: inline-flex;
                 align-items: center;
-                gap: 5px;
-                height: 21px;
-                padding: 0 7px;
-                border-radius: 3px 0 0 3px;
+                gap: 0;
+                height: 20px;
+                padding: 0;
+                border-radius: 4px;
                 background: ${bgColor};
                 border: 1px solid ${accentColor};
+                box-shadow: ${isDark ? '0 2px 8px rgba(0, 0, 0, 0.36)' : '0 2px 6px rgba(19, 23, 34, 0.10)'};
                 color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                 font-size: 11px;
@@ -6086,16 +6089,26 @@
             el.style.display = 'inline-flex';
             el.innerHTML = bodyHtml;
 
-            const coords = this._getConfirmBarAnchor(lineObj, el, { dock: true });
+            const coords = this._getConfirmBarAnchor(lineObj, el, { dock: true, dockGap: 5, matchCardHeight: true });
             if (coords && coords.hidden) {
                 el.style.display = 'none';
                 return;
             }
             if (coords) {
-                const lineH = coords.lineH || 21;
+                const lineH = coords.lineH || 20;
                 let top = coords.top;
                 let left = coords.left;
                 let dockSide = coords.dockSide || 'left';
+                el.style.height = `${lineH}px`;
+                el.style.fontSize = lineH <= 17 ? '10px' : '11px';
+
+                // Re-measure after height/fontSize match so the 5px gap to the card remains exact
+                if (dockSide === 'left' && Number.isFinite(coords.badgeLeft)) {
+                    const mRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+                    if (mRect && mRect.width > 0) {
+                        left = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - mRect.width - 5));
+                    }
+                }
 
                 // If an active confirm bar is docked on this same row, step cleanly above/below it
                 const confirmBar = document.getElementById('tv-target-confirm-bar');
@@ -6105,25 +6118,23 @@
                         const boxTop = Number.isFinite(coords.boxTop) ? coords.boxTop : top;
                         const boxBottom = Number.isFinite(coords.boxBottom) ? coords.boxBottom : (top + lineH);
                         const minTop = coords.minTop || 6;
-                        top = (boxTop - lineH - 2 >= minTop) ? Math.round(boxTop - lineH - 2) : Math.round(boxBottom + 2);
+                        top = (boxTop - lineH - 3 >= minTop) ? Math.round(boxTop - lineH - 3) : Math.round(boxBottom + 3);
                         const elRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
                         const elW = (elRect && elRect.width > 0) ? elRect.width : 220;
                         const viewRight = coords.viewRight || (window.innerWidth || 1200);
                         const minLeft = coords.minLeft || 6;
                         const anchorX = Number.isFinite(coords.badgeLeft) ? coords.badgeLeft : left;
-                        left = Math.round(Math.max(minLeft, Math.min(viewRight - elW - 6, anchorX - elW + 1)));
+                        left = Math.round(Math.max(minLeft, Math.min(viewRight - elW - 6, anchorX - elW - 5)));
                         dockSide = 'float';
                     }
                 }
 
                 el.style.top = `${Math.round(top)}px`;
                 el.style.left = `${Math.round(left)}px`;
-                el.style.height = `${lineH}px`;
                 el.style.bottom = 'auto';
                 el.style.transform = 'none';
-                el.style.borderRadius = dockSide === 'left' ? '3px 0 0 3px' : (dockSide === 'right' ? '0 3px 3px 0' : '3px');
-                el.style.borderRight = dockSide === 'left' ? 'none' : `1px solid ${accentColor}`;
-                el.style.borderLeft = dockSide === 'right' ? 'none' : `1px solid ${accentColor}`;
+                el.style.borderRadius = '4px';
+                el.style.border = `1px solid ${accentColor}`;
             } else {
                 el.style.bottom = '96px';
                 el.style.left = '50%';
@@ -7441,12 +7452,14 @@
                 const barW = (barRect && barRect.width > 0) ? barRect.width : (opts.dock ? 180 : 320);
                 const lineScreenY = iframeRect.top + canvasRect.top + liveY;
                 const hasCacheBox = metrics.cache && Number.isFinite(metrics.cache.top) && Number.isFinite(metrics.cache.bottom);
-                const cacheH = hasCacheBox ? Math.max(20, Math.min(26, Math.round(metrics.cache.bottom - metrics.cache.top))) : 22;
-                const boxTop = hasCacheBox
-                    ? (Number.isFinite(metrics.y) ? (iframeRect.top + canvasRect.top + metrics.cache.top + (liveY - metrics.y)) : (lineScreenY - cacheH / 2))
-                    : (lineScreenY - 11);
-                const boxBottom = boxTop + cacheH;
-                const lineH = Math.max(20, Math.min(26, Math.round(boxBottom - boxTop) || 21));
+                const rawCacheH = hasCacheBox ? Math.round(metrics.cache.bottom - metrics.cache.top) : 21;
+                const minBarH = opts.matchCardHeight ? 16 : 20;
+                const lineH = Math.max(minBarH, Math.min(26, rawCacheH || 21));
+                const centerScreenY = hasCacheBox
+                    ? (iframeRect.top + canvasRect.top + ((metrics.cache.top + metrics.cache.bottom) / 2) + (Number.isFinite(metrics.y) ? (liveY - metrics.y) : 0))
+                    : lineScreenY;
+                const boxTop = centerScreenY - lineH / 2;
+                const boxBottom = boxTop + lineH;
                 const barH = (barRect && barRect.height > 0) ? barRect.height : (opts.dock ? lineH : 34);
 
                 const paneRight = paneLeft + paneWidth;
@@ -7458,12 +7471,13 @@
                     const badgeLeft = paneLeft + metrics.cache.left;
                     const badgeRight = paneLeft + metrics.cache.right;
                     const dockedTop = Math.max(minTop, Math.round(boxTop));
+                    const dockGap = Number.isFinite(opts.dockGap) ? opts.dockGap : 5;
 
-                    // Prefer flush attachment directly onto the left border of the native line badge
-                    if (badgeLeft - barW + 1 >= minLeft) {
+                    // Dock with clean breathing gap next to ss2 rounded/chevron card corners
+                    if (badgeLeft - barW - dockGap >= minLeft) {
                         return {
                             top: dockedTop,
-                            left: Math.round(badgeLeft - barW + 1),
+                            left: Math.round(badgeLeft - barW - dockGap),
                             lineH,
                             dockSide: 'left',
                             badgeLeft,
@@ -7476,11 +7490,10 @@
                             hidden: false
                         };
                     }
-                    // Fallback: attach flush onto right side if badge sits far left
-                    if (badgeRight + barW - 1 <= viewRight - 6) {
+                    if (badgeRight + barW + dockGap <= viewRight - 6) {
                         return {
                             top: dockedTop,
-                            left: Math.round(badgeRight - 1),
+                            left: Math.round(badgeRight + dockGap),
                             lineH,
                             dockSide: 'right',
                             badgeLeft,
@@ -9769,7 +9782,7 @@
             if ((pending.actionType === 'modify_dyn_sl' || pending.slMode === 'dyn') && pending.data && pending.data.dynSlLine) {
                 anchorLine = pending.data.dynSlLine;
             }
-            const coords = this._getConfirmBarAnchor(anchorLine, bar, { dock: true });
+            const coords = this._getConfirmBarAnchor(anchorLine, bar, { dock: true, dockGap: 5 });
             if (coords && coords.hidden) {
                 if (bar.style.visibility !== 'hidden') bar.style.visibility = 'hidden';
                 if (actionsEl && actionsEl.style.visibility !== 'hidden') actionsEl.style.visibility = 'hidden';
@@ -9789,8 +9802,8 @@
                     const actRect = (typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
                     const actW = (actRect && actRect.width > 0) ? actRect.width : 48;
                     const dockedTop = Math.max(coords.minTop || 6, Math.round(coords.boxTop));
-                    // Always dock actions immediately left of native badge ([Info] [Apply | Edit | Undo] [Native])
-                    const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW + 1));
+                    // Dock actions cleanly 5px left of ss2 card as a closed rounded-4px capsule ([Info][Apply|Edit|Undo])
+                    const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW - 5));
                     const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
                     const setIf = (el, prop, val) => { if (el.style[prop] !== val) el.style[prop] = val; };
                     setIf(actionsEl, 'top', `${dockedTop}px`);
@@ -9798,8 +9811,8 @@
                     setIf(actionsEl, 'height', hPx);
                     setIf(actionsEl, 'bottom', 'auto');
                     setIf(actionsEl, 'transform', 'none');
-                    setIf(actionsEl, 'borderRadius', '0px');
-                    setIf(actionsEl, 'borderRight', 'none');
+                    setIf(actionsEl, 'borderRadius', '0px 4px 4px 0px');
+                    setIf(actionsEl, 'borderRight', `1px solid ${actBorderC}`);
                     setIf(actionsEl, 'borderLeft', `1px solid ${actBorderC}`);
                     setIf(actionsEl, 'flexDirection', 'row-reverse');
 
@@ -9808,7 +9821,7 @@
                     setIf(bar, 'height', hPx);
                     setIf(bar, 'bottom', 'auto');
                     setIf(bar, 'transform', 'none');
-                    setIf(bar, 'borderRadius', '3px 0px 0px 3px');
+                    setIf(bar, 'borderRadius', '4px 0px 0px 4px');
                     setIf(bar, 'borderRight', 'none');
                     setIf(bar, 'borderLeft', `1px solid ${borderC}`);
                     setIf(bar, 'flexDirection', 'row');
@@ -9822,14 +9835,11 @@
                 if (bar.style.height !== hPx) bar.style.height = hPx;
                 if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
                 if (bar.style.transform !== 'none') bar.style.transform = 'none';
-                const radius = coords.dockSide === 'left'
-                    ? '3px 0 0 3px'
-                    : (coords.dockSide === 'right' ? '0 3px 3px 0' : '3px');
-                if (bar.style.borderRadius !== radius) bar.style.borderRadius = radius;
+                if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
                 const flexDir = coords.dockSide === 'right' ? 'row-reverse' : 'row';
                 if (bar.style.flexDirection !== flexDir) bar.style.flexDirection = flexDir;
-                bar.style.borderRight = coords.dockSide === 'left' ? 'none' : `1px solid ${borderC}`;
-                bar.style.borderLeft = coords.dockSide === 'right' ? 'none' : `1px solid ${borderC}`;
+                bar.style.borderRight = `1px solid ${borderC}`;
+                bar.style.borderLeft = `1px solid ${borderC}`;
             } else {
                 if (bar.style.top !== 'auto') bar.style.top = 'auto';
                 if (bar.style.bottom !== '52px') bar.style.bottom = '52px';
@@ -9953,7 +9963,7 @@
                 padding: 0;
                 background: ${bgColor};
                 border: 1px solid ${activeBorderColor};
-                box-shadow: ${isMktConfirm ? `0 0 0 1px ${activeBorderColor}, 0 2px 10px rgba(217,119,6,0.35)` : 'none'};
+                box-shadow: ${isMktConfirm ? `0 0 0 1px ${activeBorderColor}, 0 2px 10px rgba(217,119,6,0.35)` : (isDark ? '0 2px 8px rgba(0,0,0,0.36)' : '0 2px 6px rgba(19,23,34,0.10)')};
                 color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                 font-size: 11px;
@@ -9963,9 +9973,9 @@
                 box-sizing: border-box;
                 overflow: hidden;
             `;
-            bar.style.cssText = `${baseCss} border-radius: 3px 0 0 3px;`;
+            bar.style.cssText = `${baseCss} border-radius: 4px 0 0 4px;`;
             bar.style.display = 'inline-flex';
-            actionsEl.style.cssText = `${baseCss} border-radius: 0 3px 3px 0;`;
+            actionsEl.style.cssText = `${baseCss} border-radius: 0 4px 4px 0;`;
             actionsEl.style.display = 'inline-flex';
 
             const iconCheckSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
