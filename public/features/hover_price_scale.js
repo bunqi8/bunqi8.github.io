@@ -866,6 +866,136 @@
         } catch (_) {}
     }
 
+    function buildRoundRectPath(ctx, x, y, w, h, radii) {
+        const [tl, tr, br, bl] = radii;
+        ctx.beginPath();
+        ctx.moveTo(x + tl, y);
+        ctx.lineTo(x + w - tr, y);
+        if (tr > 0) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+        else ctx.lineTo(x + w, y);
+        ctx.lineTo(x + w, y + h - br);
+        if (br > 0) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+        else ctx.lineTo(x + w, y + h);
+        ctx.lineTo(x + bl, y + h);
+        if (bl > 0) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+        else ctx.lineTo(x, y + h);
+        ctx.lineTo(x, y + tl);
+        if (tl > 0) ctx.arcTo(x, y, x + tl, y, tl);
+        else ctx.lineTo(x, y);
+        ctx.closePath();
+    }
+
+    function drawRoundedSegmentBox(r, ctx, x, y, w, h, fill, stroke, blocked) {
+        if (!(w > 1 && h > 1)) return;
+        const c = (r && r._cache) || {};
+        const isFirst = !Number.isFinite(c.left) || Math.abs(x - c.left) <= 1;
+        const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
+        const rad = Math.min(Math.floor((h - 1) / 2), h <= 16 ? 4 : 5);
+        const tl = isFirst ? rad : 0;
+        const bl = isFirst ? rad : 0;
+        const tr = isLast ? rad : 0;
+        const br = isLast ? rad : 0;
+        const bx = x + (isFirst ? 0.5 : 0);
+        const by = y + 0.5;
+        const bw = w - (isFirst ? 0.5 : 0) - (isLast ? 0.5 : 0);
+        const bh = h - 1;
+        ctx.save();
+        if (fill) {
+            ctx.fillStyle = fill;
+            buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+            ctx.fill();
+        }
+        if (blocked) {
+            ctx.fillStyle = 'rgba(140, 140, 140, 0.75)';
+            buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+            ctx.fill();
+        }
+        if (stroke) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 1;
+            if (isFirst) {
+                buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+                ctx.stroke();
+            } else {
+                ctx.beginPath();
+                ctx.rect(x, y - 0.5, w + 1, h + 1);
+                ctx.clip();
+                buildRoundRectPath(ctx, x - 0.5, by, w, bh, [0, tr, br, 0]);
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+    }
+
+    function drawCrossIcon(ctx, x, y, w, h, color) {
+        if (!(w > 4 && h > 4)) return;
+        const padX = Math.min(6.5, (w - 8) / 2);
+        const padY = Math.min(6.5, (h - 8) / 2);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x + padX, y + padY);
+        ctx.lineTo(x + w - padX, y + h - padY);
+        ctx.moveTo(x + w - padX, y + padY);
+        ctx.lineTo(x + padX, y + h - padY);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function patchRoundedCardRenderer(r) {
+        if (!r || r._tvPatchedRoundedCard) return false;
+        r._tvPatchedRoundedCard = true;
+        if (typeof r._drawBody === 'function') {
+            r._drawBody = function (ctx, x, y) {
+                const a = this._adapter;
+                drawRoundedSegmentBox(this, ctx, x, y, this._bodyWidth(ctx), this._height(), a.getBodyBackgroundColor(), a.getBodyBorderColor(), false);
+            };
+        }
+        if (typeof r._drawQuantity === 'function') {
+            r._drawQuantity = function (ctx, x, y) {
+                const a = this._adapter;
+                drawRoundedSegmentBox(this, ctx, x, y, this._quantityWidth(ctx), this._height(), a.getQuantityBackgroundColor(), a.getQuantityBorderColor(), false);
+            };
+        }
+        if (typeof r._drawCancelButton === 'function') {
+            r._drawCancelButton = function (ctx, x, y) {
+                const a = this._adapter;
+                const w = this._cancelButtonWidth();
+                const h = this._height();
+                const blocked = Boolean(a.getBlocked && a.getBlocked());
+                drawRoundedSegmentBox(this, ctx, x, y, w, h, a.getCancelButtonBackgroundColor(), a.getCancelButtonBorderColor(), blocked);
+                drawCrossIcon(ctx, x, y, w, h, a.getCancelButtonIconColor());
+            };
+        }
+        if (typeof r._drawCloseButton === 'function') {
+            r._drawCloseButton = function (ctx, x, y) {
+                const a = this._adapter;
+                const w = this._closeButtonWidth();
+                const h = this._height();
+                drawRoundedSegmentBox(this, ctx, x, y, w, h, a.getCloseButtonBackgroundColor(), a.getCloseButtonBorderColor(), Boolean(a._blocked));
+                drawCrossIcon(ctx, x, y, w, h, a.getCloseButtonIconColor());
+            };
+        }
+        if (typeof r._drawReverseButton === 'function') {
+            const origRev = r._drawReverseButton;
+            r._drawReverseButton = function (ctx, x, y) {
+                const w = this._reverseButtonWidth(ctx);
+                const h = this._height();
+                const c = this._cache || {};
+                const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
+                const rad = Math.min(Math.floor((h - 1) / 2), h <= 16 ? 4 : 5);
+                ctx.save();
+                buildRoundRectPath(ctx, x, y + 0.5, w - (isLast ? 0.5 : 0), h - 1, [0, isLast ? rad : 0, isLast ? rad : 0, 0]);
+                ctx.clip();
+                origRev.call(this, ctx, x, y);
+                ctx.restore();
+                drawRoundedSegmentBox(this, ctx, x, y, w, h, null, this._adapter.getReverseButtonBorderColor(), false);
+            };
+        }
+        return true;
+    }
+
     window.TVHoverPriceScale = {
         sync,
         cancel,
@@ -877,5 +1007,6 @@
         layoutOverlappingChartLines,
         renderOrderGroupBrackets,
         computeExpandedPriceRange,
+        patchRoundedCardRenderer,
     };
 })();

@@ -884,7 +884,18 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock21')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock24')
+            .then(() => {
+                const ui = window.TradeUIInstance;
+                if (ui && typeof ui._getAllChartGroupEntries === 'function' && typeof ui._patchLineOrderIdCanvasRenderer === 'function') {
+                    for (const [ticket, d] of ui._getAllChartGroupEntries()) {
+                        if (!d || d.destroyed) continue;
+                        for (const a of [d.posLine, d.line, d.tpLine, d.slLine, d.dynSlLine, d.projTpLine, d.tpArmLine, d.slArmLine]) {
+                            if (a) { ui._patchLineOrderIdCanvasRenderer(a, ticket); ui._forceLineRedraw?.(a); }
+                        }
+                    }
+                }
+            })
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
         window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261205dock23')
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));

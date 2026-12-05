@@ -477,7 +477,49 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 chart?._chartWidget?.model?.()?.resetScales?.();
                 const resetMarginOk = Boolean(ts && usePctWv?.value() === true && Number(pctWv?.value() || 0) >= 14);
                 try { usePctWv?.destroy?.(); pctWv?.destroy?.(); } catch (_) {}
-                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
+                let roundedCardOk = false;
+                try {
+                  let arcCount = 0;
+                  const fakeCtx = {
+                    save: () => {}, restore: () => {}, beginPath: () => {}, closePath: () => {},
+                    moveTo: () => {}, lineTo: () => {}, rect: () => {}, clip: () => {},
+                    fill: () => {}, stroke: () => {}, fillRect: () => {}, strokeRect: () => {},
+                    arcTo: () => { arcCount++; },
+                  };
+                  const makeFakeRenderer = (hasCancel, hasClose) => ({
+                    _cache: { left: 100, right: 220 },
+                    _height: () => 20,
+                    _bodyWidth: () => 80,
+                    _quantityWidth: () => 20,
+                    _cancelButtonWidth: () => 20,
+                    _closeButtonWidth: () => 20,
+                    _adapter: {
+                      getBodyBackgroundColor: () => '#fff', getBodyBorderColor: () => '#2962ff',
+                      getQuantityBackgroundColor: () => '#2962ff', getQuantityBorderColor: () => '#2962ff',
+                      getCancelButtonBackgroundColor: () => '#fff', getCancelButtonBorderColor: () => '#2962ff', getCancelButtonIconColor: () => '#2962ff',
+                      getCloseButtonBackgroundColor: () => '#fff', getCloseButtonBorderColor: () => '#2962ff', getCloseButtonIconColor: () => '#2962ff',
+                      getBlocked: () => false,
+                    },
+                    _drawBody: () => {},
+                    _drawQuantity: () => {},
+                    ...(hasCancel ? { _drawCancelButton: () => {} } : {}),
+                    ...(hasClose ? { _drawCloseButton: () => {} } : {}),
+                  });
+                  const ordR = makeFakeRenderer(true, false);
+                  const posR = makeFakeRenderer(false, true);
+                  hps.patchRoundedCardRenderer(ordR);
+                  hps.patchRoundedCardRenderer(posR);
+                  ordR._drawBody(fakeCtx, 100, 50);
+                  const ordBodyArcs = arcCount; // 2 left corners * (fill + stroke) = 4
+                  ordR._drawQuantity(fakeCtx, 180, 50);
+                  const ordQtyArcs = arcCount; // middle segment adds 0 arcs
+                  ordR._drawCancelButton(fakeCtx, 200, 50);
+                  const ordCancelArcs = arcCount; // 2 right corners * (fill + stroke) = 4 more
+                  posR._drawBody(fakeCtx, 100, 90);
+                  posR._drawCloseButton(fakeCtx, 200, 90);
+                  roundedCardOk = ordR._tvPatchedRoundedCard && posR._tvPatchedRoundedCard && ordBodyArcs === 4 && ordQtyArcs === 4 && ordCancelArcs === 8 && arcCount === 16;
+                } catch (_) {}
+                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && roundedCardOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
             } catch (_) {}
             // Verify Draft order renders on the RIGHT (+16px), Last Close supports nsBars (e.g. Heikin Ashi), and Smart Alt+Click zones route cleanly

@@ -5740,6 +5740,9 @@
                     for (const { r, isOrder } of targets) {
                         r._tvGroupMgr = this;
                         r._tvLineAdapter = adapter;
+                        if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.patchRoundedCardRenderer === 'function') {
+                            window.TVHoverPriceScale.patchRoundedCardRenderer(r);
+                        }
                         if (typeof r._height === 'function' && !r._tvPatchedCompactSize) {
                             const oH = r._height, oB = r._bodyWidth, oQ = r._quantityWidth;
                             const measure = (ctx, f, t) => { ctx.save(); ctx.font = f; const w = ctx.measureText(t).width; ctx.restore(); return w; };
