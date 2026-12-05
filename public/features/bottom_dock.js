@@ -198,6 +198,11 @@
                 .tv-dock-tab-live {
                     display: inline-flex;
                     align-items: center;
+                    min-width: 196px;
+                    max-width: 240px;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
                     gap: 5px;
                     font-size: 11px;
                     font-weight: 600;
@@ -209,9 +214,12 @@
                 .tv-dock-tab-badge {
                     font-size: 10px;
                     font-weight: 700;
-                    padding: 1px 6px;
+                    min-width: 18px;
+                    text-align: center;
+                    padding: 1px 5px;
                     border-radius: 10px;
                     line-height: 1.3;
+                    font-variant-numeric: tabular-nums;
                 }
                 .tv-dock-tab-sub {
                     font-size: 9.5px;
