@@ -453,96 +453,102 @@
                 return { success: false, reason: 'Gist ID not configured for this bridge' };
             }
 
-            if (ep._isGistSyncing) {
-                return { success: false, reason: 'Gist sync already in progress' };
+            if (ep._gistSyncPromise) {
+                return ep._gistSyncPromise;
             }
             ep._isGistSyncing = true;
 
-            try {
-                const url = `https://api.github.com/gists/${ep.gistId.trim()}?t=${Date.now()}`;
-                const headers = {
-                    'Accept': 'application/vnd.github.v3+json'
-                };
-                if (token && token.trim()) {
-                    headers['Authorization'] = `token ${token.trim()}`;
-                }
-                const fetchOpts = { headers };
-                if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-                    fetchOpts.signal = AbortSignal.timeout(4500);
-                }
-                const res = await fetch(url, fetchOpts);
-                if (!res.ok) throw new Error(`GitHub Gist HTTP ${res.status}`);
-                const data = await res.json();
-                const files = data.files || {};
-
-                // Look for bridge_endpoint.json or mt5_bridges.json or first .json file in Gist
-                let rawContent = null;
-                if (files['bridge_endpoint.json'] && files['bridge_endpoint.json'].content) {
-                    rawContent = files['bridge_endpoint.json'].content;
-                } else if (files['mt5_bridges.json'] && files['mt5_bridges.json'].content) {
-                    rawContent = files['mt5_bridges.json'].content;
-                } else {
-                    const firstJson = Object.values(files).find(f => f.filename && f.filename.endsWith('.json') && f.content);
-                    if (firstJson) rawContent = firstJson.content;
-                }
-
-                if (!rawContent) throw new Error('No valid JSON endpoint data found in Gist');
-                const parsed = JSON.parse(rawContent);
-
-                // Extract encrypted vault or URL payload
-                let targetBlob = parsed.vault || parsed.payload || parsed.endpoint_url || parsed.url;
-                if (!targetBlob && parsed.bridges) {
-                    const matching = Object.values(parsed.bridges).find(b => b && (b.vault || b.payload || b.endpoint_url || b.url));
-                    if (matching) targetBlob = matching.vault || matching.payload || matching.endpoint_url || matching.url;
-                }
-
-                if (!targetBlob) throw new Error('No encrypted vault payload found in Gist');
-
-                const vaultData = await this.decryptE2EVault(targetBlob, ep.apiKey);
-                if (!vaultData || vaultData.error) {
-                    throw new Error('Failed to decrypt Gist vault. Check the bridge API key.');
-                }
-
-                const decryptedUrl = vaultData.endpoint_url || vaultData.url || (typeof vaultData === 'string' ? vaultData : '');
-                if (!decryptedUrl || !decryptedUrl.startsWith('http')) {
-                    throw new Error('Invalid endpoint URL inside decrypted Gist vault.');
-                }
-
-                const clean = decryptedUrl.trim().replace(/\/+$/, '');
-                const changed = clean !== ep.url;
-                if (changed) {
-                    console.log(`[MT5API] 🔄 Auto-Discovery: Updated ${ep.name} endpoint URL from Gist.`);
-                    ep.url = clean;
-                    ep._lastUrlChangedAt = Date.now();
-                }
-                if (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken) {
-                    ep.shieldToken = vaultData.shield_token;
-                }
-                if (vaultData.shield_date) ep.shieldDate = vaultData.shield_date;
-                if (vaultData.autoHealedKey && vaultData.autoHealedKey !== ep.apiKey) {
-                    console.log(`[MT5API] Auto-healed bridge ${ep.name} API key OCR typos.`);
-                    ep.apiKey = vaultData.autoHealedKey;
-                }
-                if (changed || (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken)) {
-                    ep.status = 'unknown';
-                    ep.ping = 0;
-                    ep._reconnectAttempts = 0;
-                    ep._gistErrBackoff = 3000;
-                    ep._lastGistAutoCheck = 0;
-                    this.saveConfig();
-                    this.reconnectWebSocket(ep.id);
-                    if (testEndpoint) {
-                        await this.testSingleEndpoint(ep.id, false, { waitForTunnel: true });
+            const runSync = async () => {
+                try {
+                    const url = `https://api.github.com/gists/${ep.gistId.trim()}?t=${Date.now()}`;
+                    const headers = {
+                        'Accept': 'application/vnd.github.v3+json'
+                    };
+                    if (token && token.trim()) {
+                        headers['Authorization'] = `token ${token.trim()}`;
                     }
+                    const fetchOpts = { headers };
+                    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+                        fetchOpts.signal = AbortSignal.timeout(4500);
+                    }
+                    const res = await fetch(url, fetchOpts);
+                    if (!res.ok) throw new Error(`GitHub Gist HTTP ${res.status}`);
+                    const data = await res.json();
+                    const files = data.files || {};
+
+                    // Look for bridge_endpoint.json or mt5_bridges.json or first .json file in Gist
+                    let rawContent = null;
+                    if (files['bridge_endpoint.json'] && files['bridge_endpoint.json'].content) {
+                        rawContent = files['bridge_endpoint.json'].content;
+                    } else if (files['mt5_bridges.json'] && files['mt5_bridges.json'].content) {
+                        rawContent = files['mt5_bridges.json'].content;
+                    } else {
+                        const firstJson = Object.values(files).find(f => f.filename && f.filename.endsWith('.json') && f.content);
+                        if (firstJson) rawContent = firstJson.content;
+                    }
+
+                    if (!rawContent) throw new Error('No valid JSON endpoint data found in Gist');
+                    const parsed = JSON.parse(rawContent);
+
+                    // Extract encrypted vault or URL payload
+                    let targetBlob = parsed.vault || parsed.payload || parsed.endpoint_url || parsed.url;
+                    if (!targetBlob && parsed.bridges) {
+                        const matching = Object.values(parsed.bridges).find(b => b && (b.vault || b.payload || b.endpoint_url || b.url));
+                        if (matching) targetBlob = matching.vault || matching.payload || matching.endpoint_url || matching.url;
+                    }
+
+                    if (!targetBlob) throw new Error('No encrypted vault payload found in Gist');
+
+                    const vaultData = await this.decryptE2EVault(targetBlob, ep.apiKey);
+                    if (!vaultData || vaultData.error) {
+                        throw new Error('Failed to decrypt Gist vault. Check the bridge API key.');
+                    }
+
+                    const decryptedUrl = vaultData.endpoint_url || vaultData.url || (typeof vaultData === 'string' ? vaultData : '');
+                    if (!decryptedUrl || !decryptedUrl.startsWith('http')) {
+                        throw new Error('Invalid endpoint URL inside decrypted Gist vault.');
+                    }
+
+                    const clean = decryptedUrl.trim().replace(/\/+$/, '');
+                    const changed = clean !== ep.url;
+                    if (changed) {
+                        console.log(`[MT5API] 🔄 Auto-Discovery: Updated ${ep.name} endpoint URL from Gist.`);
+                        ep.url = clean;
+                        ep._lastUrlChangedAt = Date.now();
+                    }
+                    if (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken) {
+                        ep.shieldToken = vaultData.shield_token;
+                    }
+                    if (vaultData.shield_date) ep.shieldDate = vaultData.shield_date;
+                    if (vaultData.autoHealedKey && vaultData.autoHealedKey !== ep.apiKey) {
+                        console.log(`[MT5API] Auto-healed bridge ${ep.name} API key OCR typos.`);
+                        ep.apiKey = vaultData.autoHealedKey;
+                    }
+                    if (changed || (vaultData.shield_token && vaultData.shield_token !== ep.shieldToken)) {
+                        ep.status = 'unknown';
+                        ep.ping = 0;
+                        ep._reconnectAttempts = 0;
+                        ep._gistErrBackoff = 3000;
+                        ep._lastGistAutoCheck = 0;
+                        this.saveConfig();
+                        this.reconnectWebSocket(ep.id);
+                        if (testEndpoint) {
+                            await this.testSingleEndpoint(ep.id, false, { waitForTunnel: true });
+                        }
+                    }
+                    ep._gistErrBackoff = 3000;
+                    return { success: true, url: clean, changed };
+                } catch (err) {
+                    console.warn(`[MT5API] Gist sync failed for ${ep.name}:`, err);
+                    return { success: false, error: err.message };
+                } finally {
+                    ep._isGistSyncing = false;
+                    ep._gistSyncPromise = null;
                 }
-                ep._gistErrBackoff = 3000;
-                return { success: true, url: clean, changed };
-            } catch (err) {
-                console.warn(`[MT5API] Gist sync failed for ${ep.name}:`, err);
-                return { success: false, error: err.message };
-            } finally {
-                ep._isGistSyncing = false;
-            }
+            };
+
+            ep._gistSyncPromise = runSync();
+            return ep._gistSyncPromise;
         }
 
         async syncAllEndpointsFromGist(testEndpoints = false) {
@@ -4773,7 +4779,17 @@
                 : this.getActiveAccount();
             if (!acc) return [];
             const targetAccId = acc ? acc.id : null;
-            const ep = this.getEndpointForAccount(targetAccId);
+            let ep = this.getEndpointForAccount(targetAccId);
+            if (!ep && acc && acc.endpointId) {
+                const candidate = (this.endpoints || []).find(e => String(e.id) === String(acc.endpointId));
+                if (candidate && candidate.enabled && candidate.url && !this._isPlaceholderEndpointUrl(candidate.url) && candidate.status !== 'unauthorized' && candidate.status !== 'offline') {
+                    ep = candidate;
+                }
+            }
+            if (!ep) {
+                const candidate = (this.endpoints || []).find(e => e && e.enabled && e.url && !this._isPlaceholderEndpointUrl(e.url) && e.status !== 'unauthorized' && e.status !== 'offline');
+                if (candidate) ep = candidate;
+            }
             if (!ep || !ep.enabled || ep.status === 'unauthorized') return [];
             const wsSock = this.wsSockets && this.wsSockets.get(ep.id);
             const wsOpen = Boolean(wsSock && wsSock.readyState === WebSocket.OPEN);
@@ -4822,15 +4838,23 @@
                     headers: this.getReqHeaders(ep),
                     signal: AbortSignal.timeout(httpTimeout)
                 });
-                let res = await doFetchBars(ep.url);
-                if ((res.status === 404 || res.status === 502 || res.status === 503 || res.status === 504) && ep.gistId) {
+                let res = null;
+                let fetchErr = null;
+                try {
+                    res = await doFetchBars(ep.url);
+                } catch (err) {
+                    fetchErr = err;
+                }
+                if ((fetchErr || !res || res.status === 404 || res.status === 502 || res.status === 503 || res.status === 504) && ep.gistId) {
                     const sync = await this.syncEndpointFromGist(ep.id, false).catch(() => null);
                     if (sync && sync.changed && sync.url) {
                         this.ensureWebSocket();
                         res = await doFetchBars(sync.url);
+                        fetchErr = null;
                     }
                 }
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                if (fetchErr) throw fetchErr;
+                if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 'unknown'}`);
                 const data = await res.json();
                 ep.status = 'online';
                 if (data.earliest_time_ms) {

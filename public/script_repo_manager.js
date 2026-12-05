@@ -813,17 +813,24 @@
     // Initialize singleton on window
     window.ScriptRepoManager = new ScriptRepoManager();
 
-    // Auto-sync on DOM ready / startup in background without blocking chart initialization
+    // Auto-sync in background only AFTER chart is interactive (or 8s fallback) so GitHub requests never slow initial chart render
+    let _bgSyncStarted = false;
     function initBackgroundSync() {
+        if (_bgSyncStarted) return;
+        _bgSyncStarted = true;
         if (window.ScriptRepoManager && window.ScriptRepoManager.repos.length > 0) {
             console.log("[ScriptRepoManager] Performing background repository sync...");
             window.ScriptRepoManager.syncAll(false);
         }
     }
-    if (document.readyState === 'loading') {
-        window.addEventListener('DOMContentLoaded', () => setTimeout(initBackgroundSync, 800));
+    if (window.__tvChartReady) {
+        setTimeout(initBackgroundSync, 500);
     } else {
-        setTimeout(initBackgroundSync, 800);
+        const _srmFallback = setTimeout(initBackgroundSync, 8000);
+        window.addEventListener('tv_chart_ready', () => {
+            clearTimeout(_srmFallback);
+            setTimeout(initBackgroundSync, 500);
+        }, { once: true });
     }
 
 })(window);

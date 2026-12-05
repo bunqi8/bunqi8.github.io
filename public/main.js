@@ -413,8 +413,8 @@ function bootWidget() {
         
         custom_indicators_getter: function (PineJS) {
             const t0 = performance.now();
-            const list = window.getCustomIndicators(PineJS);
-            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:custom_indicators_getter', `count=${Array.isArray(list) ? list.length : 0} dur=${Math.round(performance.now() - t0)}ms`); } catch (_) {}
+            const list = (typeof window.getCustomIndicators === 'function') ? window.getCustomIndicators(PineJS) : Promise.resolve([]);
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:custom_indicators_getter', `dur=${Math.round(performance.now() - t0)}ms`); } catch (_) {}
             return list;
         },
         
@@ -483,6 +483,10 @@ function bootWidget() {
     try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:new_tv_widget', `sym=${urlSymbol} intv=${urlInterval} layout=${urlLayoutId || 'none'}`); } catch (_) {}
     const widget = new TradingView.widget(widgetOptions);
     window.tvWidget = widget;
+
+    const uiFallbackTimer = setTimeout(() => {
+        try { if (typeof window.__tvLoadDeferredUI === 'function') window.__tvLoadDeferredUI('fallback_10s'); } catch (_) {}
+    }, 10000);
     
     // Set up our custom two-tab Indicators dialog
     if (typeof setupCustomIndicatorsDialog === 'function') {
@@ -612,15 +616,21 @@ function bootWidget() {
                             realBtn.removeAttribute('title');
                         });
                         
-                        // Explicitly check golden period immediately after button is in DOM
-                        if (window.checkGlobalGoldenPeriod) window.checkGlobalGoldenPeriod();
-                        
-                        if (window.FyersUI) window.FyersUI.injectButton(targetEl, iframeDoc);
-                        if (window.MT5UI) window.MT5UI.injectButton(targetEl, iframeDoc);
-                        if (window.TradeUI && typeof window.TradeUI.injectToolbarButton === 'function') window.TradeUI.injectToolbarButton(targetEl, iframeDoc);
-                        if (window.DatasetTimingUI) window.DatasetTimingUI.injectButton(targetEl, iframeDoc);
-                        if (window.WatchlistUI) window.WatchlistUI.injectButton(targetEl, iframeDoc);
-                        if (window.BarLimitUI) window.BarLimitUI.injectButton(targetEl, iframeDoc);
+                        window.__tvHeaderAnchor = { targetEl, iframeDoc };
+                        window.__tvMountDeferredButtons = () => {
+                            try {
+                                const anc = window.__tvHeaderAnchor;
+                                if (!anc || !anc.targetEl || !anc.iframeDoc) return;
+                                if (window.checkGlobalGoldenPeriod) window.checkGlobalGoldenPeriod();
+                                if (window.FyersUI) window.FyersUI.injectButton(anc.targetEl, anc.iframeDoc);
+                                if (window.MT5UI) window.MT5UI.injectButton(anc.targetEl, anc.iframeDoc);
+                                if (window.TradeUI && typeof window.TradeUI.injectToolbarButton === 'function') window.TradeUI.injectToolbarButton(anc.targetEl, anc.iframeDoc);
+                                if (window.DatasetTimingUI) window.DatasetTimingUI.injectButton(anc.targetEl, anc.iframeDoc);
+                                if (window.WatchlistUI) window.WatchlistUI.injectButton(anc.targetEl, anc.iframeDoc);
+                                if (window.BarLimitUI) window.BarLimitUI.injectButton(anc.targetEl, anc.iframeDoc);
+                            } catch (_) {}
+                        };
+                        window.__tvMountDeferredButtons();
                     }
                 }
             }, 500);
@@ -669,6 +679,7 @@ function bootWidget() {
         const finishReadySync = () => {
             if (window.__tvChartReady) return;
             window.__tvChartReady = true;
+            try { clearTimeout(uiFallbackTimer); } catch (_) {}
             try {
                 const bootMs = window.__tvBootStartTs ? Math.round(performance.now() - window.__tvBootStartTs) : 0;
                 const totalNavMs = Math.round(performance.now());
@@ -679,6 +690,7 @@ function bootWidget() {
                 }
             } catch (_) {}
             try { window.dispatchEvent(new Event('tv_chart_ready')); } catch (_) {}
+            try { if (typeof window.__tvLoadDeferredUI === 'function') window.__tvLoadDeferredUI('chart_ready'); } catch (_) {}
             updateUrl();
             if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
                 try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
@@ -813,12 +825,12 @@ function bootWidget() {
             try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:bootWhenReady_start', `fromNav=${navElapsed0}ms`); } catch (_) {}
             console.log(`[Boot] Scripts evaluated at +${navElapsed0}ms; waiting for DuckDB-WASM and SyncManager (up to 2500ms)...`);
 
-            const waits = [];
-            if (!window.db) {
-                waits.push(new Promise(r => window.addEventListener('DuckDBReady', r, { once: true })));
-            }
             const rawSym = String(new URLSearchParams(window.location.search).get('symbol') || '').toUpperCase();
             const isIndianOrDefault = !rawSym || /^(NSE:|BSE:|MCX:|FYERS:)/.test(rawSym) || /(NIFTY|SENSEX|BANKEX|CRUDE|NATURALGAS|GOLDM?|SILVERM?|COPPER|ZINC)/.test(rawSym);
+            const waits = [];
+            if (isIndianOrDefault && !window.db) {
+                waits.push(new Promise(r => window.addEventListener('DuckDBReady', r, { once: true })));
+            }
             if (window.SyncManager) {
                 if (isIndianOrDefault && window.SyncManager._syncPromise) {
                     waits.push(window.SyncManager._syncPromise);

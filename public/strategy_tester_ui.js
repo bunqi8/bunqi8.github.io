@@ -3404,8 +3404,15 @@
         }
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
-        window.StrategyTesterUI = new StrategyTesterUI();
-    });
+    const initStrategyTesterUI = () => {
+        if (!window.StrategyTesterUI) {
+            window.StrategyTesterUI = new StrategyTesterUI();
+        }
+    };
+    if (document.readyState === 'loading') {
+        window.addEventListener('DOMContentLoaded', initStrategyTesterUI);
+    } else {
+        initStrategyTesterUI();
+    }
 
 })(window);
