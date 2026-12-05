@@ -5716,8 +5716,8 @@
                                 const la = this._tvLineAdapter;
                                 const tier = (la && la._tvSqueezeTier) || 0;
                                 const isCmp = Boolean(la && la._tvCompactTarget);
-                                if (tier >= 2) return isCmp ? 12 : 14;
-                                if (tier === 1) return isCmp ? 14 : 17;
+                                if (tier >= 2) return 14;
+                                if (tier === 1) return 15;
                                 return isCmp ? 16 : oH.apply(this, arguments);
                             };
                             if (oB) r._bodyWidth = function (c) {
@@ -5726,7 +5726,7 @@
                                 const isCmp = Boolean(la && la._tvCompactTarget);
                                 const t = this._adapter?.getText?.() || '';
                                 if ((!isCmp && tier === 0) || !t) return oB.apply(this, arguments);
-                                const pad = tier >= 2 ? 7 : (tier === 1 ? 10 : 16);
+                                const pad = tier >= 2 ? 9 : (tier === 1 ? 11 : 16);
                                 return Math.round(pad + measure(c, this._adapter.getBodyFont(), t));
                             };
                             if (oQ) r._quantityWidth = function (c) {
@@ -5735,7 +5735,7 @@
                                 const isCmp = Boolean(la && la._tvCompactTarget);
                                 const q = this._getQuantity?.() || '';
                                 if ((!isCmp && tier === 0) || !q) return oQ.apply(this, arguments);
-                                const pad = tier >= 2 ? 4 : (tier === 1 ? 6 : 8);
+                                const pad = tier >= 2 ? 5 : (tier === 1 ? 6 : 8);
                                 return Math.round(Math.max(this._height(), pad + measure(c, this._adapter.getQuantityFont(), q)));
                             };
                         }
@@ -12358,7 +12358,7 @@
                     .setCancellable(false)
                     .setEditable(false)
                     .setQuantity('');
-                try { if (typeof armLine.setLineLength === 'function') armLine.setLineLength(26, 'percentage'); } catch (_) {}
+                try { if (typeof armLine.setLineLength === 'function') armLine.setLineLength(36, 'percentage'); } catch (_) {}
             }
 
             const isDark = Boolean(this.getTheme && this.getTheme().isDark);

@@ -392,10 +392,11 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const posA = makeMockAdapter(16, false, { y: 120, w: 100 });
                   const slA = makeMockAdapter(16, true, { y: 126, w: 108 });
                   const tpFar = makeMockAdapter(16, true, { y: 260, w: 96 });
+                  const tpArmFar = makeMockAdapter(36, true, { y: 256, w: 140 });
                   const pendL = makeMockAdapter(-16, false, { y: 200, w: 96, isLeft: true });
                   const pendSl = makeMockAdapter(-16, true, { y: 205, w: 102, isLeft: true });
                   const mockEntries = [
-                    [7330, { pos: { ticket: 7330, open_time: 2 }, posLine: posA, slLine: slA, tpLine: tpFar }],
+                    [7330, { pos: { ticket: 7330, open_time: 2 }, posLine: posA, slLine: slA, tpLine: tpFar, tpArmLine: tpArmFar }],
                     [7331, { isPendingOrderData: true, ord: { ticket: 7331, open_time: 1 }, line: pendL, slLine: pendSl }],
                   ];
                   const mockUi = {
@@ -416,7 +417,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     },
                   };
                   hps.layoutOverlappingChartLines(mockUi);
-                  const rightOrderOk = posA.getLineLength() === 16 && slA.getLineLength() >= 75 && slA.getLineLength() <= 110 && tpFar.getLineLength() === 16 && (posA._tvSqueezeTier || 0) >= 2 && (slA._tvSqueezeTier || 0) >= 2 && (tpFar._tvSqueezeTier || 0) === 0;
+                  const rightOrderOk = posA.getLineLength() === 16 && slA.getLineLength() >= 75 && slA.getLineLength() <= 115 && tpFar.getLineLength() === 16 && tpArmFar.getLineLength() === 36 && posA.getBodyFont().includes('9px') && (posA._tvSqueezeTier || 0) >= 2 && (slA._tvSqueezeTier || 0) >= 2 && (tpFar._tvSqueezeTier || 0) === 0;
                   const leftOrderOk = pendL.getLineLength() === -16 && pendSl.getLineLength() <= -75 && pendSl.getLineLength() >= -110 && (pendL._tvSqueezeTier || 0) >= 2 && (pendSl._tvSqueezeTier || 0) >= 2;
                   const corrMidOk = hps.isInOrderCorridor(mockUi, 7330, 840, 190) === true;
                   const corrOutOk = hps.isInOrderCorridor(mockUi, 7330, 200, 190) === false;

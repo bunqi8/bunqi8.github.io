@@ -367,10 +367,11 @@
         if (curTier === nextTier) return false;
         adapter._tvSqueezeTier = nextTier;
         const isCmp = Boolean(adapter._tvCompactTarget);
+        // Never shrink font below crisp 9px Verdana; compacting height & padding reduces card box size while preserving readability
         const font = isCmp
-            ? (nextTier >= 2 ? 'bold 8px Verdana' : (nextTier === 1 ? 'bold 8.5px Verdana' : 'bold 9px Verdana'))
-            : (nextTier >= 2 ? 'bold 8.5px Verdana' : (nextTier === 1 ? 'bold 9.5px Verdana' : (adapter._tvOrigBodyFont || 'bold 11px Verdana')));
-        const qFont = isCmp ? font : (nextTier >= 1 ? font : (adapter._tvOrigQtyFont || font));
+            ? 'bold 9px Verdana'
+            : (nextTier >= 1 ? 'bold 9px Verdana' : (adapter._tvOrigBodyFont || 'bold 11px Verdana'));
+        const qFont = isCmp ? 'bold 9px Verdana' : (nextTier >= 1 ? 'bold 9px Verdana' : (adapter._tvOrigQtyFont || font));
         try {
             if (typeof adapter.setBodyFont === 'function') adapter.setBodyFont(font);
             if (typeof adapter.setQuantityFont === 'function') adapter.setQuantityFont(qFont);
@@ -407,10 +408,9 @@
                     : { len: 16, unit: 'pixel', rightDist: 16, isLeft: false };
             };
 
-            const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
+            const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4 };
             const layoutSide = (sideItems, isLeftSide) => {
                 if (sideItems.length === 0) return;
-                // Adapt squeeze tier per card based on nearby vertical crowding on this side
                 const byY = [...sideItems].sort((a, b) => a.y - b.y);
                 for (let i = 0; i < byY.length; i++) {
                     const it = byY[i];
@@ -422,13 +422,13 @@
                         if (dy < minDy) minDy = dy;
                         if (dy <= 22) clusterCnt++;
                     }
-                    const tier = (minDy < 14 || clusterCnt >= 3) ? 2 : ((minDy <= 23 || clusterCnt >= 1) ? 1 : 0);
+                    const tier = (minDy < 15 || clusterCnt >= 3) ? 2 : ((minDy <= 23 || clusterCnt >= 1) ? 1 : 0);
                     const prevTier = Number(it.adapter._tvSqueezeTier || 0);
                     if (setCardSqueezeTier(ui, it.adapter, tier)) layoutChanged = true;
                     const isCmp = Boolean(it.adapter._tvCompactTarget);
-                    it.h = tier >= 2 ? (isCmp ? 12 : 14) : (tier === 1 ? (isCmp ? 14 : 17) : (isCmp ? 16 : 22));
+                    it.h = tier >= 2 ? 14 : (tier === 1 ? 15 : (isCmp ? 16 : 22));
                     if (prevTier !== tier) {
-                        const scale = tier >= 2 ? (prevTier === 0 ? 0.72 : 0.88) : (tier === 1 ? (prevTier === 0 ? 0.82 : 1.12) : 1.2);
+                        const scale = tier >= 2 ? (prevTier === 0 ? 0.78 : 0.92) : (tier === 1 ? (prevTier === 0 ? 0.84 : 1.08) : 1.18);
                         it.width = Math.max(44, Math.round(it.width * scale));
                     }
                 }
@@ -440,8 +440,8 @@
                     return;
                 }
 
-                // Order-focused layout: Entry cards (pos on right, pending Entry on left) ALWAYS lay out first at the edge;
-                // TP / SL / Dyn SL move inward cleanly around Entries so Buy/Sell cards stay focused on the edge.
+                // Order-focused layout: Entry cards (pos on right, pending Entry on left) ALWAYS claim edge lane first;
+                // TP / SL / Dyn SL fit in any open edge slot or step inward cleanly around Entries without cascading into Lane 3.
                 sideItems.sort((a, b) => {
                     const ra = roleRank[a.role] ?? 9;
                     const rb = roleRank[b.role] ?? 9;
@@ -460,33 +460,28 @@
                     const isEntry = (roleRank[it.role] ?? 9) === 0;
                     const gap = (it.adapter._tvSqueezeTier || 0) >= 1 ? 5 : 7;
                     const peers = placed.filter(p => vertOverlap(p, it));
-                    const entryPeers = !isEntry ? peers.filter(p => p.isEntry) : [];
 
                     if (isLeftSide) {
-                        let minLeft = it.natDist;
-                        if (entryPeers.length > 0) {
-                            minLeft = Math.max(minLeft, ...entryPeers.map(p => p.right + gap));
-                        }
                         const maxLeftDist = Math.max(16, it.paneW - it.width - 16);
                         const overlapsLeft = (candLeft) => {
                             const clampedLeft = Math.min(Math.max(12, candLeft), Math.max(12, it.paneW - it.width - 12));
                             const candRight = clampedLeft + it.width;
                             return peers.some(p => !(candRight <= p.left - gap || clampedLeft >= p.right + gap));
                         };
-                        if (peers.length === 0 || (minLeft === it.natDist && !overlapsLeft(it.natDist))) {
+                        if (peers.length === 0 || !overlapsLeft(it.natDist)) {
                             if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
                             placed.push({ y: it.y, h: it.h, isEntry, left: it.natDist, right: it.natDist + it.width });
                             continue;
                         }
-                        const cands = [minLeft, ...peers.map(p => p.right + gap)]
-                            .filter(c => c >= minLeft - 0.5)
+                        const cands = [it.natDist, ...peers.map(p => p.right + gap)]
+                            .filter(c => c >= it.natDist - 0.5)
                             .sort((a, b) => a - b);
                         let chosenLeft = null;
                         for (const cLeft of cands) {
                             const clamped = Math.round(Math.max(16, Math.min(maxLeftDist, cLeft)));
                             if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
                         }
-                        if (chosenLeft === null) chosenLeft = Math.round(Math.max(16, Math.min(maxLeftDist, cands[0] || minLeft)));
+                        if (chosenLeft === null) chosenLeft = Math.round(Math.max(16, Math.min(maxLeftDist, cands[0] || it.natDist)));
                         const targetLen = -chosenLeft;
                         const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
                         const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
@@ -500,31 +495,27 @@
                         continue;
                     }
 
-                    let minDist = it.natDist;
-                    if (entryPeers.length > 0) {
-                        minDist = Math.max(minDist, ...entryPeers.map(p => (it.paneW - p.left) + gap));
-                    }
                     const maxRightDist = Math.max(16, it.paneW - it.width - 16);
                     const overlapsRight = (candDist) => {
                         const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
                         const candLeft = candRight - it.width;
                         return peers.some(p => !(candRight <= p.left - gap || candLeft >= p.right + gap));
                     };
-                    if (peers.length === 0 || (minDist === it.natDist && !overlapsRight(it.natDist))) {
+                    if (peers.length === 0 || !overlapsRight(it.natDist)) {
                         if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
                         const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
                         placed.push({ y: it.y, h: it.h, isEntry, left: natRight - it.width, right: natRight });
                         continue;
                     }
-                    const cands = [minDist, ...peers.map(p => (it.paneW - p.left) + gap)]
-                        .filter(c => c >= minDist - 0.5)
+                    const cands = [it.natDist, ...peers.map(p => (it.paneW - p.left) + gap)]
+                        .filter(c => c >= it.natDist - 0.5)
                         .sort((a, b) => a - b);
                     let chosenDist = null;
                     for (const cDist of cands) {
                         const clamped = Math.round(Math.max(16, Math.min(maxRightDist, cDist)));
                         if (!overlapsRight(clamped)) { chosenDist = clamped; break; }
                     }
-                    if (chosenDist === null) chosenDist = Math.round(Math.max(16, Math.min(maxRightDist, cands[0] || minDist)));
+                    if (chosenDist === null) chosenDist = Math.round(Math.max(16, Math.min(maxRightDist, cands[0] || it.natDist)));
                     const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
                     const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
                     if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
@@ -553,7 +544,8 @@
                 const isLeftSide = Boolean(data.isPendingOrderData);
                 const entryAdapter = data.posLine || data.line;
                 const entryPos = data.pos || (data.ord ? ui._asPositionLikeForOrd(data.ord) : null);
-                for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
+                // Note: tpArmLine / slArmLine keep their dedicated 36% offset and must NEVER displace tpLine/slLine on hover
+                for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine]]) {
                     if (!adapter || typeof adapter.setLineLength !== 'function') continue;
                     if (!adapter._tvOrderRendererPatched) {
                         ui._patchLineOrderIdCanvasRenderer(adapter, ticket);
