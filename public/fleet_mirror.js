@@ -1459,7 +1459,12 @@
             let banner = document.getElementById('tv-fleet-diff-bar');
             const activeDiffs = (st && st.linkedDiffs || []).filter(d => !this._dismissedDiffSigs.has(d.sig));
             if (activeDiffs.length === 0) {
-                if (banner) banner.style.display = 'none';
+                if (banner) {
+                    banner._isShown = false;
+                    banner.style.display = 'none';
+                    banner._lastDiffKey = '';
+                    if (banner.dataset) banner.dataset.diffKey = '';
+                }
                 return;
             }
             if (!banner) {
@@ -1471,19 +1476,28 @@
             const extraCount = activeDiffs.length - 1;
             const ghostKey = `${d.sourceAccountId}:${d.sourceTicket}`;
             const ghostOn = this.plottedGhosts.has(ghostKey);
+            const diffKey = `${d.sig}|${extraCount}|${ghostOn ? 1 : 0}|${d.isClosed ? 1 : 0}|${d.qtyNote || ''}`;
+            banner._currentDiffItem = d;
+            banner._currentGhostKey = ghostKey;
+            if (banner._isShown && banner.style.display === 'flex' && banner._lastDiffKey === diffKey && banner.innerHTML) {
+                return;
+            }
+            banner._lastDiffKey = diffKey;
+            if (banner.dataset) banner.dataset.diffKey = diffKey;
 
             banner.style.cssText = [
                 'position: fixed',
-                'top: 84px',
-                'left: 50%',
-                'transform: translateX(-50%)',
+                'top: 44px',
+                'right: 76px',
+                'left: auto',
                 'z-index: 100045',
                 'display: flex',
                 'align-items: center',
+                'flex-wrap: wrap',
                 'gap: 8px',
                 'padding: 6px 11px',
                 'border-radius: 8px',
-                'max-width: calc(100vw - 24px)',
+                'max-width: calc(100vw - 96px)',
                 `background: ${d.isClosed ? 'rgba(127, 29, 29, 0.96)' : 'rgba(120, 53, 15, 0.96)'}`,
                 `border: 1px solid ${d.isClosed ? '#f87171' : '#fbbf24'}`,
                 'color: #ffffff',
@@ -1492,6 +1506,8 @@
                 'box-shadow: 0 8px 24px rgba(0,0,0,0.35)',
                 'backdrop-filter: blur(8px)'
             ].join(';');
+            banner.style.display = 'flex';
+            banner._isShown = true;
 
             banner.innerHTML = `
                 <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
@@ -1500,7 +1516,7 @@
                 ${!d.isClosed ? `<button id="tv-fdiff-ghost" type="button" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
                 ${d.isClosed
                     ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
-                    : `<button id="tv-fdiff-sync" type="button" title="Click 1: Draft + Ghost preview on chart; Click 2: Approve ✓ or Reject ↩" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">📝 Draft on Chart</button>`}
+                    : `<button id="tv-fdiff-sync" type="button" title="Update existing #${d.targetTicket} on chart to match latest synced state (confirm ✓ or cancel)" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">↻ Sync #${d.targetTicket}</button>`}
                 <button id="tv-fdiff-unlink" type="button" style="background:rgba(255,255,255,0.12);color:#e5e7eb;border:none;border-radius:4px;padding:3px 7px;font-size:10.5px;cursor:pointer;">Unlink</button>
                 <button id="tv-fdiff-dismiss" type="button" title="Dismiss until value changes" style="background:none;border:none;color:rgba(255,255,255,0.8);font-size:12px;cursor:pointer;">✕</button>
             `;
@@ -1511,15 +1527,23 @@
                 if (p) p.style.display = 'none';
             };
             const gBtn = banner.querySelector('#tv-fdiff-ghost');
-            if (gBtn) gBtn.onclick = () => this.toggleGhostPlot(ghostKey);
+            if (gBtn) gBtn.onclick = () => this.toggleGhostPlot(banner._currentGhostKey || ghostKey);
             const sBtn = banner.querySelector('#tv-fdiff-sync');
-            if (sBtn) sBtn.onclick = () => { closePop(); this.syncLinkedDiff(d); };
+            if (sBtn) sBtn.onclick = () => { closePop(); this.syncLinkedDiff(banner._currentDiffItem || d); };
             const cBtn = banner.querySelector('#tv-fdiff-close');
-            if (cBtn) cBtn.onclick = () => { closePop(); this.mirrorCloseLinked(d); };
+            if (cBtn) cBtn.onclick = () => { closePop(); this.mirrorCloseLinked(banner._currentDiffItem || d); };
             const uBtn = banner.querySelector('#tv-fdiff-unlink');
-            if (uBtn) uBtn.onclick = () => { if (window.MT5API) window.MT5API.deleteCopierLink(d.targetAccountId, d.targetTicket); };
+            if (uBtn) uBtn.onclick = () => {
+                const curD = banner._currentDiffItem || d;
+                if (window.MT5API) window.MT5API.deleteCopierLink(curD.targetAccountId, curD.targetTicket);
+            };
             const dBtn = banner.querySelector('#tv-fdiff-dismiss');
-            if (dBtn) dBtn.onclick = () => { this._dismissedDiffSigs.add(d.sig); banner.style.display = 'none'; };
+            if (dBtn) dBtn.onclick = () => {
+                const curD = banner._currentDiffItem || d;
+                this._dismissedDiffSigs.add(curD.sig);
+                banner.style.display = 'none';
+                if (banner.dataset) banner.dataset.diffKey = '';
+            };
         }
 
         // --- Ghost Line Chart Rendering ---

@@ -6708,12 +6708,20 @@
                         sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
                     ].filter(Boolean);
 
+                const topPos = Math.round(cRect.top + minY);
+                const leftPos = Math.round(cRect.left + anchorX);
+                const dotsKey = ticks.map(t => `${Math.round(t.y)}:${t.color}`).join(',');
+                const railKey = `${topPos}:${leftPos}:${h}:${groupColor}:${dotsKey}`;
+                if (rail.style.display === 'block' && rail._lastRailKey === railKey && rail.innerHTML) {
+                    return;
+                }
+                rail._lastRailKey = railKey;
                 rail.style.cssText = `
                     position: fixed;
                     pointer-events: none;
                     z-index: 9992;
-                    top: ${Math.round(cRect.top + minY)}px;
-                    left: ${Math.round(cRect.left + anchorX)}px;
+                    top: ${topPos}px;
+                    left: ${leftPos}px;
                     width: 14px;
                     height: ${h}px;
                     display: block;
@@ -7133,19 +7141,6 @@
             const baseRgb = isTp ? '8, 153, 129' : '242, 54, 69';
             const pillBg = isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.95)';
 
-            ov.style.cssText = `
-                position: fixed;
-                top: ${Math.round(ctx.paneTop)}px;
-                left: ${Math.round(ctx.paneLeft)}px;
-                width: ${Math.round(ctx.paneWidth)}px;
-                height: ${Math.round(ctx.paneHeight)}px;
-                pointer-events: none;
-                overflow: hidden;
-                z-index: 10032;
-                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-            `;
-            ov.style.display = 'block';
-
             const mapped = [];
             for (const lvl of rr.levels) {
                 const rawY = Number(ctx.ps.priceToCoordinate(lvl.price, ctx.firstVal));
@@ -7154,6 +7149,7 @@
                 mapped.push({ ...lvl, y: rawY, isNear });
             }
             if (mapped.length === 0) {
+                ov._lastRrKey = '';
                 ov.style.display = 'none';
                 return;
             }
@@ -7169,6 +7165,34 @@
                     showLabelMults.add(m.mult);
                 }
             }
+
+            const pTop = Math.round(ctx.paneTop);
+            const pLeft = Math.round(ctx.paneLeft);
+            const pWidth = Math.round(ctx.paneWidth);
+            const pHeight = Math.round(ctx.paneHeight);
+            const rrKey = [
+                pTop, pLeft, pWidth, pHeight,
+                isDark ? 1 : 0, clickable ? 1 : 0, targetType, rr.accentColor,
+                mapped.map(it => `${it.mult}:${Math.round(it.y)}:${it.price.toFixed(decimals)}:${it.isNear ? 1 : 0}:${showLabelMults.has(it.mult) ? 1 : 0}`).join(',')
+            ].join('|');
+            ov._onSelectPrice = clickable ? opts.onSelectPrice : null;
+            if (ov.style.display === 'block' && ov._lastRrKey === rrKey && ov.innerHTML) {
+                return;
+            }
+            ov._lastRrKey = rrKey;
+
+            ov.style.cssText = `
+                position: fixed;
+                top: ${pTop}px;
+                left: ${pLeft}px;
+                width: ${pWidth}px;
+                height: ${pHeight}px;
+                pointer-events: none;
+                overflow: hidden;
+                z-index: 10032;
+                font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+            `;
+            ov.style.display = 'block';
 
             const htmlParts = [];
             for (const item of mapped) {
@@ -7227,7 +7251,7 @@
                             ev.stopPropagation();
                         }
                         const val = Number(p.getAttribute('data-rr-price'));
-                        if (val > 0) opts.onSelectPrice(val);
+                        if (val > 0 && typeof ov._onSelectPrice === 'function') ov._onSelectPrice(val);
                     };
                 });
             }
