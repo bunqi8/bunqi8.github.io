@@ -11,6 +11,32 @@
             this.lotMode = (() => {
                 try { return localStorage.getItem('tv_fleet_mirror_lot_mode') || 'same'; } catch (_) { return 'same'; }
             })(); // 'same' | 'half' | 'double' | 'scaled' | 'widget'
+            this.filterAccounts = (() => {
+                try {
+                    const raw = localStorage.getItem('tv_fleet_mirror_filter_accounts_v1');
+                    if (raw === null) return null; // null = All peer accounts selected
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? new Set(parsed.map(String)) : null;
+                } catch (_) { return null; }
+            })(); // null (All) or Set<string> (allows one, none, or many)
+            this.filterTypes = (() => {
+                try {
+                    const raw = localStorage.getItem('tv_fleet_mirror_filter_types_v1');
+                    if (raw) {
+                        const p = JSON.parse(raw);
+                        if (p && typeof p === 'object') {
+                            return { pending: p.pending !== false, executed: p.executed !== false };
+                        }
+                    }
+                } catch (_) {}
+                return { pending: true, executed: true };
+            })();
+            this.filterSync = (() => {
+                try {
+                    const v = localStorage.getItem('tv_fleet_mirror_filter_sync_v1');
+                    return (v === 'synced' || v === 'unsynced') ? v : 'all';
+                } catch (_) { return 'all'; }
+            })(); // 'all' | 'synced' | 'unsynced'
             this.qtyOverrides = new Map(); // key -> custom qty typed in popover
             this._anchorPos = null; // latched { top, left } so tick jitter never shakes popover
             this._lastPopHtmlKey = '';
@@ -279,16 +305,46 @@
             return { iframe: null, iframeDoc: null, widget: null, pill: null };
         }
 
+        _saveFilters() {
+            try {
+                if (this.filterAccounts === null) localStorage.removeItem('tv_fleet_mirror_filter_accounts_v1');
+                else localStorage.setItem('tv_fleet_mirror_filter_accounts_v1', JSON.stringify(Array.from(this.filterAccounts)));
+                localStorage.setItem('tv_fleet_mirror_filter_types_v1', JSON.stringify(this.filterTypes));
+                localStorage.setItem('tv_fleet_mirror_filter_sync_v1', this.filterSync);
+            } catch (_) {}
+        }
+
+        _isAccountSelected(accountId) {
+            if (this.filterAccounts === null) return true;
+            return this.filterAccounts.has(String(accountId));
+        }
+
+        _doesItemPassFilter(it) {
+            if (!it) return false;
+            if (!this._isAccountSelected(it.accountId)) return false;
+            if (it.itemType === 'pending' && !this.filterTypes.pending) return false;
+            if (it.itemType !== 'pending' && !this.filterTypes.executed) return false;
+            if (this.filterSync === 'synced' && !it.isSyncedToActive) return false;
+            if (this.filterSync === 'unsynced' && it.isSyncedToActive) return false;
+            return true;
+        }
+
         getDiscoveryState() {
             const api = window.MT5API;
             const ui = this._getTradeUI();
             if (!api || !ui) {
-                return { pendingGroups: [], matchGroups: [], linkedDiffs: [], allByKey: new Map(), counts: { pending: 0, match: 0, diff: 0 }, symbol: '' };
+                return {
+                    pendingGroups: [], executedGroups: [], matchGroups: [], linkedDiffs: [], linkedGroups: [],
+                    availableAccounts: [], allByKey: new Map(),
+                    counts: { pending: 0, executed: 0, match: 0, diff: 0, synced: 0, totalPending: 0, totalExecuted: 0 },
+                    symbol: ''
+                };
             }
             const curSym = ui.currentSymbol || '';
             const curCanon = this._canonSym(curSym);
             const activeAcc = api.getActiveAccount ? api.getActiveAccount() : null;
             const activeAccId = activeAcc ? String(activeAcc.id) : String(api.activeAccountId || '');
+            const activeAccLabel = activeAcc ? this._getAccLabel(activeAcc) : 'Current Account';
             const dec = ui._getSymbolDecimals ? ui._getSymbolDecimals(curSym) : 2;
             const spread = (Number(ui.currentAsk || 0) > 0 && Number(ui.currentBid || 0) > 0)
                 ? Math.abs(Number(ui.currentAsk) - Number(ui.currentBid))
@@ -296,65 +352,102 @@
 
             const activePosList = (api.positions || []).filter(p => this._canonSym(p.symbol) === curCanon);
             const activeOrdList = (api.orders || []).filter(o => !o.isDraft && this._canonSym(o.symbol) === curCanon);
+            const activeTradeMap = new Map();
+            for (const p of activePosList) activeTradeMap.set(String(p.ticket), { trade: p, isPending: false });
+            for (const o of activeOrdList) activeTradeMap.set(String(o.ticket), { trade: o, isPending: true });
+
             const otherAccs = this._getDedupedOtherAccounts(activeAccId);
             const allLinks = typeof api.getAllCopierLinks === 'function' ? api.getAllCopierLinks() : [];
+            const allGroups = typeof api.getAllCopierGroups === 'function' ? api.getAllCopierGroups() : [];
+
+            // Map peer `${peerAccId}:${peerTicket}` -> sync status with an active trade on activeAccId
+            const syncedPeerMap = new Map();
+            const recordPeerSync = (peerAccId, peerTicket, activeTkt, linkType = 'copied') => {
+                const k = `${String(peerAccId)}:${String(peerTicket)}`;
+                if (!syncedPeerMap.has(k)) {
+                    syncedPeerMap.set(k, { targetTicket: activeTkt, linkType });
+                }
+            };
+            for (const grp of allGroups) {
+                if (!grp || !Array.isArray(grp.members) || grp.members.length < 2) continue;
+                const activeM = grp.members.find(m => String(m.account_id) === activeAccId && activeTradeMap.has(String(m.ticket)));
+                if (!activeM) continue;
+                for (const m of grp.members) {
+                    if (!m || String(m.account_id) === activeAccId) continue;
+                    recordPeerSync(m.account_id, m.ticket, activeM.ticket, 'copied');
+                }
+            }
+            for (const lk of allLinks) {
+                if (!lk) continue;
+                const tA = String(lk.target_account_id || '');
+                const tT = String(lk.target_ticket || '');
+                const sA = String(lk.source_account_id || '');
+                const sT = String(lk.source_ticket || '');
+                if (tA === activeAccId && activeTradeMap.has(tT) && sA && sA !== activeAccId) {
+                    recordPeerSync(sA, sT, tT, lk.link_type || 'copied');
+                } else if (sA === activeAccId && activeTradeMap.has(sT) && tA && tA !== activeAccId) {
+                    recordPeerSync(tA, tT, sT, lk.link_type || 'copied');
+                }
+            }
 
             const allByKey = new Map(); // `${accId}:${ticket}` -> item (for real-time ghost plotting!)
             const pendingGroups = [];
+            const executedGroups = [];
             const matchGroups = [];
+            const availableAccounts = [];
             let pendingTotal = 0;
+            let executedTotal = 0;
             let matchTotal = 0;
+            let totalPendingAll = 0;
+            let totalExecutedAll = 0;
+            let totalSyncedAll = 0;
 
             for (const acc of otherAccs) {
                 const aid = String(acc.id);
                 const accLabel = this._getAccLabel(acc);
-                const accOrders = (Array.isArray(acc.orders) ? acc.orders : [])
-                    .filter(o => o && this._canonSym(o.symbol) === curCanon)
-                    .map(o => {
-                        const targets = this._extractTradeTargets(aid, o, true);
-                        const item = {
-                            itemType: 'pending',
-                            key: `${aid}:${o.ticket}`,
-                            accountId: aid,
-                            accountLabel: accLabel,
-                            account: acc,
-                            ticket: o.ticket,
-                            rawTrade: o,
-                            symbol: o.symbol,
-                            canonSym: curCanon,
-                            decimals: dec,
-                            scaledLots: this._computeScaledLots(targets.lots, activeAcc, curSym, `${aid}:${o.ticket}`),
-                            targets
-                        };
-                        allByKey.set(item.key, item);
-                        return item;
-                    });
-                if (accOrders.length > 0) {
-                    pendingTotal += accOrders.length;
-                    pendingGroups.push({ accountId: aid, accountLabel: accLabel, items: accOrders });
-                }
+                const accSelected = this._isAccountSelected(aid);
+                const rawOrders = (Array.isArray(acc.orders) ? acc.orders : []).filter(o => o && this._canonSym(o.symbol) === curCanon);
+                const rawPositions = (Array.isArray(acc.positions) ? acc.positions : []).filter(p => p && this._canonSym(p.symbol) === curCanon);
 
-                // Executed Open Positions: ONLY shown if strict match exists (same side, entry within max(spread*1.5, 0.1%), time within 3 min, & not yet linked)
-                const accPositions = (Array.isArray(acc.positions) ? acc.positions : [])
-                    .filter(p => p && this._canonSym(p.symbol) === curCanon);
-                const matchedForAcc = [];
-                for (const srcPos of accPositions) {
-                    const srcTargets = this._extractTradeTargets(aid, srcPos, false);
-                    const fullItem = {
-                        itemType: 'position',
-                        key: `${aid}:${srcPos.ticket}`,
+                const accOrders = rawOrders.map(o => {
+                    const key = `${aid}:${o.ticket}`;
+                    const targets = this._extractTradeTargets(aid, o, true);
+                    const syncMeta = syncedPeerMap.get(key) || null;
+                    const item = {
+                        itemType: 'pending',
+                        key,
                         accountId: aid,
                         accountLabel: accLabel,
                         account: acc,
-                        ticket: srcPos.ticket,
-                        rawTrade: srcPos,
-                        symbol: srcPos.symbol,
+                        ticket: o.ticket,
+                        rawTrade: o,
+                        symbol: o.symbol,
                         canonSym: curCanon,
                         decimals: dec,
-                        targets: srcTargets
+                        scaledLots: this._computeScaledLots(targets.lots, activeAcc, curSym, key),
+                        isSyncedToActive: Boolean(syncMeta),
+                        syncedToTicket: syncMeta ? syncMeta.targetTicket : null,
+                        syncLinkType: syncMeta ? syncMeta.linkType : null,
+                        targets
                     };
-                    allByKey.set(fullItem.key, fullItem);
+                    allByKey.set(item.key, item);
+                    totalPendingAll++;
+                    if (item.isSyncedToActive) totalSyncedAll++;
+                    return item;
+                });
+                const filtOrders = accOrders.filter(it => this._doesItemPassFilter(it));
+                if (filtOrders.length > 0) {
+                    pendingTotal += filtOrders.length;
+                    pendingGroups.push({ accountId: aid, accountLabel: accLabel, items: filtOrders });
+                }
 
+                // Executed Open Positions: collect ALL (both matched and standalone) so Advanced Filter + Copy Draft works cleanly
+                const matchedForAcc = [];
+                const accExecuted = [];
+                for (const srcPos of rawPositions) {
+                    const key = `${aid}:${srcPos.ticket}`;
+                    const srcTargets = this._extractTradeTargets(aid, srcPos, false);
+                    const syncMeta = syncedPeerMap.get(key) || null;
                     const srcOpenMs = Number(srcPos.open_time || 0);
                     const entryTol = Math.max(spread * 1.5, srcTargets.entry * 0.001, 1e-8);
 
@@ -374,9 +467,35 @@
                             bestTgt = tgtPos;
                         }
                     }
-                    if (bestTgt) {
-                        const tgtTargets = this._extractTradeTargets(activeAccId, bestTgt, false);
-                        const diffs = this._computeSnapshotDiff(srcTargets, tgtTargets, dec);
+
+                    const tgtTargets = bestTgt ? this._extractTradeTargets(activeAccId, bestTgt, false) : null;
+                    const matchDiffs = (bestTgt && tgtTargets) ? this._computeSnapshotDiff(srcTargets, tgtTargets, dec) : [];
+                    const fullItem = {
+                        itemType: 'position',
+                        key,
+                        accountId: aid,
+                        accountLabel: accLabel,
+                        account: acc,
+                        ticket: srcPos.ticket,
+                        rawTrade: srcPos,
+                        symbol: srcPos.symbol,
+                        canonSym: curCanon,
+                        decimals: dec,
+                        scaledLots: this._computeScaledLots(srcTargets.lots, activeAcc, curSym, key),
+                        isSyncedToActive: Boolean(syncMeta),
+                        syncedToTicket: syncMeta ? syncMeta.targetTicket : null,
+                        syncLinkType: syncMeta ? syncMeta.linkType : null,
+                        matchedTargetTicket: bestTgt ? bestTgt.ticket : null,
+                        matchedTargetTrade: bestTgt || null,
+                        matchedDiffs: matchDiffs,
+                        targets: srcTargets
+                    };
+                    allByKey.set(fullItem.key, fullItem);
+                    totalExecutedAll++;
+                    if (fullItem.isSyncedToActive) totalSyncedAll++;
+                    accExecuted.push(fullItem);
+
+                    if (bestTgt && this._doesItemPassFilter(fullItem)) {
                         matchedForAcc.push({
                             ...fullItem,
                             itemType: 'match',
@@ -385,23 +504,36 @@
                             targetTrade: bestTgt,
                             targetTargets: tgtTargets,
                             entryDelta: bestDelta,
-                            diffs
+                            diffs: matchDiffs
                         });
                     }
+                }
+                const filtExecuted = accExecuted.filter(it => this._doesItemPassFilter(it));
+                if (filtExecuted.length > 0) {
+                    executedTotal += filtExecuted.length;
+                    executedGroups.push({ accountId: aid, accountLabel: accLabel, items: filtExecuted });
                 }
                 if (matchedForAcc.length > 0) {
                     matchTotal += matchedForAcc.length;
                     matchGroups.push({ accountId: aid, accountLabel: accLabel, items: matchedForAcc });
                 }
+                const accSyncedCount = accOrders.filter(x => x.isSyncedToActive).length + accExecuted.filter(x => x.isSyncedToActive).length;
+                availableAccounts.push({
+                    accountId: aid,
+                    accountLabel: accLabel,
+                    server: acc.server || '',
+                    isConnected: Boolean(acc.is_connected),
+                    selected: accSelected,
+                    pendingCount: accOrders.length,
+                    executedCount: accExecuted.length,
+                    syncedCount: accSyncedCount,
+                    totalCount: accOrders.length + accExecuted.length
+                });
             }
 
             // Linked Groups (N-account bi-directional) & Change Warnings for current active account + current symbol
             const linkedDiffs = [];
             const linkedGroups = [];
-            const allGroups = typeof api.getAllCopierGroups === 'function' ? api.getAllCopierGroups() : [];
-            const activeTradeMap = new Map();
-            for (const p of activePosList) activeTradeMap.set(String(p.ticket), { trade: p, isPending: false });
-            for (const o of activeOrdList) activeTradeMap.set(String(o.ticket), { trade: o, isPending: true });
 
             // Record local changes observed on the active chart to avoid nagging the editor's own chart
             for (const [tkt, entry] of activeTradeMap.entries()) {
@@ -594,17 +726,24 @@
                 symbol: curSym,
                 canonSym: curCanon,
                 activeAccId,
+                activeAccLabel,
                 decimals: dec,
+                availableAccounts,
                 pendingGroups,
+                executedGroups,
                 matchGroups,
                 linkedDiffs,
                 linkedGroups,
                 allByKey,
                 counts: {
                     pending: pendingTotal,
+                    executed: executedTotal,
                     match: matchTotal,
                     diff: linkedDiffs.length,
-                    groups: linkedGroups.length
+                    groups: linkedGroups.length,
+                    synced: totalSyncedAll,
+                    totalPending: totalPendingAll,
+                    totalExecuted: totalExecutedAll
                 }
             };
             this._lastDiscovery = state;
@@ -787,17 +926,23 @@
                 : { min_lot: 0.01, max_lot: 100, lot_step: 0.01 };
             const ghostStateStr = Array.from(this.plottedGhosts.keys()).sort().join(',');
             const ovStr = Array.from(this.qtyOverrides.entries()).map(([k, v]) => `${k}=${v}`).sort().join(',');
+            const filtAccKey = this.filterAccounts === null ? 'ALL' : Array.from(this.filterAccounts).sort().join(',');
+            const filtTypeKey = `${this.filterTypes.pending ? 1 : 0}:${this.filterTypes.executed ? 1 : 0}:${this.filterSync}`;
             const popKey = JSON.stringify({
                 sym: st.canonSym,
                 acc: st.activeAccId,
                 mode: this.lotMode,
+                fAcc: filtAccKey,
+                fTyp: filtTypeKey,
                 dark: isDark,
                 ghost: ghostStateStr,
                 ov: ovStr,
+                avail: (st.availableAccounts || []).map(a => `${a.accountId}:${a.totalCount}:${a.isConnected ? 1 : 0}`),
                 diffs: st.linkedDiffs.map(d => d.sig),
                 groups: (st.linkedGroups || []).map(g => `${g.groupId}:${g.curTicket}:${g.peers.map(p => `${p.peerKey}:${p.diffs.join(',')}:${p.qtyStatus || ''}`).join(';')}`),
                 matches: st.matchGroups.map(g => g.items.map(i => `${i.key}:${i.diffs.join(',')}`)),
-                pend: st.pendingGroups.map(g => g.items.map(i => `${i.key}:${i.targets.entry}:${i.targets.lots}:${i.scaledLots}:${i.targets.sl}:${i.targets.tp}:${i.targets.hideSl}:${i.targets.hideTp}:${i.targets.dynRule ? i.targets.dynRule.trigger_price : 0}`))
+                pend: st.pendingGroups.map(g => g.items.map(i => `${i.key}:${i.targets.entry}:${i.targets.lots}:${i.scaledLots}:${i.targets.sl}:${i.targets.tp}:${i.targets.hideSl}:${i.targets.hideTp}:${i.targets.dynRule ? i.targets.dynRule.trigger_price : 0}`)),
+                exec: (st.executedGroups || []).map(g => g.items.map(i => `${i.key}:${i.targets.entry}:${i.targets.lots}:${i.scaledLots}:${i.targets.sl}:${i.targets.tp}:${i.isSyncedToActive ? 1 : 0}`))
             });
             if (popKey === this._lastPopHtmlKey && pop.innerHTML) {
                 return;
@@ -893,17 +1038,24 @@
                 </div>`;
             }
 
-            // 3. Pending Order Candidates (Default Qty = same as source account + inline stepper, drafts on chart ONLY)
-            if (st.pendingGroups.length > 0) {
-                sectionsHtml += `<div>
-                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#60a5fa;letter-spacing:0.4px;margin-bottom:5px;">📋 Copyable Pending Orders (${st.counts.pending})</div>
-                    ${st.pendingGroups.map(g => `
+            const renderCopyableTradeGroups = (groups, headerColor, headerLabel) => {
+                if (!Array.isArray(groups) || groups.length === 0) return '';
+                return `<div style="margin-bottom:10px;">
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:${headerColor};letter-spacing:0.4px;margin-bottom:5px;">${headerLabel}</div>
+                    ${groups.map(g => `
                         <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:7px 9px;margin-bottom:6px;">
                             <div style="font-weight:700;font-size:10.5px;color:${muted};margin-bottom:5px;">Account: <strong style="color:${fg};">${this._esc(g.accountLabel)}</strong></div>
                             ${g.items.map(it => {
                                 const tags = this._formatTargetTags(it.targets, dec);
                                 const isBuy = it.targets.side === 'BUY';
-                                const typeTxt = String(it.targets.orderType || it.targets.side).replace('_', ' ');
+                                const typeTxt = it.itemType === 'pending'
+                                    ? String(it.targets.orderType || it.targets.side).replace('_', ' ')
+                                    : `${it.targets.side} EXEC`;
+                                const syncPill = it.isSyncedToActive
+                                    ? `<span style="padding:1px 5px;border-radius:3px;background:rgba(16,185,129,0.16);color:#10b981;font-size:9.5px;font-weight:800;margin-left:4px;">🔗 Synced ↔ My #${this._esc(String(it.syncedToTicket || ''))}</span>`
+                                    : (it.matchedTargetTicket
+                                        ? `<span style="padding:1px 5px;border-radius:3px;background:rgba(139,92,246,0.16);color:#a78bfa;font-size:9.5px;font-weight:800;margin-left:4px;">↔ My #${this._esc(String(it.matchedTargetTicket))}</span>`
+                                        : '');
                                 return `
                                 <div style="padding:6px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
                                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
@@ -912,6 +1064,7 @@
                                             <strong style="margin-left:4px;">#${it.ticket}</strong>
                                             <span style="color:${fg};font-weight:700;"> @ ${it.targets.entry.toFixed(dec)}</span>
                                             <span style="color:${muted};font-size:10px;"> (Src: ${it.targets.lots})</span>
+                                            ${syncPill}
                                         </span>
                                         <div style="display:flex;align-items:center;gap:4px;">
                                             <div style="display:inline-flex;align-items:center;border:1px solid ${border};border-radius:4px;overflow:hidden;height:20px;background:${bg};" title="Draft quantity (defaults to same as ${this._esc(g.accountLabel)}: ${it.targets.lots})">
@@ -920,7 +1073,7 @@
                                                 <button type="button" class="tv-fm-qty-step" data-key="${this._esc(it.key)}" data-dir="1" style="width:16px;height:100%;border:none;background:transparent;color:${muted};font-weight:700;cursor:pointer;padding:0;">+</button>
                                             </div>
                                             ${renderGhostBtn(it.key)}
-                                            <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Places ONLY a Draft on chart — requires your final ✓ confirmation" style="padding:2px 7px;border-radius:4px;border:none;background:#2962ff;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft</button>
+                                            <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Replicate full trade (Entry, Qty, TP, SL, Stealth, DynSL) as a Draft on chart · confirm ✓ to execute" style="padding:2px 7px;border-radius:4px;border:none;background:#2962ff;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft</button>
                                         </div>
                                     </div>
                                     ${tags.length > 0 ? `<div style="font-size:10px;color:${muted};margin-top:3px;">${this._esc(tags.join(' · '))}</div>` : ''}
@@ -929,13 +1082,25 @@
                         </div>
                     `).join('')}
                 </div>`;
-            }
+            };
+
+            // 3. Pending Order Candidates
+            sectionsHtml += renderCopyableTradeGroups(st.pendingGroups, '#60a5fa', `📋 Pending Orders (${st.counts.pending})`);
+
+            // 4. Executed Trades (filtered by account / Executed toggle / Synced toggle)
+            sectionsHtml += renderCopyableTradeGroups(st.executedGroups, '#10b981', `⚡ Executed Trades (${st.counts.executed})`);
 
             if (!sectionsHtml) {
-                sectionsHtml = `<div style="padding:18px 10px;text-align:center;color:${muted};font-size:11px;line-height:1.45;">
-                    No copyable pending orders or matching executed positions on other accounts for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.<br>
-                    <span style="font-size:10px;">(Standalone already-executed trades without a match are hidden by rule.)</span>
-                </div>`;
+                const noneAccs = this.filterAccounts !== null && this.filterAccounts.size === 0;
+                const noneTypes = !this.filterTypes.pending && !this.filterTypes.executed;
+                const emptyHint = noneAccs
+                    ? 'No accounts selected in filter above (select one or more accounts, or click All).'
+                    : (noneTypes
+                        ? 'Select Pending and/or Executed trade type filter above.'
+                        : (this.filterSync === 'synced'
+                            ? `No trades currently synced/copied to <strong>${this._esc(st.activeAccLabel || 'this account')}</strong> for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.`
+                            : `No matching fleet trades found on selected accounts for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.`));
+                sectionsHtml = `<div style="padding:18px 10px;text-align:center;color:${muted};font-size:11px;line-height:1.45;">${emptyHint}</div>`;
             }
 
             const presets = [
@@ -950,23 +1115,92 @@
                 return `<button type="button" class="tv-fm-lot-preset" data-mode="${p.id}" style="padding:2px 6px;border-radius:4px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.18)' : 'transparent'};color:${active ? '#60a5fa' : muted};font-size:9.5px;font-weight:700;cursor:pointer;">${p.label}</button>`;
             }).join('');
 
+            const avail = st.availableAccounts || [];
+            const allAccsOn = this.filterAccounts === null || (avail.length > 0 && avail.every(a => a.selected));
+            const noneAccsOn = this.filterAccounts !== null && this.filterAccounts.size === 0;
+            const accChipsHtml = avail.map(a => {
+                const dot = a.isConnected ? '#10b981' : '#9ca3af';
+                const active = a.selected;
+                return `<button type="button" class="tv-fm-flt-acc" data-acc-id="${this._esc(a.accountId)}" title="Toggle ${this._esc(a.accountLabel)} (${a.pendingCount} pend, ${a.executedCount} exec)" style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.16)' : 'transparent'};color:${active ? fg : muted};font-size:9.5px;font-weight:700;cursor:pointer;"><span style="width:5px;height:5px;border-radius:50%;background:${dot};"></span><span>${this._esc(a.accountLabel)}</span><span style="opacity:0.75;">(${a.totalCount})</span></button>`;
+            }).join('');
+            const chipBtnStyle = (on, accent = '#2962ff') => `padding:2px 6px;border-radius:4px;border:1px solid ${on ? accent : border};background:${on ? `${accent}24` : 'transparent'};color:${on ? fg : muted};font-size:9.5px;font-weight:700;cursor:pointer;`;
+
             pop.innerHTML = `
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
                     <div>
                         <div style="font-weight:800;font-size:12.5px;">Fleet Trades · ${this._esc(st.canonSym || st.symbol)}</div>
-                        <div style="font-size:10px;color:${muted};">Copies draft onto chart first · confirm ✓ on chart to execute</div>
+                        <div style="font-size:10px;color:${muted};">Copies full order (Entry, Qty, TP, SL, DynSL) as chart draft</div>
                     </div>
                     <div style="display:flex;align-items:center;gap:5px;">
                         <button id="tv-fm-refresh-btn" type="button" title="Sync fresh fleet snapshot" style="padding:3px 7px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:10px;font-weight:700;cursor:pointer;">↻</button>
                         <button id="tv-fm-close-pop" type="button" style="background:none;border:none;color:${muted};font-size:13px;cursor:pointer;padding:0 3px;">✕</button>
                     </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:4px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid ${border};">
+                <div style="display:flex;align-items:center;gap:4px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid ${border};flex-wrap:wrap;">
                     <span style="font-size:10px;font-weight:700;color:${muted};margin-right:2px;">Copy Qty:</span>
                     ${presetChipsHtml}
                 </div>
+                <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:6px 8px;margin-bottom:8px;">
+                    <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:5px;">
+                        <span style="font-size:9.5px;font-weight:800;color:${muted};text-transform:uppercase;">Accounts:</span>
+                        <button type="button" id="tv-fm-flt-acc-all" style="${chipBtnStyle(allAccsOn)}">All</button>
+                        <button type="button" id="tv-fm-flt-acc-none" style="${chipBtnStyle(noneAccsOn, '#f23645')}">None</button>
+                        ${accChipsHtml || `<span style="font-size:9.5px;color:${muted};">No other accounts</span>`}
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                            <span style="font-size:9.5px;font-weight:800;color:${muted};text-transform:uppercase;">Type:</span>
+                            <button type="button" class="tv-fm-flt-type" data-type="pending" style="${chipBtnStyle(this.filterTypes.pending, '#60a5fa')}">Pending (${st.counts.totalPending || 0})</button>
+                            <button type="button" class="tv-fm-flt-type" data-type="executed" style="${chipBtnStyle(this.filterTypes.executed, '#10b981')}">Executed (${st.counts.totalExecuted || 0})</button>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                            <button type="button" class="tv-fm-flt-sync" data-sync="all" style="${chipBtnStyle(this.filterSync === 'all')}">All</button>
+                            <button type="button" class="tv-fm-flt-sync" data-sync="synced" title="Show only trades copied/synced onto ${this._esc(st.activeAccLabel || 'this account')}" style="${chipBtnStyle(this.filterSync === 'synced', '#10b981')}">🔗 Synced (${st.counts.synced || 0})</button>
+                            <button type="button" class="tv-fm-flt-sync" data-sync="unsynced" style="${chipBtnStyle(this.filterSync === 'unsynced', '#f59e0b')}">Unsynced</button>
+                        </div>
+                    </div>
+                </div>
                 ${sectionsHtml}
             `;
+
+            const reRenderFiltered = () => {
+                this._saveFilters();
+                this._renderPopover(pillEl, iframeDoc, this.getDiscoveryState(), false);
+            };
+            const accAllBtn = pop.querySelector('#tv-fm-flt-acc-all');
+            if (accAllBtn) accAllBtn.onclick = () => { this.filterAccounts = null; reRenderFiltered(); };
+            const accNoneBtn = pop.querySelector('#tv-fm-flt-acc-none');
+            if (accNoneBtn) accNoneBtn.onclick = () => { this.filterAccounts = new Set(); reRenderFiltered(); };
+            pop.querySelectorAll('.tv-fm-flt-acc').forEach(btn => {
+                btn.onclick = () => {
+                    const aid = String(btn.getAttribute('data-acc-id') || '');
+                    if (!aid) return;
+                    if (this.filterAccounts === null) {
+                        this.filterAccounts = new Set((st.availableAccounts || []).map(x => String(x.accountId)));
+                    }
+                    if (this.filterAccounts.has(aid)) this.filterAccounts.delete(aid);
+                    else this.filterAccounts.add(aid);
+                    reRenderFiltered();
+                };
+            });
+            pop.querySelectorAll('.tv-fm-flt-type').forEach(btn => {
+                btn.onclick = () => {
+                    const tp = btn.getAttribute('data-type');
+                    if (tp === 'pending' || tp === 'executed') {
+                        this.filterTypes[tp] = !this.filterTypes[tp];
+                        reRenderFiltered();
+                    }
+                };
+            });
+            pop.querySelectorAll('.tv-fm-flt-sync').forEach(btn => {
+                btn.onclick = () => {
+                    const m = btn.getAttribute('data-sync');
+                    if (m === 'all' || m === 'synced' || m === 'unsynced') {
+                        this.filterSync = m;
+                        reRenderFiltered();
+                    }
+                };
+            });
 
             const closeBtn = pop.querySelector('#tv-fm-close-pop');
             if (closeBtn) closeBtn.onclick = () => { this.isPopoverOpen = false; pop.style.display = 'none'; this.refreshUI(); };

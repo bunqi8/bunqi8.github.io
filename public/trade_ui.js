@@ -5946,6 +5946,41 @@
                 this._dismissTargetConfirmBar({ revert: true });
             }
 
+            const stageHasTp = opts && opts.nextTp !== undefined;
+            const stageHasSl = opts && opts.nextSl !== undefined;
+            const stageHasDyn = opts && opts.stagedDynRule !== undefined;
+            const normTarget = (v) => (Number(v) > 0)
+                ? (this._roundTargetPrice(Number(v), curPos.symbol) || Number(Number(v).toFixed(decimals)))
+                : 0;
+            const stageTp = stageHasTp ? normTarget(opts.nextTp) : curTp;
+            const stageSl = stageHasSl ? normTarget(opts.nextSl) : curSl;
+            if (data && (stageHasTp || stageHasSl || stageHasDyn)) {
+                if (stageHasTp) {
+                    data.pendingTpPrice = stageTp;
+                    data.pendingTpCancel = false;
+                    data.lastTp = null;
+                    data.lastTpText = null;
+                    data.lastTpThemeDark = undefined;
+                }
+                if (stageHasSl) {
+                    data.pendingSlPrice = stageSl;
+                    data.pendingSlCancel = false;
+                    data.lastSl = null;
+                    data.lastSlText = null;
+                    data.lastSlThemeDark = undefined;
+                }
+                if (stageHasDyn) {
+                    const dPx = (opts.stagedDynRule && Number(opts.stagedDynRule.trigger_price) > 0)
+                        ? (normTarget(opts.stagedDynRule.trigger_price) || Number(opts.stagedDynRule.trigger_price))
+                        : 0;
+                    data.pendingDynSlPrice = dPx;
+                    data.pendingDynSlCancel = !(dPx > 0);
+                    data.lastDynSl = null;
+                    data.lastDynSlText = null;
+                    data.lastDynThemeDark = undefined;
+                }
+            }
+
             this._pendingTargetConfirm = {
                 actionType: 'edit_both',
                 key,
@@ -5956,8 +5991,8 @@
                 isTpEdit: false,
                 prevTp: curTp,
                 prevSl: curSl,
-                nextTp: opts && opts.nextTp !== undefined ? Number(opts.nextTp || 0) : curTp,
-                nextSl: opts && opts.nextSl !== undefined ? Number(opts.nextSl || 0) : curSl,
+                nextTp: stageTp,
+                nextSl: stageSl,
                 hideTp: opts && opts.hideTp !== undefined ? Boolean(opts.hideTp) : (stealthRule ? Boolean(stealthRule.hide_tp) : globalStealth),
                 hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : (stealthRule ? Boolean(stealthRule.hide_sl) : globalStealth),
                 stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
@@ -7526,6 +7561,65 @@
                 this._dismissTargetConfirmBar({ revert: true });
             }
 
+            const stageHasPx = opts && opts.nextPrice !== undefined;
+            const stageHasTp = opts && opts.nextTp !== undefined;
+            const stageHasSl = opts && opts.nextSl !== undefined;
+            const stageHasDyn = opts && opts.stagedDynRule !== undefined;
+            const normOrdPx = (v) => (Number(v) > 0)
+                ? (this._roundTargetPrice(Number(v), curOrd.symbol || this.currentSymbol) || Number(Number(v).toFixed(decimals)))
+                : 0;
+            const stagePrice = stageHasPx && Number(opts.nextPrice) > 0 ? normOrdPx(opts.nextPrice) : curPrice;
+            const stageTp = stageHasTp ? normOrdPx(opts.nextTp) : curTp;
+            const stageSl = stageHasSl ? normOrdPx(opts.nextSl) : curSl;
+            if (resolvedData) {
+                if (curOrd.isDraft && this._draftPendingOrder) {
+                    if (stageHasPx && stagePrice > 0) {
+                        this._draftPendingOrder.price = stagePrice;
+                        const dk = this._resolveDraftOrderKind(this._draftPendingOrder.type, stagePrice, resolvedLine);
+                        this._draftPendingOrder.draftMarketLock = Boolean(dk.isMarketNow);
+                        this._draftPendingOrder.orderType = dk.isMarketNow ? 'market' : (dk.isStop ? 'stop' : 'limit');
+                        this._draftPendingOrder.mt5_type = dk.kindLabel;
+                    }
+                    if (opts && opts.nextLots !== undefined && Number(opts.nextLots) > 0) {
+                        this._draftPendingOrder.lots = Number(opts.nextLots);
+                    }
+                    if (stageHasTp) this._draftPendingOrder.tp = stageTp;
+                    if (stageHasSl) this._draftPendingOrder.sl = stageSl;
+                    if (opts && opts.hideTp !== undefined) this._draftPendingOrder.hide_tp = Boolean(opts.hideTp);
+                    if (opts && opts.hideSl !== undefined) this._draftPendingOrder.hide_sl = Boolean(opts.hideSl);
+                    if (stageHasDyn) this._draftPendingOrder.dynSlRule = opts.stagedDynRule ? { ...opts.stagedDynRule, state: 'pending_order' } : null;
+                } else {
+                    if (stageHasTp) {
+                        resolvedData.pendingTpPrice = stageTp;
+                        resolvedData.pendingTpCancel = false;
+                        resolvedData.lastTp = null;
+                        resolvedData.lastTpText = null;
+                        resolvedData.lastTpThemeDark = undefined;
+                    }
+                    if (stageHasSl) {
+                        resolvedData.pendingSlPrice = stageSl;
+                        resolvedData.pendingSlCancel = false;
+                        resolvedData.lastSl = null;
+                        resolvedData.lastSlText = null;
+                        resolvedData.lastSlThemeDark = undefined;
+                    }
+                    if (stageHasDyn) {
+                        const dPx = (opts.stagedDynRule && Number(opts.stagedDynRule.trigger_price) > 0)
+                            ? (normOrdPx(opts.stagedDynRule.trigger_price) || Number(opts.stagedDynRule.trigger_price))
+                            : 0;
+                        resolvedData.pendingDynSlPrice = dPx;
+                        resolvedData.pendingDynSlCancel = !(dPx > 0);
+                        resolvedData.lastDynSl = null;
+                        resolvedData.lastDynSlText = null;
+                        resolvedData.lastDynThemeDark = undefined;
+                    }
+                    if (stageHasPx && stagePrice > 0 && resolvedLine && resolvedData.lastPrice !== stagePrice) {
+                        resolvedData.lastPrice = stagePrice;
+                        try { resolvedLine.setPrice(stagePrice); } catch (_) {}
+                    }
+                }
+            }
+
             this._pendingTargetConfirm = {
                 actionType: 'edit_pending_order',
                 key,
@@ -7538,11 +7632,11 @@
                 prevLots: curLots,
                 nextLots: opts && opts.nextLots !== undefined ? Number(opts.nextLots) : curLots,
                 prevPrice: curPrice,
-                nextPrice: opts && opts.nextPrice !== undefined ? Number(opts.nextPrice) : curPrice,
+                nextPrice: stagePrice,
                 prevTp: curTp,
-                nextTp: opts && opts.nextTp !== undefined ? Number(opts.nextTp || 0) : curTp,
+                nextTp: stageTp,
                 prevSl: curSl,
-                nextSl: opts && opts.nextSl !== undefined ? Number(opts.nextSl || 0) : curSl,
+                nextSl: stageSl,
                 hideTp: opts && opts.hideTp !== undefined ? Boolean(opts.hideTp) : this._resolveInitialPendingStealth(curOrd, 'tp'),
                 hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : this._resolveInitialPendingStealth(curOrd, 'sl'),
                 stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
@@ -10990,15 +11084,16 @@
             const getCurSubject = () => (data.isPendingOrderData && data.ord) ? this._asPositionLikeForOrd(data.ord) : (data.pos || pos);
             const curSubj = getCurSubject();
             const isBuy = String(curSubj.type || 'BUY').toUpperCase() === 'BUY';
-            const liveDynPrice = rule
-                ? (rule.state === 'awaiting_exit_price' && Number(rule.resolved_exit_price) > 0
-                    ? Number(rule.resolved_exit_price)
-                    : Number(rule.trigger_price || 0))
+            const effRule = rule || ((this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String((curSubj && curSubj.ticket) || '')) ? this._pendingTargetConfirm.stagedDynRule : null) || null;
+            const liveDynPrice = effRule
+                ? (effRule.state === 'awaiting_exit_price' && Number(effRule.resolved_exit_price) > 0
+                    ? Number(effRule.resolved_exit_price)
+                    : Number(effRule.trigger_price || 0))
                 : 0;
             const dynPrice = data.pendingDynSlCancel
                 ? liveDynPrice
                 : (data.pendingDynSlPrice != null ? Number(data.pendingDynSlPrice) : liveDynPrice);
-            const dynText = data.pendingDynSlCancel ? 'Dyn SL Remove?' : this._formatDynSlText(curSubj, rule, dynPrice);
+            const dynText = data.pendingDynSlCancel ? 'Dyn SL Remove?' : this._formatDynSlText(curSubj, effRule, dynPrice);
 
             if (!data.dynSlConfigured) {
                 data.dynSlConfigured = true;
