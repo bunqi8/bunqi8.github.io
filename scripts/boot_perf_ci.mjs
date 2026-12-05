@@ -274,7 +274,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 await new Promise((r) => setTimeout(r, 80));
                 const pendLine = ui.nativeOrderLines?.get(pRes.ticket)?.line;
                 if (pendLine) {
-                  pendLeftOk = pendLine.getLineLengthUnit?.() === 'pixel' && pendLine.getLineLength?.() === -16 && pendLine.getLineStyle?.() === 2;
+                  pendLeftOk = pendLine.getLineLengthUnit?.() === 'pixel' && pendLine.getLineLength?.() === -16 && pendLine.getLineStyle?.() === 2 && pendLine.getText?.() === 'LIMIT';
                 }
               }
             }
@@ -345,7 +345,13 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 const tgtStyleOk = (!slLineChk || slLineChk.getLineStyle?.() === 1) && (!tpLineChk || tpLineChk.getLineStyle?.() === 1);
                 const tgtCompactOk = (!slLineChk || (slLineChk._tvCompactTarget === true && String(slLineChk.getBodyFont?.()).includes('9px'))) && (!tpLineChk || (tpLineChk._tvCompactTarget === true && String(tpLineChk.getBodyFont?.()).includes('9px')));
                 const posNotCompactOk = !posEntry || !posEntry._tvCompactTarget;
-                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
+                const ts = chart?.getTimeScale?.();
+                const usePctWv = ts?.usePercentageRightOffset?.();
+                const pctWv = ts?.defaultRightOffsetPercentage?.();
+                chart?._chartWidget?.model?.()?.resetScales?.();
+                const resetMarginOk = Boolean(ts && usePctWv?.value() === true && Number(pctWv?.value() || 0) >= 14);
+                try { usePctWv?.destroy?.(); pctWv?.destroy?.(); } catch (_) {}
+                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
             } catch (_) {}
             hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';

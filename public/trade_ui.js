@@ -12467,7 +12467,7 @@
                 ? draftKind.displayLabel
                 : (ord.mt5_type || (ord.orderType ? `${isBuy ? 'BUY' : 'SELL'}_${String(ord.orderType).toUpperCase()}` : 'LIMIT'));
             const dec = this._getSymbolDecimals(ord.symbol || this.currentSymbol);
-            const baseTxt = String(rawKind).replace('_', ' ');
+            const baseTxt = String(rawKind).replace(/_/g, ' ');
             const isEditingPendPx = Boolean(
                 this._pendingTargetConfirm &&
                 this._pendingTargetConfirm.actionType === 'edit_pending_order' &&
@@ -12478,7 +12478,8 @@
             const ordTag = this._getOrderTicketTag(ord);
             let ordText;
             if (!ord.isDraft) {
-                const shortKind = baseTxt.replace(/\bLIMIT\b/i, 'LIMIT').replace(/\bSTOP\b/i, 'STOP');
+                const shortKind = baseTxt;
+                const minKind = shortKind.replace(/^(BUY|SELL)\s+/i, '').trim() || shortKind;
                 if (isHovered || isEditingPendPx) {
                     const targetParts = [];
                     if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
@@ -12491,7 +12492,7 @@
                         ? `${ordTag}${shortKind} · ${targetParts.join(' · ')}`
                         : `${ordTag}${shortKind}`;
                 } else {
-                    ordText = shortKind;
+                    ordText = minKind;
                 }
             } else {
                 const targetParts = [];

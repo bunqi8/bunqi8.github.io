@@ -664,6 +664,20 @@ function bootWidget() {
                 }));
             } catch (_) {}
             updateUrl();
+            // Leave right-side candle breathing room so Reset Chart doesn't push live candles under executed order cards
+            try {
+                const ts = activeChart && typeof activeChart.getTimeScale === 'function' ? activeChart.getTimeScale() : null;
+                const pctWv = ts && typeof ts.defaultRightOffsetPercentage === 'function' ? ts.defaultRightOffsetPercentage() : null;
+                const usePctWv = ts && typeof ts.usePercentageRightOffset === 'function' ? ts.usePercentageRightOffset() : null;
+                const tsW = ts && typeof ts.width === 'function' ? Number(ts.width()) : 0;
+                const minPct = tsW > 0 ? Math.max(14, Math.min(24, Math.ceil((185 / Math.max(600, tsW)) * 100))) : 16;
+                if (pctWv && (!usePctWv || !usePctWv.value() || Number(pctWv.value()) < minPct)) {
+                    pctWv.setValue(minPct);
+                    if (usePctWv && !usePctWv.value()) usePctWv.setValue(true);
+                }
+                if (pctWv && typeof pctWv.destroy === 'function') pctWv.destroy();
+                if (usePctWv && typeof usePctWv.destroy === 'function') usePctWv.destroy();
+            } catch (_) {}
             if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
                 try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
             }
@@ -686,6 +700,20 @@ function bootWidget() {
         activeChart.onSymbolChanged().subscribe(null, () => {
             if (!window.__tvChartReady) return;
             updateUrl();
+            // Leave right-side candle breathing room so Reset Chart doesn't push live candles under executed order cards
+            try {
+                const ts = activeChart && typeof activeChart.getTimeScale === 'function' ? activeChart.getTimeScale() : null;
+                const pctWv = ts && typeof ts.defaultRightOffsetPercentage === 'function' ? ts.defaultRightOffsetPercentage() : null;
+                const usePctWv = ts && typeof ts.usePercentageRightOffset === 'function' ? ts.usePercentageRightOffset() : null;
+                const tsW = ts && typeof ts.width === 'function' ? Number(ts.width()) : 0;
+                const minPct = tsW > 0 ? Math.max(14, Math.min(24, Math.ceil((185 / Math.max(600, tsW)) * 100))) : 16;
+                if (pctWv && (!usePctWv || !usePctWv.value() || Number(pctWv.value()) < minPct)) {
+                    pctWv.setValue(minPct);
+                    if (usePctWv && !usePctWv.value()) usePctWv.setValue(true);
+                }
+                if (pctWv && typeof pctWv.destroy === 'function') pctWv.destroy();
+                if (usePctWv && typeof usePctWv.destroy === 'function') usePctWv.destroy();
+            } catch (_) {}
         });
         activeChart.onSymbolChanged().subscribe(null, () => {
             if (!window.__tvChartReady) return;
@@ -702,6 +730,20 @@ function bootWidget() {
         activeChart.onIntervalChanged().subscribe(null, () => {
             if (!window.__tvChartReady) return;
             updateUrl();
+            // Leave right-side candle breathing room so Reset Chart doesn't push live candles under executed order cards
+            try {
+                const ts = activeChart && typeof activeChart.getTimeScale === 'function' ? activeChart.getTimeScale() : null;
+                const pctWv = ts && typeof ts.defaultRightOffsetPercentage === 'function' ? ts.defaultRightOffsetPercentage() : null;
+                const usePctWv = ts && typeof ts.usePercentageRightOffset === 'function' ? ts.usePercentageRightOffset() : null;
+                const tsW = ts && typeof ts.width === 'function' ? Number(ts.width()) : 0;
+                const minPct = tsW > 0 ? Math.max(14, Math.min(24, Math.ceil((185 / Math.max(600, tsW)) * 100))) : 16;
+                if (pctWv && (!usePctWv || !usePctWv.value() || Number(pctWv.value()) < minPct)) {
+                    pctWv.setValue(minPct);
+                    if (usePctWv && !usePctWv.value()) usePctWv.setValue(true);
+                }
+                if (pctWv && typeof pctWv.destroy === 'function') pctWv.destroy();
+                if (usePctWv && typeof usePctWv.destroy === 'function') usePctWv.destroy();
+            } catch (_) {}
         });
 
         // 3. Force URL overrides before enabling chart-ready URL sync so load_last_chart cannot overwrite URL symbol/account
@@ -842,10 +884,10 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock13')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock14')
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
-        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock13')
-            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock13'))
+        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock14')
+            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock14'))
             .catch((err) => console.error('[BottomDock] Lazy load failed:', err));
     });
 
