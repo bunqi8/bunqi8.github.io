@@ -171,7 +171,7 @@
                 .replace(/\bgithub_pat_[A-Za-z0-9_]{8,}\b/g, '<token-redacted>')
                 .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '<jwt-redacted>')
                 .replace(/\bgw_\d{4}-[A-Za-z]{3}-\d{2}_[A-Za-z0-9_-]+/g, '<gw-redacted>')
-                .replace(/\b\d{6,}\b/g, '<id>')
+                .replace(/\d{6,}/g, '<id>')
                 .slice(0, maxLen);
         }
 

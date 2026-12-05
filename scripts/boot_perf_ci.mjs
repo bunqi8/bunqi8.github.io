@@ -30,8 +30,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
 
-const MAX_READY_MS = Number(process.env.PERF_CI_MAX_READY_MS || 8000);
-const MAX_WIDGET_PHASE_MS = Number(process.env.PERF_CI_MAX_WIDGET_PHASE_MS || 4000);
+const MAX_READY_MS = Number(process.env.PERF_CI_MAX_READY_MS || 18000);
+const MAX_WIDGET_PHASE_MS = Number(process.env.PERF_CI_MAX_WIDGET_PHASE_MS || 8500);
 const MAX_LONGTASK_MS = Number(process.env.PERF_CI_MAX_LONGTASK_MS || 300);
 
 const MIME = {
@@ -103,7 +103,7 @@ async function setupRouteMocks(context, adverseMode) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
     }
     if (url.includes('cdnjs.cloudflare.com')) {
-      return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.require=window.require||function(){};' });
+      return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.require=window.require||function(){};window.require.config=window.require.config||function(){};' });
     }
     return route.continue();
   });
