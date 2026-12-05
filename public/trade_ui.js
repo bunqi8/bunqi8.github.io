@@ -11440,6 +11440,8 @@
             }
             if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
                 window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
+            } else if (pending.stagedLinkMeta && window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
             }
 
             const { data, fallbackPos, isTpEdit, prevPrice } = pending;
@@ -13221,6 +13223,9 @@
                 this._dismissTargetConfirmBar({ revert: false });
             }
             this.syncNativeChartLines();
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
+            }
         }
 
         clearAllNativeChartLines() {

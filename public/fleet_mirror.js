@@ -42,6 +42,8 @@
             this._lastPopHtmlKey = '';
             this.plottedGhosts = new Map(); // key: `${accId}:${ticket}` -> { accId, ticket }
             this.ghostChartLines = new Map(); // key: `${accId}:${ticket}` -> { entryLine, tpLine, slLine, dynLine, creating* }
+            this._hoverPreviewGhostKeys = new Set(); // instant temp ghost preview while hovering a Ghost button
+            this._hoverSuppressedKeys = new Set(); // prevent instant re-enable right after clicking Ghost OFF until leave
             this._autoPreviewGhostKeys = new Set(); // ghost keys opened automatically by Draft Sync / Paste
             this._lastObservedTradeSigs = new Map(); // key -> last full target sig seen on active account
             this._selfEditedSigs = new Map(); // key -> target sig initiated on active chart
@@ -79,6 +81,7 @@
                     if (this.isPopoverOpen && pop && !pop.contains(e.target)) {
                         this.isPopoverOpen = false;
                         pop.style.display = 'none';
+                        this._clearHoverGhostPreview();
                     }
                 });
             }
@@ -908,6 +911,80 @@
             }
         }
 
+        _getActiveDraftOrStagedKeys(ui) {
+            const keys = new Set();
+            if (!ui) return keys;
+            const cf = ui._draftPendingOrder && ui._draftPendingOrder.copiedFrom;
+            if (cf && cf.source_account_id && cf.source_ticket) {
+                keys.add(`${cf.source_account_id}:${cf.source_ticket}`);
+            }
+            const sm = ui._pendingTargetConfirm && ui._pendingTargetConfirm.stagedLinkMeta;
+            if (sm && sm.sourceAccountId && sm.sourceTicket) {
+                keys.add(`${sm.sourceAccountId}:${sm.sourceTicket}`);
+            }
+            return keys;
+        }
+
+        _getBlockedGhostKeys(st, ui) {
+            const blocked = this._getActiveDraftOrStagedKeys(ui);
+            if (!st) return blocked;
+            if (Array.isArray(st.linkedGroups)) {
+                for (const g of st.linkedGroups) {
+                    for (const p of (g.peers || [])) {
+                        if (!p || !p.peerKey) continue;
+                        if (!(p.diffs && p.diffs.length > 0)) blocked.add(p.peerKey);
+                    }
+                }
+            }
+            if (st.allByKey && typeof st.allByKey.values === 'function') {
+                for (const it of st.allByKey.values()) {
+                    if (!it || !it.key) continue;
+                    if (it.isSyncedToActive && !it.hasOutOfSync) {
+                        blocked.add(it.key);
+                    } else if (it.itemType === 'position' && it.matchedTargetTicket && !(it.matchedDiffs && it.matchedDiffs.length > 0)) {
+                        blocked.add(it.key);
+                    }
+                }
+            }
+            return blocked;
+        }
+
+        _clearHoverGhostPreview(syncNow = true) {
+            const hadAny = (this._hoverPreviewGhostKeys && this._hoverPreviewGhostKeys.size > 0)
+                || (this._hoverSuppressedKeys && this._hoverSuppressedKeys.size > 0);
+            if (this._hoverPreviewGhostKeys) this._hoverPreviewGhostKeys.clear();
+            if (this._hoverSuppressedKeys) this._hoverSuppressedKeys.clear();
+            if (syncNow && hadAny) {
+                this.syncGhostLines(this._getTradeUI());
+            }
+        }
+
+        _bindGhostHoverPreview(btn, keys) {
+            if (!btn || !Array.isArray(keys) || keys.length === 0) return;
+            btn.onmouseenter = () => {
+                const ui = this._getTradeUI();
+                const st = this._lastDiscovery || this.getDiscoveryState();
+                const blocked = this._getBlockedGhostKeys(st, ui);
+                let changed = false;
+                for (const k of keys) {
+                    if (!k || blocked.has(k) || this.plottedGhosts.has(k) || this._hoverSuppressedKeys.has(k)) continue;
+                    if (!this._hoverPreviewGhostKeys.has(k)) {
+                        this._hoverPreviewGhostKeys.add(k);
+                        changed = true;
+                    }
+                }
+                if (changed) this.syncGhostLines(ui);
+            };
+            btn.onmouseleave = () => {
+                let changed = false;
+                for (const k of keys) {
+                    this._hoverSuppressedKeys.delete(k);
+                    if (this._hoverPreviewGhostKeys.delete(k)) changed = true;
+                }
+                if (changed) this.syncGhostLines(this._getTradeUI());
+            };
+        }
+
         togglePopover(pillEl, iframeDoc) {
             this.isPopoverOpen = !this.isPopoverOpen;
             if (this.isPopoverOpen) {
@@ -922,6 +999,8 @@
                 if (window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
                     window.MT5API.fetchFleetMirrorSnapshot().catch(() => {});
                 }
+            } else {
+                this._clearHoverGhostPreview();
             }
             this._renderPopover(pillEl, iframeDoc, this.getDiscoveryState(), true);
         }
@@ -993,6 +1072,8 @@
                 ? ui._getSymbolVolumeSpec(st.symbol || (ui && ui.currentSymbol))
                 : { min_lot: 0.01, max_lot: 100, lot_step: 0.01 };
             const ghostStateStr = Array.from(this.plottedGhosts.keys()).sort().join(',');
+            const blockedGhostSet = this._getBlockedGhostKeys(st, ui);
+            const blockedGhostStr = Array.from(blockedGhostSet).sort().join(',');
             const ovStr = Array.from(this.qtyOverrides.entries()).map(([k, v]) => `${k}=${v}`).sort().join(',');
             const filtAccKey = this.filterAccounts === null ? 'ALL' : Array.from(this.filterAccounts).sort().join(',');
             const filtTypeKey = `${this.filterTypes.pending ? 1 : 0}:${this.filterTypes.executed ? 1 : 0}:${this.filterSync}`;
@@ -1004,6 +1085,7 @@
                 fTyp: filtTypeKey,
                 dark: isDark,
                 ghost: ghostStateStr,
+                blkG: blockedGhostStr,
                 ov: ovStr,
                 avail: (st.availableAccounts || []).map(a => `${a.accountId}:${a.totalCount}:${a.isConnected ? 1 : 0}`),
                 diffs: st.linkedDiffs.map(d => d.sig),
@@ -1017,7 +1099,8 @@
             }
             this._lastPopHtmlKey = popKey;
 
-            const renderGhostBtn = (key, title = 'Plot live Ghost lines on chart') => {
+            const renderGhostBtn = (key, title = 'Hover: Instant ghost preview · Click: Pin Ghost lines on chart') => {
+                if (!key || blockedGhostSet.has(key)) return '';
                 const on = this.plottedGhosts.has(key);
                 return `<button type="button" class="tv-fm-ghost-btn" data-key="${this._esc(key)}" title="${this._esc(title)}" style="height:24px;padding:0 8px;border-radius:5px;border:1px solid ${on ? '#8b5cf6' : border};background:${on ? 'rgba(139,92,246,0.2)' : 'transparent'};color:${on ? '#a78bfa' : muted};font-size:10.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">${on ? '👁 On' : '👁 Ghost'}</button>`;
             };
@@ -1064,7 +1147,7 @@
                                         <div style="font-size:10px;color:${p.diffs && p.diffs.length > 0 ? '#f59e0b' : '#10b981'};">${p.diffs && p.diffs.length > 0 ? this._esc(p.diffs.join(' · ')) : 'In sync'}${p.qtyNote ? ` · ${this._esc(p.qtyNote)}` : ''}</div>
                                     </div>
                                     ${!p.isClosed ? `<div style="display:flex;gap:4px;flex-shrink:0;">
-                                        ${renderGhostBtn(p.peerKey)}
+                                        ${(p.diffs && p.diffs.length > 0) ? renderGhostBtn(p.peerKey, 'Hover: Preview peer update · Click: Pin Ghost') : ''}
                                         ${p.diffs && p.diffs.length > 0 ? `<button type="button" class="tv-fm-group-stage-btn" data-grp="${this._esc(g.groupId)}" data-curtkt="${g.curTicket}" data-pkey="${this._esc(p.peerKey)}" style="padding:2px 7px;border-radius:4px;border:none;background:${p.curMatchesLastState ? '#2962ff' : '#d97706'};color:#fff;font-size:10px;font-weight:800;cursor:pointer;">${p.curMatchesLastState ? `↻ Pull to #${g.curTicket}` : `↻ Sync My #${g.curTicket}`}</button>` : ''}
                                     </div>` : ''}
                                 </div>
@@ -1094,7 +1177,7 @@
                                             <span style="color:#a78bfa;font-size:10px;margin-left:4px;">↔ My #${it.targetTicket}</span>
                                         </span>
                                         <div style="display:flex;gap:4px;">
-                                            ${renderGhostBtn(it.key)}
+                                            ${(it.diffs && it.diffs.length > 0) ? renderGhostBtn(it.key) : ''}
                                             <button type="button" class="tv-fm-paste-match-btn" data-key="${this._esc(it.key)}" data-ttkt="${it.targetTicket}" style="padding:2px 7px;border-radius:4px;border:none;background:#8b5cf6;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">${it.diffs.length > 0 ? '📝 Draft SL/TP' : '📝 Confirm Link'}</button>
                                         </div>
                                     </div>
@@ -1127,7 +1210,7 @@
                 return `<div style="margin-bottom:12px;">
                     <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:${headerColor};letter-spacing:0.45px;margin-bottom:6px;">${headerLabel}</div>
                     ${groups.map(g => {
-                        const groupKeys = g.items.map(x => x.key);
+                        const groupKeys = g.items.filter(x => !blockedGhostSet.has(x.key)).map(x => x.key);
                         const allGroupGhost = groupKeys.length > 0 && groupKeys.every(k => this.plottedGhosts.has(k));
                         return `
                         <div style="background:${cardBg};border:1px solid ${border};border-radius:9px;padding:9px 11px;margin-bottom:8px;">
@@ -1319,7 +1402,7 @@
             });
 
             const closeBtn = pop.querySelector('#tv-fm-close-pop');
-            if (closeBtn) closeBtn.onclick = () => { this.isPopoverOpen = false; pop.style.display = 'none'; this.refreshUI(); };
+            if (closeBtn) closeBtn.onclick = () => { this.isPopoverOpen = false; pop.style.display = 'none'; this._clearHoverGhostPreview(); this.refreshUI(); };
             const refreshBtn = pop.querySelector('#tv-fm-refresh-btn');
             if (refreshBtn) refreshBtn.onclick = () => { if (window.MT5API) window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}); };
             pop.querySelectorAll('.tv-fm-lot-preset').forEach(btn => {
@@ -1355,15 +1438,29 @@
             });
 
             pop.querySelectorAll('.tv-fm-ghost-btn').forEach(btn => {
-                btn.onclick = () => this.toggleGhostPlot(btn.getAttribute('data-key'));
+                const key = btn.getAttribute('data-key');
+                this._bindGhostHoverPreview(btn, key ? [key] : []);
+                btn.onclick = () => {
+                    if (!key) return;
+                    const wasPinned = this.plottedGhosts.has(key);
+                    this._hoverPreviewGhostKeys.delete(key);
+                    if (wasPinned) this._hoverSuppressedKeys.add(key);
+                    else this._hoverSuppressedKeys.delete(key);
+                    this.toggleGhostPlot(key);
+                };
             });
             pop.querySelectorAll('.tv-fm-ghost-group-btn').forEach(btn => {
+                const keys = String(btn.getAttribute('data-keys') || '').split(',').filter(Boolean);
+                this._bindGhostHoverPreview(btn, keys);
                 btn.onclick = () => {
-                    const keys = String(btn.getAttribute('data-keys') || '').split(',').filter(Boolean);
                     const allOn = keys.length > 0 && keys.every(k => this.plottedGhosts.has(k));
                     for (const k of keys) {
-                        if (allOn) this.plottedGhosts.delete(k);
-                        else {
+                        this._hoverPreviewGhostKeys.delete(k);
+                        if (allOn) {
+                            this._hoverSuppressedKeys.add(k);
+                            this.plottedGhosts.delete(k);
+                        } else {
+                            this._hoverSuppressedKeys.delete(k);
                             const it = st.allByKey.get(k);
                             if (it) this.plottedGhosts.set(k, it);
                         }
@@ -1475,8 +1572,10 @@
             const d = activeDiffs[0];
             const extraCount = activeDiffs.length - 1;
             const ghostKey = `${d.sourceAccountId}:${d.sourceTicket}`;
-            const ghostOn = this.plottedGhosts.has(ghostKey);
-            const diffKey = `${d.sig}|${extraCount}|${ghostOn ? 1 : 0}|${d.isClosed ? 1 : 0}|${d.qtyNote || ''}`;
+            const blockedGhost = this._getBlockedGhostKeys(st, this._getTradeUI());
+            const canGhostBanner = !d.isClosed && !blockedGhost.has(ghostKey);
+            const ghostOn = canGhostBanner && this.plottedGhosts.has(ghostKey);
+            const diffKey = `${d.sig}|${extraCount}|${ghostOn ? 1 : 0}|${canGhostBanner ? 1 : 0}|${d.isClosed ? 1 : 0}|${d.qtyNote || ''}`;
             banner._currentDiffItem = d;
             banner._currentGhostKey = ghostKey;
             if (banner._isShown && banner.style.display === 'flex' && banner._lastDiffKey === diffKey && banner.innerHTML) {
@@ -1513,7 +1612,7 @@
                 <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
                 <span style="color:#fde68a;font-weight:600;">${this._esc(d.diffs.join(' · '))}${extraCount > 0 ? ` (+${extraCount} more)` : ''}</span>
                 ${d.qtyNote && !d.peerQtyChanged ? `<span style="color:#e5e7eb;font-size:10.5px;">(${this._esc(d.qtyNote)})</span>` : ''}
-                ${!d.isClosed ? `<button id="tv-fdiff-ghost" type="button" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
+                ${canGhostBanner ? `<button id="tv-fdiff-ghost" type="button" title="Hover: Instant ghost preview · Click: Pin Ghost lines on chart" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
                 ${d.isClosed
                     ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
                     : `<button id="tv-fdiff-sync" type="button" title="Update existing #${d.targetTicket} on chart to match latest synced state (confirm ✓ or cancel)" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">↻ Sync #${d.targetTicket}</button>`}
@@ -1527,7 +1626,18 @@
                 if (p) p.style.display = 'none';
             };
             const gBtn = banner.querySelector('#tv-fdiff-ghost');
-            if (gBtn) gBtn.onclick = () => this.toggleGhostPlot(banner._currentGhostKey || ghostKey);
+            if (gBtn) {
+                const gk = banner._currentGhostKey || ghostKey;
+                this._bindGhostHoverPreview(gBtn, [gk]);
+                gBtn.onclick = () => {
+                    const curGk = banner._currentGhostKey || gk;
+                    const wasPinned = this.plottedGhosts.has(curGk);
+                    this._hoverPreviewGhostKeys.delete(curGk);
+                    if (wasPinned) this._hoverSuppressedKeys.add(curGk);
+                    else this._hoverSuppressedKeys.delete(curGk);
+                    this.toggleGhostPlot(curGk);
+                };
+            }
             const sBtn = banner.querySelector('#tv-fdiff-sync');
             if (sBtn) sBtn.onclick = () => { closePop(); this.syncLinkedDiff(banner._currentDiffItem || d); };
             const cBtn = banner.querySelector('#tv-fdiff-close');
@@ -1579,16 +1689,29 @@
             if (!chart || typeof chart.createOrderLine !== 'function') return;
 
             const st = this._lastDiscovery || this.getDiscoveryState();
-            const activeKeys = new Set();
+            const blockedKeys = this._getBlockedGhostKeys(st, ui);
             for (const key of Array.from(this.plottedGhosts.keys())) {
-                const liveItem = st.allByKey.get(key);
-                if (!liveItem) {
+                if (blockedKeys.has(key) || !st.allByKey.has(key)) {
                     this.plottedGhosts.delete(key);
-                    continue;
                 }
-                this.plottedGhosts.set(key, liveItem);
-                activeKeys.add(key);
             }
+            for (const key of Array.from(this._hoverPreviewGhostKeys || [])) {
+                if (blockedKeys.has(key) || !st.allByKey.has(key)) {
+                    this._hoverPreviewGhostKeys.delete(key);
+                }
+            }
+
+            const renderItems = new Map();
+            const addRenderKey = (key) => {
+                if (!key || blockedKeys.has(key)) return;
+                const liveItem = st.allByKey.get(key);
+                if (!liveItem) return;
+                if (this.plottedGhosts.has(key)) this.plottedGhosts.set(key, liveItem);
+                renderItems.set(key, liveItem);
+            };
+            for (const key of Array.from(this.plottedGhosts.keys())) addRenderKey(key);
+            for (const key of Array.from(this._hoverPreviewGhostKeys || [])) addRenderKey(key);
+            const activeKeys = new Set(renderItems.keys());
 
             // Cleanup removed/inactive ghosts
             for (const [key, grp] of this.ghostChartLines.entries()) {
@@ -1629,6 +1752,7 @@
                             if (isCancelable && typeof ln.onCancel === 'function') {
                                 ln.onCancel(() => {
                                     this.plottedGhosts.delete(grp.key);
+                                    if (this._hoverPreviewGhostKeys) this._hoverPreviewGhostKeys.delete(grp.key);
                                     this.refreshUI();
                                 });
                             }
@@ -1642,7 +1766,9 @@
                     grp[createFlag] = true;
                     chart.createOrderLine().then(ln => {
                         grp[createFlag] = false;
-                        if (!ln || grp.destroyed || epoch !== this._ghostEpoch || !this.plottedGhosts.has(grp.key)) {
+                        const isStillWanted = this.plottedGhosts.has(grp.key)
+                            || (this._hoverPreviewGhostKeys && this._hoverPreviewGhostKeys.has(grp.key));
+                        if (!ln || grp.destroyed || epoch !== this._ghostEpoch || !isStillWanted) {
                             try { if (ln) ln.remove(); } catch (_) {}
                             return;
                         }
@@ -1654,7 +1780,7 @@
             };
 
             for (const key of activeKeys) {
-                const item = this.plottedGhosts.get(key);
+                const item = renderItems.get(key);
                 if (!item || !item.targets) continue;
                 let grp = this.ghostChartLines.get(key);
                 if (!grp) {
@@ -1689,6 +1815,8 @@
         clearAllGhosts() {
             this._ghostEpoch++;
             this.plottedGhosts.clear();
+            if (this._hoverPreviewGhostKeys) this._hoverPreviewGhostKeys.clear();
+            if (this._hoverSuppressedKeys) this._hoverSuppressedKeys.clear();
             if (this._autoPreviewGhostKeys) this._autoPreviewGhostKeys.clear();
             for (const grp of this.ghostChartLines.values()) {
                 this._removeGhostGroup(grp);
@@ -1711,6 +1839,8 @@
             this.isPopoverOpen = false;
             const pop = document.getElementById('tv-fleet-mirror-popover');
             if (pop) pop.style.display = 'none';
+            if (this.plottedGhosts.has(item.key)) this.plottedGhosts.delete(item.key);
+            this._clearHoverGhostPreview(false);
 
             const srcLots = Number(t.lots || 0);
             const qtyCustom = Math.abs(Number(chosenLots) - srcLots) > 1e-6;
@@ -1736,6 +1866,8 @@
                 },
                 editorOpts: { force: true, stagedQtyNote }
             });
+            this.syncGhostLines(ui);
+            this.refreshUI();
         }
 
         syncLinkedItemToCurrentChart(item) {
@@ -1856,15 +1988,8 @@
             const ui = this._getTradeUI();
             if (!ui) return;
             const ghostKey = `${sourceInfo.sourceAccountId}:${sourceInfo.sourceTicket}`;
-            const st = this._lastDiscovery || this.getDiscoveryState();
-            const gItem = st.allByKey.get(ghostKey);
-            const wasAlreadyPlotted = this.plottedGhosts.has(ghostKey);
-            if (gItem) {
-                this.plottedGhosts.set(ghostKey, gItem);
-                if (!wasAlreadyPlotted && this._autoPreviewGhostKeys) {
-                    this._autoPreviewGhostKeys.add(ghostKey);
-                }
-            }
+            if (this.plottedGhosts.has(ghostKey)) this.plottedGhosts.delete(ghostKey);
+            this._clearHoverGhostPreview(false);
 
             this.isPopoverOpen = false;
             const pop = document.getElementById('tv-fleet-mirror-popover');
@@ -1884,7 +2009,6 @@
                     hideSl: Boolean(srcTargets.hideSl),
                     stagedDynRule: srcTargets.dynRule ? { ...srcTargets.dynRule } : null,
                     stagedQtyNote: sourceInfo.qtyNote || (Math.abs(peerLots - curOrdLots) > 1e-6 ? `ℹ Qty kept: ${curOrdLots} (Peer ${peerLots})` : ''),
-                    _autoPreviewGhostKey: !wasAlreadyPlotted ? ghostKey : '',
                     stagedLinkMeta: { ...sourceInfo, sourceLots: peerLots, linkType }
                 };
                 if (sourceInfo.peerQtyChanged && peerLots > 0) {
@@ -1904,7 +2028,6 @@
                     hideSl: Boolean(srcTargets.hideSl),
                     stagedDynRule: srcTargets.dynRule ? { ...srcTargets.dynRule } : null,
                     stagedQtyNote: sourceInfo.qtyNote || (Math.abs(peerLots - curPosLots) > 1e-6 ? `ℹ Qty kept: ${curPosLots} (Peer ${peerLots})` : ''),
-                    _autoPreviewGhostKey: !wasAlreadyPlotted ? ghostKey : '',
                     stagedLinkMeta: { ...sourceInfo, sourceLots: peerLots, linkType }
                 });
             }
