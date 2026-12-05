@@ -1746,6 +1746,37 @@
         }
 
         // --- Parallel Multi-Bridge Account Sync ---
+        _mergeBridgeAccountRecord(ep, acc) {
+            const isPaused = this.isAccountPaused(acc.id);
+            const accSrv = String(acc.server || '').trim().toLowerCase();
+            const oldAcc = (this.accounts || []).find(a => String(a.id) === String(acc.id))
+                || (this.accounts || []).find(a => String(a.login) === String(acc.login) && (!accSrv || !a.server || String(a.server).trim().toLowerCase() === accSrv));
+            const keepPositions = (oldAcc && Array.isArray(oldAcc.positions) && oldAcc.positions.length > 0)
+                ? oldAcc.positions
+                : (Array.isArray(acc.positions) ? acc.positions : []);
+            const keepOrders = (oldAcc && Array.isArray(oldAcc.orders) && oldAcc.orders.length > 0)
+                ? oldAcc.orders
+                : (Array.isArray(acc.orders) ? acc.orders : []);
+            return {
+                ...acc,
+                endpointId: ep.id,
+                endpointName: ep.name,
+                endpointUrl: ep.url,
+                endpointApiKey: ep.apiKey,
+                is_paused: isPaused,
+                is_connected: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
+                positions: keepPositions,
+                orders: keepOrders,
+                has_password: Boolean(acc.has_password),
+                has_dpapi: Boolean(acc.has_dpapi),
+                has_native_vault: Boolean(acc.has_native_vault && acc.is_connected),
+                survives_reboot: Boolean(acc.survives_reboot || acc.has_dpapi || (acc.has_native_vault && acc.is_connected)),
+                is_verified: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
+                auth_mode: acc.auth_mode || (acc.has_dpapi ? 'dpapi_vaulted' : (acc.is_connected ? 'mt5_native_vault' : 'awaiting_credentials')),
+                auth_label: acc.auth_label || (acc.has_dpapi ? 'Bridge Secured (DPAPI)' : (acc.is_connected ? 'Official MT5 Saved' : 'Awaiting Password'))
+            };
+        }
+
         async syncAccounts(force = false) {
             if (this._activeSyncPromise) {
                 return this._activeSyncPromise;
@@ -1868,25 +1899,7 @@
                         }
                         const accountsList = data.accounts || [];
                         accountsList.forEach(acc => {
-                            const isPaused = this.isAccountPaused(acc.id);
-                            const oldAcc = (this.accounts || []).find(a => String(a.id) === String(acc.id) || String(a.login) === String(acc.login));
-                            allAccounts.push({
-                                ...acc,
-                                endpointId: ep.id,
-                                endpointName: ep.name,
-                                endpointUrl: ep.url,
-                                endpointApiKey: ep.apiKey,
-                                is_paused: isPaused,
-                                is_connected: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
-                                positions: (oldAcc && Array.isArray(oldAcc.positions) && oldAcc.positions.length > 0) ? oldAcc.positions : (acc.positions || []),
-                                has_password: Boolean(acc.has_password),
-                                has_dpapi: Boolean(acc.has_dpapi),
-                                has_native_vault: Boolean(acc.has_native_vault && acc.is_connected),
-                                survives_reboot: Boolean(acc.survives_reboot || acc.has_dpapi || (acc.has_native_vault && acc.is_connected)),
-                                is_verified: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
-                                auth_mode: acc.auth_mode || (acc.has_dpapi ? 'dpapi_vaulted' : (acc.is_connected ? 'mt5_native_vault' : 'awaiting_credentials')),
-                                auth_label: acc.auth_label || (acc.has_dpapi ? 'Bridge Secured (DPAPI)' : (acc.is_connected ? 'Official MT5 Saved' : 'Awaiting Password'))
-                            });
+                            allAccounts.push(this._mergeBridgeAccountRecord(ep, acc));
                         });
                     } else if (ep && ep.status !== 'unauthorized') {
                         // Bridge is offline/reconnecting: preserve existing cached accounts for this bridge
@@ -5583,27 +5596,7 @@
             if (!ep || !data || !Array.isArray(data.accounts)) return;
 
             const accountsList = data.accounts;
-            const updatedEpAccounts = accountsList.map(acc => {
-                const isPaused = this.isAccountPaused(acc.id);
-                const oldAcc = (this.accounts || []).find(a => String(a.id) === String(acc.id) || String(a.login) === String(acc.login));
-                return {
-                    ...acc,
-                    endpointId: ep.id,
-                    endpointName: ep.name,
-                    endpointUrl: ep.url,
-                    endpointApiKey: ep.apiKey,
-                    is_paused: isPaused,
-                    is_connected: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
-                    positions: (oldAcc && Array.isArray(oldAcc.positions) && oldAcc.positions.length > 0) ? oldAcc.positions : (acc.positions || []),
-                    has_password: Boolean(acc.has_password),
-                    has_dpapi: Boolean(acc.has_dpapi),
-                    has_native_vault: Boolean(acc.has_native_vault && acc.is_connected),
-                    survives_reboot: Boolean(acc.survives_reboot || acc.has_dpapi || (acc.has_native_vault && acc.is_connected)),
-                    is_verified: Boolean(acc.is_connected && !isPaused && ep.status === 'online'),
-                    auth_mode: acc.auth_mode || (acc.has_dpapi ? 'dpapi_vaulted' : (acc.is_connected ? 'mt5_native_vault' : 'awaiting_credentials')),
-                    auth_label: acc.auth_label || (acc.has_dpapi ? 'Bridge Secured (DPAPI)' : (acc.is_connected ? 'Official MT5 Saved' : 'Awaiting Password'))
-                };
-            });
+            const updatedEpAccounts = accountsList.map(acc => this._mergeBridgeAccountRecord(ep, acc));
 
             // Merge with accounts from other endpoints
             const prevActive = this.getActiveAccount();
@@ -6329,11 +6322,16 @@
                     this.orders = list.filter(o => !o.account_id || String(o.account_id) === String(curActive.id));
                     curActive.orders = this.orders;
                     this.notifyOrderListeners(this.orders);
+                } else {
+                    this.notifyFleetMirrorListeners();
                 }
             } else if (list.length === 0 || epAccounts.length <= 1) {
                 this.orders = list;
                 this.notifyOrderListeners(this.orders);
+            } else {
+                this.notifyFleetMirrorListeners();
             }
+            this._persistAccountsCache();
         }
 
         async fetchOrders(accountId = null) {
