@@ -3284,10 +3284,8 @@
                 }
             }
             this._symOrderCount = symOrders.length;
-            const symOrdPosLikes = symOrders.map(o => ({ ...this._asPositionLikeForOrd(o), open_time: o.open_time || o.time_setup || o.time || 0 }));
-            const symAllEntries = [...symPositions, ...symOrdPosLikes];
-            this._syncFocusedOrderSelection(symAllEntries.filter(e => !e.isDraft), currentSym);
-            this._lastMultiTargetLiveSig = this._computeMultiTargetLiveSig(symAllEntries);
+            this._syncFocusedOrderSelection(symPositions, currentSym);
+            this._lastMultiTargetLiveSig = this._computeMultiTargetLiveSig(symPositions);
             const epoch = this._lineEpoch;
 
             // Remove closed lines
@@ -4176,6 +4174,20 @@
         _shouldShowOrderTargets(pos, data = null, role = null, targetPrice = 0) {
             if (!pos) return true;
             if (pos.isDraft || String(pos.ticket) === '__DRAFT__') return true;
+            const isPendingOrd = Boolean(
+                (data && data.isPendingOrderData) ||
+                pos.isPendingOrder ||
+                (this.nativeOrderLines && this.nativeOrderLines.has(pos.ticket))
+            );
+            if (isPendingOrd) {
+                if (this._hoveredOrderTicket != null && String(pos.ticket) === String(this._hoveredOrderTicket)) return true;
+                if (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === String(pos.ticket)) return true;
+                if (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(pos.ticket)) return true;
+                if (data && (data.pendingTpPrice != null || data.pendingSlPrice != null || data.pendingDynSlPrice != null || data.pendingTpCancel || data.pendingSlCancel || data.pendingDynSlCancel)) {
+                    return true;
+                }
+                return false;
+            }
             if (this._getChartGroupCount() <= 1) return true;
             if (String(pos.ticket) === String(this._focusedOrderTicket)) return true;
             if (this._hoveredOrderTicket != null && String(pos.ticket) === String(this._hoveredOrderTicket)) return true;
@@ -5344,7 +5356,8 @@
                     }
                     if (this._hoveredOrderTicket != null) {
                         this._hoveredOrderTicket = null;
-                        if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && this.nativeLines && this.nativeLines.size > 1) {
+                        const needHoverSync = Boolean((this.nativeLines && this.nativeLines.size > 1) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
+                        if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && needHoverSync) {
                             this.syncNativeChartLines();
                         } else {
                             this._refreshOrderGroupHighlight(iframeDoc);
@@ -5485,7 +5498,8 @@
                     }, 220);
                 }
 
-                if (this._getChartGroupCount() > 1) {
+                const trackHover = Boolean(this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
+                if (trackHover) {
                     if (this._hoveredOrderTicket !== foundTicket) {
                         this._hoveredOrderTicket = foundTicket;
                         if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
@@ -5675,13 +5689,19 @@
                         opacity = hoveringOther ? 0.42 : 0.68;
                     }
                 }
-                const tpNear = multi && data.tpLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingTpPrice != null ? data.pendingTpPrice : posLike.tp, 'tp');
-                const slNear = multi && data.slLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingSlPrice != null ? data.pendingSlPrice : posLike.sl, 'sl');
-                const dynNear = multi && data.dynSlLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingDynSlPrice != null ? data.pendingDynSlPrice : (this._getDynamicSlRuleForPos(posLike)?.trigger_price || 0), 'dyn_sl');
-                const tpNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:tp`));
-                const slNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
-                const dynNext = Boolean(multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
-                const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isDark ? 1 : 0}`;
+                const isPend = Boolean(data.isPendingOrderData);
+                const tpNear = !isPend && multi && data.tpLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingTpPrice != null ? data.pendingTpPrice : posLike.tp, 'tp');
+                const slNear = !isPend && multi && data.slLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingSlPrice != null ? data.pendingSlPrice : posLike.sl, 'sl');
+                const dynNear = !isPend && multi && data.dynSlLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingDynSlPrice != null ? data.pendingDynSlPrice : (this._getDynamicSlRuleForPos(posLike)?.trigger_price || 0), 'dyn_sl');
+                const tpNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:tp`));
+                const slNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
+                const dynNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
+                const isPendFocusOrHover = Boolean(isPend && !isDraft && ((hoverTicket != null && String(ticket) === String(hoverTicket)) || (dragActiveTicket != null && String(ticket) === String(dragActiveTicket))));
+                if (isPendFocusOrHover) {
+                    width = 2;
+                    opacity = 1;
+                }
+                const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isPend ? 1 : 0}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
                     data._groupVisKey = visKey;
@@ -5697,6 +5717,11 @@
                         if (data.line && !isDraft) {
                             if (typeof data.line.setLineWidth === 'function') data.line.setLineWidth(width);
                             this._styleOrderTargetLine(data.line, isBuy ? '#2962ff' : '#f23645', opacity);
+                            // Soft tinted body distinguishes Pending Entry lines from plain white Target (TP/SL) lines
+                            const pendPillBg = isDark
+                                ? (isBuy ? 'rgba(30, 58, 138, 0.42)' : 'rgba(127, 29, 29, 0.42)')
+                                : (isBuy ? 'rgba(239, 246, 255, 0.96)' : 'rgba(254, 242, 242, 0.96)');
+                            if (typeof data.line.setBodyBackgroundColor === 'function') data.line.setBodyBackgroundColor(pendPillBg);
                             this._patchLineOrderIdCanvasRenderer(data.line, ticket, opacity);
                             this._forceLineRedraw(data.line);
                         }
@@ -5753,9 +5778,13 @@
             const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
             const oldTags = iframeDoc ? iframeDoc.getElementById('tv-order-group-tags') : null;
             if (oldTags) oldTags.style.display = 'none';
-            const bracketTicket = multi
-                ? (dragActiveTicket ?? hoverTicket ?? focusedTicket ?? null)
-                : (this._hoveredStealthTarget ? this._hoveredStealthTarget.ticket : null);
+            const activePendingTicket = (dragActiveTicket != null && this.nativeOrderLines && this.nativeOrderLines.has(dragActiveTicket))
+                ? dragActiveTicket
+                : ((hoverTicket != null && this.nativeOrderLines && this.nativeOrderLines.has(hoverTicket)) ? hoverTicket : null);
+            const bracketTicket = activePendingTicket
+                ?? (multi
+                    ? (dragActiveTicket ?? hoverTicket ?? focusedTicket ?? null)
+                    : (this._hoveredStealthTarget ? this._hoveredStealthTarget.ticket : null));
             this._renderOrderGroupBracket(iframeDoc, bracketTicket);
         }
 
@@ -5797,7 +5826,8 @@
                 let rail = iframeDoc.getElementById('tv-order-group-bracket');
                 const multi = this._getChartGroupCount() > 1;
                 const stealthFocus = Boolean(this._hoveredStealthTarget && String(this._hoveredStealthTarget.ticket) === String(activeTicket));
-                const data = (activeTicket != null && (multi || stealthFocus))
+                const isPendingBracket = Boolean(activeTicket != null && this.nativeOrderLines && this.nativeOrderLines.has(activeTicket));
+                const data = (activeTicket != null && (multi || stealthFocus || isPendingBracket))
                     ? (this.nativeLines.get(activeTicket) || this.nativeOrderLines.get(activeTicket))
                     : null;
                 if (!data || data.destroyed || (!data.tpLine && !data.slLine && !data.dynSlLine && !data.tpArmLine && !data.slArmLine)) {
@@ -11484,13 +11514,13 @@
                 String(this._pendingTargetConfirm.ticket) === String(ord.ticket)
             );
             const ordLike = this._asPositionLikeForOrd(ord);
-            const isHovered = this._hoveredOrderTicket != null && String(ord.ticket) === String(this._hoveredOrderTicket);
-            const isMutedCompact = !ord.isDraft && !isEditingPendPx && this._getChartGroupCount() > 1 && !this._isOrderFocusedOnChart(ordLike) && !isHovered;
             const ordTag = this._getOrderTicketTag(ord);
             let ordText;
-            if (isMutedCompact) {
+            if (!ord.isDraft) {
+                const shortKind = baseTxt.replace(/\bLIMIT\b/i, 'LMT').replace(/\bSTOP\b/i, 'STP');
                 const prot = this._getOrderProtectionTag(ordLike);
-                ordText = `${ordTag}${baseTxt}${prot ? ` ${prot}` : ''}`;
+                const stealthMark = (Number(ord.tp) > 0 && ord.hide_tp) || (Number(ord.sl) > 0 && ord.hide_sl) ? '🥷' : '';
+                ordText = `⏳ ${ordTag}${shortKind}${prot ? ` · ${prot}` : ''}${stealthMark}`;
             } else {
                 const targetParts = [];
                 if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
@@ -11665,7 +11695,7 @@
                 line
                     .setDirection(isBuy ? 'buy' : 'sell')
                     .setLineColor(isBuy ? '#2962ff' : '#f23645')
-                    .setLineStyle(1) // Dashed
+                    .setLineStyle(ord.isDraft ? 1 : 2) // Dashed pending entry line (dotted for stealth targets, solid for executed)
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip(ord.isDraft ? "Remove Draft Line" : "Cancel Order")
