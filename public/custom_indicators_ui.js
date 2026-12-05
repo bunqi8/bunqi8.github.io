@@ -3,19 +3,8 @@ function setupCustomIndicatorsDialog(widget) {
         const iframe = document.querySelector('#tv_chart_container iframe');
         const iframeDoc = iframe.contentWindow.document;
         
-        // --- PRELOAD MONACO EDITOR (Delayed to prevent lag) ---
+        // Monaco Editor is lazy-loaded on demand when opening the Pine Script editor modal
         let monacoEditorInstance = null;
-        setTimeout(() => {
-            if (window.require && !window.monaco) {
-                require.config({ paths: { 'vs': 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs' }});
-                require(['vs/editor/editor.main'], function() {
-                    monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
-                        noSemanticValidation: true,
-                        noSyntaxValidation: true
-                    });
-                });
-            }
-        }, 3000);
 
         // --- 1. AUTO REMOVE & RE-ADD (Hot Reload Workflow) ---
         const autoLoad = sessionStorage.getItem('tv_auto_reload_study');

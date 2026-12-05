@@ -285,7 +285,6 @@ const localSaveLoadAdapter = {
         return new Promise((resolve) => {
             const templates = safeGet('study_templates');
             const metaInfo = templates.map(t => ({ name: t.name }));
-            bootMark('adapter:getAllCharts', `count=${metaInfo.length} dur=${Math.round(performance.now() - t0)}ms`);
             resolve(metaInfo);
         });
     },
@@ -818,8 +817,14 @@ function bootWidget() {
             if (!window.db) {
                 waits.push(new Promise(r => window.addEventListener('DuckDBReady', r, { once: true })));
             }
-            if (window.SyncManager && window.SyncManager._syncPromise) {
-                waits.push(window.SyncManager._syncPromise);
+            const rawSym = String(new URLSearchParams(window.location.search).get('symbol') || '').toUpperCase();
+            const isIndianOrDefault = !rawSym || /^(NSE:|BSE:|MCX:|FYERS:)/.test(rawSym) || /(NIFTY|SENSEX|BANKEX|CRUDE|NATURALGAS|GOLDM?|SILVERM?|COPPER|ZINC)/.test(rawSym);
+            if (window.SyncManager) {
+                if (isIndianOrDefault && window.SyncManager._syncPromise) {
+                    waits.push(window.SyncManager._syncPromise);
+                } else if (window.SyncManager._initPromise) {
+                    waits.push(window.SyncManager._initPromise);
+                }
             }
             if (waits.length > 0) {
                 await withTimeout(Promise.all(waits), 2500);

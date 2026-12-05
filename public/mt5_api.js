@@ -172,20 +172,30 @@
             this._selfHealingTimer = null;
             this.initSelfHealingWatchdog();
 
-            // Listen for system network recovery, tab visibility change, and window focus
+            // Listen for system network recovery & real background-to-foreground visibility resumes
             if (typeof window !== 'undefined') {
-                const triggerWake = () => {
+                this._lastVisibleTs = Date.now();
+                this._wasDocumentHidden = Boolean(typeof document !== 'undefined' && document.visibilityState === 'hidden');
+                const triggerWake = (source = 'visibility') => {
                     const now = Date.now();
                     if ((now - (this._bootedAt || 0)) < 15000) {
                         this._lastVisibleTs = now;
+                        this._wasDocumentHidden = false;
                         return;
                     }
                     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
                         return;
                     }
+                    // Clicking between the chart iframe and parent window fires `focus` while tab stayed visible:
+                    // only treat as sleep/resume if document was genuinely hidden or real time elapsed > 20s since last tick.
+                    if (source === 'focus' && !this._wasDocumentHidden && (now - (this._lastVisibleTs || now)) < 20000) {
+                        this._lastVisibleTs = now;
+                        return;
+                    }
                     const elapsed = now - (this._lastVisibleTs || now);
-                    if (elapsed > 5000) {
-                        const isMajorWake = elapsed > 20000;
+                    this._wasDocumentHidden = false;
+                    if (elapsed > 15000) {
+                        const isMajorWake = elapsed > 25000;
                         console.log(`[MT5API] ⚡ System resume event detected (${Math.round(elapsed / 1000)}s sleep)! Executing self-healing sync...`);
                         this.executeSelfHealingWakeRoutine(isMajorWake);
                     }
@@ -199,14 +209,15 @@
 
                 document.addEventListener('visibilitychange', () => {
                     if (document.visibilityState === 'visible') {
-                        triggerWake();
+                        triggerWake('visibility');
                     } else {
+                        this._wasDocumentHidden = true;
                         this._lastVisibleTs = Date.now();
                     }
                 });
 
                 window.addEventListener('focus', () => {
-                    triggerWake();
+                    triggerWake('focus');
                 });
 
                 window.addEventListener('storage', (e) => {
@@ -1488,6 +1499,10 @@
                 const now = Date.now();
                 const drift = now - lastWatchdogTick;
                 lastWatchdogTick = now;
+                if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                    this._lastVisibleTs = now;
+                    this._wasDocumentHidden = false;
+                }
 
                 // 1. Clock Drift Detection (ignores normal heavy page-boot CPU stalls during first 15s or < 20s)
                 if ((now - (this._bootedAt || 0)) > 15000 && drift > 20000) {
@@ -2043,6 +2058,7 @@
                     if (!this._allSymbols && !this._loadingSymbolsPromise && this.isConnected) {
                         this.loadAllSymbolsCache();
                     }
+                    this._pruneStaleSymbolCaches();
                     this.preloadAllAccountsData();
                     this.checkAndAutoHealLocalVaults().catch(() => {});
                 };
@@ -4337,6 +4353,27 @@
                 console.error('[MT5API] Failed to delete account across bridges:', e);
             }
             return false;
+        }
+
+        _pruneStaleSymbolCaches() {
+            try {
+                const activeIds = new Set((this.accounts || []).map(a => String(a && a.id || '')).filter(Boolean));
+                if (activeIds.size === 0) return;
+                const toRemove = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (!k || !k.startsWith('mt5_symbols_')) continue;
+                    const aid = k.slice('mt5_symbols_'.length);
+                    const val = localStorage.getItem(k) || '';
+                    if (!activeIds.has(aid) || val.length > 450000) {
+                        toRemove.push({ k, kb: +(val.length / 1024).toFixed(0) });
+                    }
+                }
+                toRemove.forEach(({ k, kb }) => {
+                    localStorage.removeItem(k);
+                    console.log(`[MT5API] Pruned stale/bloated symbol cache ${k} (${kb}KB).`);
+                });
+            } catch (_) {}
         }
 
         // --- MT5 Symbol Catalog & Instant In-Memory Search ---

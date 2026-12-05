@@ -599,8 +599,36 @@ const SyncManager = {
 
 window.SyncManager = SyncManager;
 
-// Start syncing immediately on page load — don't wait for Options Chain or TradingView
-SyncManager._syncPromise = SyncManager.init().then(() => SyncManager.syncRoot());
+// Always open IndexedDB immediately (~2ms); only run 25-dataset HuggingFace sync immediately for Indian/Parquet charts,
+// otherwise wait until tv_chart_ready (or 5s fallback) so MT5 chart boot never competes with 25 HF fetches.
+SyncManager._initPromise = SyncManager.init();
+const _urlSymForSync = (() => {
+    try { return String(new URLSearchParams(window.location.search).get('symbol') || '').toUpperCase(); } catch (_) { return ''; }
+})();
+const _needsImmediateHfSync = !_urlSymForSync
+    || /^(NSE:|BSE:|MCX:|FYERS:)/.test(_urlSymForSync)
+    || /(NIFTY|SENSEX|BANKEX|CRUDE|NATURALGAS|GOLDM?|SILVERM?|COPPER|ZINC)/.test(_urlSymForSync);
+
+if (_needsImmediateHfSync) {
+    SyncManager._syncPromise = SyncManager._initPromise.then(() => SyncManager.syncRoot());
+} else {
+    SyncManager._syncPromise = SyncManager._initPromise;
+    let _hfDeferredStarted = false;
+    const _runDeferredHfSync = () => {
+        if (_hfDeferredStarted) return;
+        _hfDeferredStarted = true;
+        SyncManager._initPromise.then(() => SyncManager.syncRoot()).catch(() => {});
+    };
+    if (window.__tvChartReady) {
+        setTimeout(_runDeferredHfSync, 500);
+    } else {
+        const _hfFallbackTimer = setTimeout(_runDeferredHfSync, 5000);
+        window.addEventListener('tv_chart_ready', () => {
+            clearTimeout(_hfFallbackTimer);
+            setTimeout(_runDeferredHfSync, 500);
+        }, { once: true });
+    }
+}
 
 // Poll every 60 seconds to detect new backend uploads (golden period rollover)
 setInterval(() => {
