@@ -232,7 +232,9 @@
         const found = ui._getAllChartGroupEntries().find(([t]) => String(t) === String(ticket));
         const data = found && found[1];
         if (!data || data.destroyed) return false;
-        const isLeft = Boolean(data.isPendingOrderData);
+        const isLeft = (typeof ui._isLeftSideOrderData === 'function')
+            ? ui._isLeftSideOrderData(data)
+            : Boolean(data.isPendingOrderData && !(data.ord && data.ord.isDraft));
         const adapters = [data.posLine, data.line, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine, data.tpArmLine, data.slArmLine];
         let minTop = Infinity;
         let maxBottom = -Infinity;
@@ -633,7 +635,9 @@
             };
             for (const [ticket, data] of visibleEntries) {
                 if (!data || data.destroyed) continue;
-                const isLeftSide = Boolean(data.isPendingOrderData);
+                const isLeftSide = (typeof ui._isLeftSideOrderData === 'function')
+                    ? ui._isLeftSideOrderData(data)
+                    : Boolean(data.isPendingOrderData && !(data.ord && data.ord.isDraft));
                 const entryAdapter = data.posLine || data.line;
                 const entryPos = data.pos || (data.ord ? ui._asPositionLikeForOrd(data.ord) : null);
                 // Note: tpArmLine / slArmLine keep their dedicated 36% offset and must NEVER displace tpLine/slLine on hover
@@ -732,7 +736,9 @@
             specs.push({
                 ticket,
                 data,
-                isLeft: Boolean(data.isPendingOrderData),
+                isLeft: (typeof ui._isLeftSideOrderData === 'function')
+                    ? ui._isLeftSideOrderData(data)
+                    : Boolean(data.isPendingOrderData && !(data.ord && data.ord.isDraft)),
                 isPrimary,
                 sideColor,
                 minY,

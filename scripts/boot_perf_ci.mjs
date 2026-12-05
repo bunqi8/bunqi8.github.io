@@ -195,6 +195,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       dock.openTab('paper');
       const activePaper = dock.activeTabId;
       let inlineUiWorks = false;
+      let inlineDbg = null;
       let opaqueTh = false;
       if (window.PaperTrading && typeof window.PaperTrading.placeOrder === 'function') {
         try {
@@ -479,7 +480,163 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
             } catch (_) {}
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
+            // Verify Draft order renders on the RIGHT (+16px), Last Close supports nsBars (e.g. Heikin Ashi), and Smart Alt+Click zones route cleanly
+            let draftUxOk = false;
+            let draftDebug = null;
+            try {
+              const allCvs = Array.from(iframeDoc?.querySelectorAll('canvas') || []);
+              const canvas = allCvs.find(c => ui._isMainChartCanvasTarget(c) && c.getBoundingClientRect().width > 150 && c.getBoundingClientRect().height > 100) || allCvs[0] || document.createElement('canvas');
+              const rect = canvas.getBoundingClientRect?.() || { left: 0, top: 0, width: 900, height: 500 };
+              const chart = window.tvWidget?.activeChart ? window.tvWidget.activeChart() : window.tvWidget?.chart?.();
+              const cw = chart?._chartWidget;
+              const mdl = cw?.model?.()?.model?.();
+              const ms = mdl?.mainSeries?.();
+              const liveBars = ms?.bars?.();
+              const hasLiveBars = Boolean(mdl && ms && ms.firstValue?.() != null && liveBars && !liveBars.isEmpty?.());
+
+              // 1) Test _getChartLastClosedClose across BOTH regular bars AND Heikin-Ashi nsBars
+              const prevWidget = window.tvWidget;
+              const prevBid = ui.currentBid;
+              const prevAsk = ui.currentAsk;
+              const mockRegBars = {
+                isEmpty: () => false,
+                size: () => 2,
+                lastIndex: () => 51,
+                valueAt: (idx) => idx === 50 ? [1700000000, 43100, 43200, 43050, 43180.5, 10] : [1700000300, 43180.5, 43310, 43150, 43275.5, 12],
+                last: () => ({ value: [1700000300, 43180.5, 43310, 43150, 43275.5, 12] }),
+              };
+              const mockHaNsBars = {
+                isEmpty: () => false,
+                size: () => 2,
+                lastIndex: () => 51,
+                valueAt: (idx) => idx === 50 ? [1700000000, 43110, 43200, 43050, 43137.5, 10] : [1700000300, 43123, 43310, 43120, 43228.5, 12],
+                last: () => ({ value: [1700000300, 43123, 43310, 43120, 43228.5, 12] }),
+              };
+              let useHa = false;
+              const mockMs = {
+                data: () => ({ bars: () => mockRegBars, nsBars: () => (useHa ? mockHaNsBars : { isEmpty: () => true }) }),
+                bars: () => mockRegBars,
+                nsBars: () => (useHa ? mockHaNsBars : { isEmpty: () => true }),
+                firstValue: () => 43000,
+                priceScale: () => ({
+                  coordinateToPrice: (y) => 44000 - y * 2,
+                  priceToCoordinate: (p) => (44000 - p) / 2,
+                }),
+              };
+              const mockTs = {
+                coordinateToFloatIndex: (x) => x / 10,
+                indexToCoordinate: (idx) => idx * 10,
+                barSpacing: () => 10,
+              };
+              const mockCanvas = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 500 }) };
+              window.tvWidget = {
+                activeChart: () => ({
+                  _chartWidget: {
+                    model: () => ({ model: () => ({ mainSeries: () => mockMs, timeScale: () => mockTs }) }),
+                    _paneWidgets: [],
+                  },
+                }),
+              };
+              let regCloseOk = false;
+              let haCloseOk = false;
+              let futCtx = null;
+              let mktCtx = null;
+              let awayCtx = null;
+              try {
+                const regClose = ui._getChartLastClosedClose('DERIV:BTCUSD');
+                useHa = true;
+                const haClose = ui._getChartLastClosedClose('DERIV:BTCUSD');
+                useHa = false;
+                regCloseOk = Math.abs(regClose - 43180.5) < 0.01;
+                haCloseOk = Math.abs(haClose - 43137.5) < 0.01;
+
+                // 2) Test Smart Alt+Click context zones
+                ui.currentBid = 43250;
+                ui.currentAsk = 43300;
+                const yMkt = 350; // price = 43300 = ask
+                futCtx = ui._getMainChartClickContext(mockCanvas, 530, yMkt + 40); // floatIdx 53 > 51.5
+                mktCtx = ui._getMainChartClickContext(mockCanvas, 450, yMkt + 5);  // within +-14px of ask/bid
+                awayCtx = ui._getMainChartClickContext(mockCanvas, 450, yMkt + 60); // historical & > 14px away
+
+                // 3) Verify Draft line properties set +16px (RIGHT side) vs real pending -16px (LEFT side) and Last Close button works
+                let dLen = null;
+                let dUnit = null;
+                let dPx = null;
+                let dText = '';
+                const mockDraftLine = {
+                  setDirection: () => mockDraftLine,
+                  setLineColor: () => mockDraftLine,
+                  setLineStyle: () => mockDraftLine,
+                  setLineWidth: () => mockDraftLine,
+                  setExtendLeft: () => mockDraftLine,
+                  setLineLength: (l, u) => { dLen = l; dUnit = u; return mockDraftLine; },
+                  getLineLength: () => dLen,
+                  getLineLengthUnit: () => dUnit,
+                  setCancelTooltip: () => mockDraftLine,
+                  setModifyTooltip: () => mockDraftLine,
+                  setCancellable: () => mockDraftLine,
+                  setEditable: () => mockDraftLine,
+                  onModify: () => mockDraftLine,
+                  onMoving: () => mockDraftLine,
+                  onMove: () => mockDraftLine,
+                  onCancel: () => mockDraftLine,
+                  setPrice: (p) => { dPx = p; return mockDraftLine; },
+                  getPrice: () => dPx,
+                  setQuantity: () => mockDraftLine,
+                  setText: (t) => { dText = t; return mockDraftLine; },
+                  setBodyBackgroundColor: () => mockDraftLine,
+                  setBodyTextColor: () => mockDraftLine,
+                  setQuantityTextColor: () => mockDraftLine,
+                  remove: () => {},
+                };
+                ui._draftPendingOrder = {
+                  ticket: '__DRAFT__',
+                  isDraft: true,
+                  symbol: 'DERIV:BTCUSD',
+                  type: 'BUY',
+                  draftMarketLock: false,
+                  draftPendingLock: true,
+                  draftPreset: null,
+                  orderType: 'limit',
+                  lots: 0.1,
+                  price: 43100,
+                };
+                const dData = { isPendingOrderData: true, ord: ui._draftPendingOrder, configured: false, line: mockDraftLine };
+                ui.nativeOrderLines.set('__DRAFT__', dData);
+                ui.applyPendingOrderLineProperties(mockDraftLine, ui._draftPendingOrder, dData);
+                const draftRightOk = ui._isLeftSideOrderData(dData) === false && dLen === 16 && dUnit === 'pixel';
+                const realPendLeftOk = ui._isLeftSideOrderData({ isPendingOrderData: true, ord: { ticket: 999, isDraft: false } }) === true;
+                ui.openPendingOrderInlineEditor(ui._draftPendingOrder, dData, mockDraftLine, { force: true });
+                await new Promise((r) => setTimeout(r, 30));
+                const hasLastCloseBtn = Boolean(document.getElementById('tv-pend-draft-last-close'));
+                const hasSnapMktBtn = Boolean(document.getElementById('tv-pend-draft-snap-mkt'));
+                useHa = true;
+                document.getElementById('tv-pend-draft-last-close')?.click();
+                await new Promise((r) => setTimeout(r, 30));
+                const clickLastCloseOk = Boolean(
+                  ui._draftPendingOrder
+                  && ui._draftPendingOrder.draftPreset === 'last_close'
+                  && !ui._draftPendingOrder.draftMarketLock
+                  && Math.abs(Number(ui._draftPendingOrder.price) - 43137.5) < 0.01
+                );
+                ui._dismissTargetConfirmBar({ revert: false });
+                ui._draftPendingOrder = null;
+                ui.nativeOrderLines.delete('__DRAFT__');
+                ui.syncPricesWithChart();
+
+                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, clickLastCloseOk, dLen };
+                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && clickLastCloseOk;
+              } finally {
+                window.tvWidget = prevWidget;
+                ui.currentBid = prevBid;
+                ui.currentAsk = prevAsk;
+                ui._lastProtectionModalAt = 0;
+                ui.clearDraftOrderLine();
+              }
+            } catch (err) { draftDebug = { err: String(err && err.message || err) }; }
+            if (!draftUxOk) console.log('[CI draftDebug]', JSON.stringify(draftDebug));
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
+            inlineDbg = { hoveredIn, hoveredOut, posLineOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
@@ -613,7 +770,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       } catch (err) { fleetDebug = { err: String(err && err.message || err) }; }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, fleetUiWorks, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, inlineDbg: inlineUiWorks ? undefined : inlineDbg, activeCustom, strategyWorks, fleetUiWorks, fleetDebug: fleetUiWorks ? undefined : fleetDebug, closedH, isClosedAfter: !dock.isOpen };
     });
     if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || !dockCheck.fleetUiWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
