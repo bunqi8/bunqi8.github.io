@@ -1295,7 +1295,14 @@ const Datafeed = {
             };
 
             if (!symInfo && window.MT5API && typeof window.MT5API.fetchSymbolInfo === 'function') {
-                window.MT5API.fetchSymbolInfo(cleanSym).then(fetched => {
+                const symT0 = performance.now();
+                const fetchSymP = window.MT5API.fetchSymbolInfo(cleanSym);
+                Promise.race([
+                    fetchSymP,
+                    new Promise(r => setTimeout(() => r(symInfo), 1500))
+                ]).then(fetched => {
+                    const dt = Math.round(performance.now() - symT0);
+                    if (dt > 500) console.log(`[Boot] resolveSymbol(${cleanSym}) settled in ${dt}ms${fetched ? '' : ' (soft fallback)'}`);
                     proceedWithSymbol(fetched || symInfo);
                 }).catch(() => {
                     proceedWithSymbol(symInfo);
@@ -1776,9 +1783,10 @@ const Datafeed = {
             };
 
             resolveTargetAcc();
-            if (!targetAcc && window.MT5API) {
-                // If accounts are still loading from network, retry up to 3.5s before giving up
-                for (let i = 0; i < 35; i++) {
+            const hasConfiguredEndpoints = Array.isArray(window.MT5API.endpoints) && window.MT5API.endpoints.some(e => e && e.enabled);
+            if (!targetAcc && window.MT5API && hasConfiguredEndpoints) {
+                // If accounts are still loading from network, retry up to 2.5s before giving up
+                for (let i = 0; i < 25; i++) {
                     await new Promise(r => setTimeout(r, 100));
                     if (resolveTargetAcc()) break;
                 }
@@ -1945,9 +1953,13 @@ const Datafeed = {
                         delete window._tvPendingTailStitch[stitchUnifiedKey];
                     }
                 } else {
-                    // Parquet miss: fallback to live bridge
-                    const fallbackCount = firstDataRequest ? Math.max(countBack || 500, 2000) : (countBack || 500);
+                    // Parquet miss: fallback to live bridge (request compact initial viewport chunk for fast first paint; TradingView pages back on scroll)
+                    const fallbackCount = firstDataRequest ? Math.min(Math.max(countBack || 350, 500), 600) : (countBack || 500);
+                    const barsT0 = performance.now();
                     mt5Bars = await window.MT5API.fetchBars(cleanSym, resolution, rawFrom, rawTo, fallbackCount, accId);
+                    if (firstDataRequest) {
+                        console.log(`[Boot] Initial getBars(${cleanSym}, ${resolution}, n=${fallbackCount}) returned ${Array.isArray(mt5Bars) ? mt5Bars.length : 0} bars in ${Math.round(performance.now() - barsT0)}ms`);
+                    }
 
                     // Enqueue background archival only when MT5 HF Sync is explicitly enabled
                     if (window.MT5_HF_SYNC_ENABLED === true && window.MT5API && typeof window.MT5API.triggerHFSync === 'function') {

@@ -90,6 +90,18 @@
             this.pingListeners = new Set();
             this.dynamicSlRules = new Map();
             this.stealthTargets = new Map();
+            this._symbolInfoCache = new Map();
+            try {
+                const rawSymCache = localStorage.getItem('mt5_symbol_info_cache_v1');
+                if (rawSymCache) {
+                    const parsedSym = JSON.parse(rawSymCache);
+                    if (parsedSym && typeof parsedSym === 'object') {
+                        Object.entries(parsedSym).forEach(([k, v]) => {
+                            if (v && typeof v === 'object') this._symbolInfoCache.set(String(k).toUpperCase(), v);
+                        });
+                    }
+                }
+            } catch (_) {}
             this.copierGroups = new Map();
             this.copierLinks = new Map();
             try {
@@ -1413,30 +1425,35 @@
         }
 
         initAutoSync() {
-            // Decrypt secrets first, then resolve rotated quick-tunnel Gist URLs (up to 1.5s soft gate)
-            // before opening the initial WS / REST connections so reload connects cleanly on attempt #1.
+            // Decrypt secrets first, then connect immediately using cached endpoints while checking Gist in parallel
+            // so initial chart WS/REST calls do not stall behind GitHub Gist latency.
             this._bootGistGateSettled = false;
             const bootPipeline = this.ensureSecretsDecrypted().then(async () => {
+                this._bootGistGateSettled = true;
+                const hasCachedUrl = (this.endpoints || []).some(e => e && e.enabled && e.url && !this._isPlaceholderEndpointUrl(e.url));
                 const hasGistConfigured = (this.endpoints || []).some(e => e.enabled && e.gistId && this.getEndpointGistToken(e.id));
+                if (hasCachedUrl) {
+                    this.syncAccounts();
+                    this.ensureWebSocket();
+                }
                 if (hasGistConfigured) {
                     const gistTask = this.syncAllEndpointsFromGist(false).then(res => {
                         if (res && res.updated > 0) {
                             console.log(`[MT5API] 🚀 Startup Gist auto-discovery updated ${res.updated} bridge URL(s).`);
-                            if (this._bootGistGateSettled) {
-                                this.syncAccounts(true);
-                                this.ensureWebSocket();
-                            }
+                            this.syncAccounts(true);
+                            this.ensureWebSocket();
                         }
                         return res;
                     }).catch(err => {
                         console.warn('[MT5API] Startup Gist auto-discovery check:', err);
                         return null;
                     });
-                    await Promise.race([gistTask, new Promise(r => setTimeout(r, 1500))]);
+                    if (!hasCachedUrl) {
+                        await Promise.race([gistTask, new Promise(r => setTimeout(r, 1500))]);
+                        this.syncAccounts();
+                        this.ensureWebSocket();
+                    }
                 }
-                this._bootGistGateSettled = true;
-                this.syncAccounts();
-                this.ensureWebSocket();
             });
             this._bootGistGatePromise = bootPipeline.finally(() => {
                 this._bootGistGateSettled = true;
@@ -4525,10 +4542,26 @@
             return [...boosted, ...regular];
         }
 
+        _saveSymbolInfoCacheEntry(cleanSym, info) {
+            if (!cleanSym || !info || typeof info !== 'object') return;
+            try {
+                if (!this._symbolInfoCache) this._symbolInfoCache = new Map();
+                this._symbolInfoCache.set(String(cleanSym).toUpperCase(), info);
+                if (this._symbolInfoCache.size > 60) {
+                    const firstKey = this._symbolInfoCache.keys().next().value;
+                    if (firstKey) this._symbolInfoCache.delete(firstKey);
+                }
+                localStorage.setItem('mt5_symbol_info_cache_v1', JSON.stringify(Object.fromEntries(this._symbolInfoCache)));
+            } catch (_) {}
+        }
+
         async fetchSymbolInfo(symbol, targetAccountId = null) {
             const clean = (symbol || 'EURUSD').split(':').pop().toUpperCase().trim();
             if (this._symbolMap && this._symbolMap.has(clean)) {
                 return this._symbolMap.get(clean);
+            }
+            if (this._symbolInfoCache && this._symbolInfoCache.has(clean)) {
+                return this._symbolInfoCache.get(clean);
             }
             try {
                 const acc = targetAccountId 
@@ -4548,6 +4581,7 @@
                     if (wsRes && wsRes.symbol_info) {
                         if (!this._symbolMap) this._symbolMap = new Map();
                         this._symbolMap.set(clean, wsRes.symbol_info);
+                        this._saveSymbolInfoCacheEntry(clean, wsRes.symbol_info);
                         if (wsRes.symbol_info.earliest_time_ms) {
                             if (!window._symbolEarliestTime) window._symbolEarliestTime = {};
                             window._symbolEarliestTime[clean] = wsRes.symbol_info.earliest_time_ms;
@@ -4580,6 +4614,7 @@
                     if (data.symbol_info) {
                         if (!this._symbolMap) this._symbolMap = new Map();
                         this._symbolMap.set(clean, data.symbol_info);
+                        this._saveSymbolInfoCacheEntry(clean, data.symbol_info);
                         if (data.symbol_info.earliest_time_ms) {
                             if (!window._symbolEarliestTime) window._symbolEarliestTime = {};
                             window._symbolEarliestTime[clean] = data.symbol_info.earliest_time_ms;
@@ -4599,6 +4634,9 @@
             const clean = (symbol || 'EURUSD').split(':').pop().toUpperCase().trim();
             if (this._symbolMap && this._symbolMap.has(clean)) {
                 return this._symbolMap.get(clean);
+            }
+            if (this._symbolInfoCache && this._symbolInfoCache.has(clean)) {
+                return this._symbolInfoCache.get(clean);
             }
             return null;
         }
@@ -4705,7 +4743,7 @@
             // 1. Try WebSocket RPC first
             if (ep && wsOpen) {
                 try {
-                    const wsTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 13000 : 9000;
+                    const wsTimeout = (Number(count) > 1000 || (to && from && (to - from) > 86400 * 2)) ? 10000 : 8000;
                     const wsRes = await this.wsRequest(ep.id, {
                         action: 'get_bars',
                         symbol: cleanSym,
