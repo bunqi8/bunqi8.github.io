@@ -903,9 +903,16 @@
                 }
                 if (newSym && newSym !== this.currentSymbol) {
                     this.currentSymbol = newSym;
+                    const accPop = document.getElementById('tv-acc-switcher-popover');
+                    if (accPop) accPop.style.display = 'none';
                     this._hasBrokerBidAsk = false;
+                    if (window.MT5API && typeof window.MT5API.syncActiveAccountForSymbolExchange === 'function') {
+                        window.MT5API.syncActiveAccountForSymbolExchange(newSym);
+                    }
+                    const activeMt5Acc = (window.MT5API && typeof window.MT5API.getActiveAccount === 'function') ? window.MT5API.getActiveAccount() : null;
+                    const activeMt5Id = activeMt5Acc ? String(activeMt5Acc.id) : (window.MT5API && window.MT5API.activeAccountId ? String(window.MT5API.activeAccountId) : '');
                     if (window.MT5API && window.MT5API.isMt5Symbol(newSym)) {
-                        window.MT5API.subscribeQuotes(newSym, this._mt5TickHandler);
+                        window.MT5API.subscribeQuotes(newSym, null, this._mt5TickHandler, activeMt5Id || null);
                     }
                     this.lastLiveCandlePrice = null; // Reset for new symbol so live datafeed populates it
                     this._waitingForDataLoaded = false;
@@ -915,8 +922,10 @@
                         this.positions = window.PaperTrading.getPositions();
                         this.orders = window.PaperTrading.getOrders();
                     } else if (activeBrokerKey === 'mt5' && window.MT5API) {
-                        this.positions = Array.isArray(window.MT5API.positions) ? [...window.MT5API.positions] : [];
-                        this.orders = Array.isArray(window.MT5API.orders) ? [...window.MT5API.orders] : [];
+                        const rawPos = Array.isArray(window.MT5API.positions) ? window.MT5API.positions : [];
+                        const rawOrd = Array.isArray(window.MT5API.orders) ? window.MT5API.orders : [];
+                        this.positions = activeMt5Id ? rawPos.filter(p => !p.account_id || String(p.account_id) === activeMt5Id) : [...rawPos];
+                        this.orders = activeMt5Id ? rawOrd.filter(o => !o.account_id || String(o.account_id) === activeMt5Id) : [...rawOrd];
                     } else {
                         this.positions = [];
                         this.orders = [];
@@ -1917,9 +1926,10 @@
                                 <rect x="3" y="3" width="18" height="18" rx="3" ry="3"/><line x1="15" y1="3" x2="15" y2="21"/>
                             </svg>
                         </button>
-                        <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Connected live execution account (click to switch)' : 'MT5 Offline — click to connect'}">
+                        <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect'}">
                             <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                             <span>${this._escHtml(accBadgeLabel)}</span>
+                            <span style="opacity:0.65;font-size:9px;margin-left:1px;">▾</span>
                         </button>
                     </div>
                     <div id="${this.tooltipId}" class="tv-legend-tooltip"></div>
@@ -1970,9 +1980,10 @@
                                     <input id="tv-native-lot-input" type="text" class="tv-legend-lot-input" value="${this.lots}" aria-label="Order Lots">
                                     <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                                 </div>
-                                <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Connected live execution account (click to switch)' : 'MT5 Offline — click to connect'}">
+                                <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect'}">
                                     <span style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                                     <span>${this._escHtml(accBadgeLabel)}</span>
+                                    <span style="opacity:0.65;font-size:8.5px;margin-left:1px;">▾</span>
                                 </button>
                             </div>
                             <div class="tv-dock-ctrl-row">
@@ -2265,9 +2276,7 @@
             if (accPill) {
                 accPill.onclick = (e) => {
                     e.stopPropagation();
-                    if (window.MT5UI && typeof window.MT5UI.openConnectModal === 'function') {
-                        window.MT5UI.openConnectModal();
-                    }
+                    this.toggleAccountSwitcherPopover(accPill, iframeDoc);
                 };
             }
 
@@ -2340,6 +2349,202 @@
                     this.renderOnChartWidget();
                 };
             }
+        }
+
+        toggleAccountSwitcherPopover(pillEl, iframeDoc) {
+            let pop = document.getElementById('tv-acc-switcher-popover');
+            const isOpen = Boolean(pop && pop.style.display === 'block');
+            if (isOpen) {
+                pop.style.display = 'none';
+                return;
+            }
+            if (typeof window.__tvCloseOtherFloatingPopups === 'function') {
+                window.__tvCloseOtherFloatingPopups('accSwitcher');
+            }
+            if (typeof window.__tvEnsureIframePopupOutsideClose === 'function') {
+                window.__tvEnsureIframePopupOutsideClose();
+            }
+            if (window.MT5API && typeof window.MT5API.syncAccounts === 'function') {
+                window.MT5API.syncAccounts(true).then(() => {
+                    const p = document.getElementById('tv-acc-switcher-popover');
+                    if (p && p.style.display === 'block') this._renderAccountSwitcherPopover(pillEl, iframeDoc);
+                }).catch(() => {});
+            }
+            this._renderAccountSwitcherPopover(pillEl, iframeDoc);
+        }
+
+        _renderAccountSwitcherPopover(pillEl, iframeDoc) {
+            let pop = document.getElementById('tv-acc-switcher-popover');
+            if (!pop) {
+                pop = document.createElement('div');
+                pop.id = 'tv-acc-switcher-popover';
+                pop.onclick = (e) => e.stopPropagation();
+                document.body.appendChild(pop);
+            }
+            const api = window.MT5API;
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const isDark = Boolean(theme && theme.isDark);
+            const bg = isDark ? '#131722' : '#ffffff';
+            const cardBg = isDark ? '#1a1e2b' : '#f8fafc';
+            const border = isDark ? '#2a2e39' : '#d1d5db';
+            const fg = isDark ? '#e5e7eb' : '#131722';
+            const muted = isDark ? '#9ca3af' : '#64748b';
+
+            let topPx = 56;
+            let leftPx = 220;
+            try {
+                const iframes = Array.from(document.querySelectorAll('#tv_chart_container iframe, iframe'));
+                let effPill = pillEl;
+                let effIframe = null;
+                for (const fr of iframes) {
+                    try {
+                        const doc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
+                        const w = doc && doc.getElementById('mt5-trade-widget');
+                        if (w) {
+                            effIframe = fr;
+                            effPill = effPill || doc.getElementById('tv-native-acc-pill');
+                            break;
+                        }
+                    } catch (_) {}
+                }
+                if (effPill) {
+                    const pr = effPill.getBoundingClientRect();
+                    const ir = effIframe ? effIframe.getBoundingClientRect() : { top: 0, left: 0 };
+                    topPx = Math.max(44, Math.round(ir.top + pr.bottom + 6));
+                    leftPx = Math.max(12, Math.min(window.innerWidth - 360, Math.round(ir.left + pr.left)));
+                }
+            } catch (_) {}
+
+            pop.style.cssText = [
+                'position: fixed',
+                `top: ${topPx}px`,
+                `left: ${leftPx}px`,
+                'width: 344px',
+                'max-width: calc(100vw - 24px)',
+                'max-height: calc(100vh - 96px)',
+                'overflow-y: auto',
+                'z-index: 100042',
+                'display: block',
+                `background: ${bg}`,
+                `border: 1px solid ${border}`,
+                'border-radius: 10px',
+                'padding: 10px 11px',
+                'box-shadow: 0 16px 38px rgba(0,0,0,0.42)',
+                `color: ${fg}`,
+                'font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif',
+                'font-size: 11.5px'
+            ].join(';');
+
+            const rawSym = String(this.currentSymbol || (api && api.activeSymbol) || 'BTCUSD');
+            const cleanSym = rawSym.split(':').pop().toUpperCase().trim();
+            const curChartEx = rawSym.includes(':') ? rawSym.split(':')[0].toUpperCase().trim() : '';
+            const items = (api && typeof api.getAccountsForTicker === 'function') ? api.getAccountsForTicker(rawSym) : [];
+
+            // Lazy-populate per-account symbol lists for accurate symbol availability badges
+            if (api && typeof api.getSymbolsForAccount === 'function') {
+                for (const it of items) {
+                    if (!it.symbolKnown && it.account && it.account.is_connected && !this._accSymFetchAttempted?.has(String(it.account.id))) {
+                        if (!this._accSymFetchAttempted) this._accSymFetchAttempted = new Set();
+                        this._accSymFetchAttempted.add(String(it.account.id));
+                        api.getSymbolsForAccount(it.account.id).then(() => {
+                            const p = document.getElementById('tv-acc-switcher-popover');
+                            if (p && p.style.display === 'block') this._renderAccountSwitcherPopover(pillEl, iframeDoc);
+                        }).catch(() => {});
+                    }
+                }
+            }
+
+            const supported = items.filter(it => it.supportsSymbol);
+            const unsupported = items.filter(it => !it.supportsSymbol);
+
+            const renderRow = (it, disabled = false) => {
+                const a = it.account;
+                const nick = this._escHtml(a.nickname || a.server || `#${a.login || a.id}`);
+                const srv = this._escHtml(a.server || a.broker_name || 'MT5');
+                const loginStr = this._escHtml(a.login || a.id);
+                const bal = Number(a.balance || 0);
+                const balTxt = Number.isFinite(bal) ? `$${bal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+                const sameEx = Boolean(!curChartEx || it.exchange === curChartEx);
+                const dotCol = a.is_connected ? '#10b981' : '#f23645';
+                const rowBorder = it.isActive ? '#2962ff' : border;
+                const rowBg = it.isActive ? (isDark ? 'rgba(41,98,255,0.16)' : 'rgba(41,98,255,0.08)') : cardBg;
+                const symTag = it.symbolKnown
+                    ? (it.supportsSymbol ? `✓ ${this._escHtml(it.brokerSymbol)}` : `No ${this._escHtml(cleanSym)}`)
+                    : 'MT5';
+                const switchHint = !sameEx && it.supportsSymbol ? `↔ Chart ${this._escHtml(it.exchange)}:${this._escHtml(cleanSym)}` : '';
+                return `
+                    <button type="button" class="tv-acc-sw-row" data-acc-id="${this._escHtml(a.id)}" ${disabled ? 'disabled' : ''} style="width:100%;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;margin-bottom:5px;border-radius:7px;border:1px solid ${rowBorder};background:${rowBg};color:${fg};cursor:${disabled ? 'not-allowed' : 'pointer'};opacity:${disabled ? '0.5' : '1'};">
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:6px;font-weight:800;font-size:11.5px;">
+                                <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
+                                <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${nick}</span>
+                                ${it.isActive ? `<span style="padding:1px 5px;border-radius:3px;background:#2962ff;color:#fff;font-size:9px;font-weight:800;">ACTIVE</span>` : ''}
+                            </div>
+                            <div style="font-size:10px;color:${muted};margin-top:2px;">${srv} · #${loginStr}${switchHint ? ` · <span style="color:#60a5fa;">${switchHint}</span>` : ''}</div>
+                        </div>
+                        <div style="text-align:right;flex-shrink:0;">
+                            <div style="font-weight:800;font-size:11px;font-variant-numeric:tabular-nums;">${balTxt}</div>
+                            <div style="font-size:9.5px;color:${it.supportsSymbol ? '#10b981' : '#f87171'};margin-top:1px;">${symTag}</div>
+                        </div>
+                    </button>
+                `;
+            };
+
+            pop.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid ${border};">
+                    <div>
+                        <div style="font-weight:800;font-size:12px;">Execution Account · ${this._escHtml(cleanSym)}</div>
+                        <div style="font-size:10px;color:${muted};">Trades & chart orders strictly isolate to active account</div>
+                    </div>
+                    <button id="tv-acc-sw-close" type="button" style="background:none;border:none;color:${muted};font-size:13px;cursor:pointer;padding:0 3px;">✕</button>
+                </div>
+                ${supported.length > 0 ? supported.map(it => renderRow(it, false)).join('') : `<div style="padding:12px;text-align:center;color:${muted};font-size:11px;">No connected MT5 accounts found.</div>`}
+                ${unsupported.length > 0 ? `<div style="font-size:9.5px;font-weight:700;color:${muted};margin:6px 0 4px;">Other accounts (no ${this._escHtml(cleanSym)})</div>${unsupported.map(it => renderRow(it, true)).join('')}` : ''}
+                <div style="margin-top:6px;padding-top:6px;border-top:1px solid ${border};display:flex;justify-content:flex-end;">
+                    <button id="tv-acc-sw-manage" type="button" style="padding:4px 9px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:10.5px;font-weight:700;cursor:pointer;">⚙ Manage / Add Accounts…</button>
+                </div>
+            `;
+
+            const closeBtn = pop.querySelector('#tv-acc-sw-close');
+            if (closeBtn) closeBtn.onclick = () => { pop.style.display = 'none'; };
+            const manageBtn = pop.querySelector('#tv-acc-sw-manage');
+            if (manageBtn) {
+                manageBtn.onclick = () => {
+                    pop.style.display = 'none';
+                    if (window.MT5UI && typeof window.MT5UI.openConnectModal === 'function') {
+                        window.MT5UI.openConnectModal();
+                    }
+                };
+            }
+            pop.querySelectorAll('.tv-acc-sw-row').forEach(btn => {
+                btn.onclick = async () => {
+                    const targetId = btn.getAttribute('data-acc-id');
+                    pop.style.display = 'none';
+                    if (!api || !targetId) return;
+                    const chosen = items.find(x => String(x.account.id) === String(targetId));
+                    if (!chosen) return;
+                    const sameExchange = Boolean(curChartEx && chosen.exchange && curChartEx === chosen.exchange);
+                    this._hasBrokerBidAsk = false;
+                    this.clearAllNativeChartLines();
+                    await api.setActiveAccount(targetId, null, sameExchange);
+                    const accNow = api.getActiveAccount();
+                    const activeId = accNow ? String(accNow.id) : String(targetId);
+                    this.positions = Array.isArray(api.positions) ? api.positions.filter(p => !p.account_id || String(p.account_id) === activeId) : [];
+                    this.orders = Array.isArray(api.orders) ? api.orders.filter(o => !o.account_id || String(o.account_id) === activeId) : [];
+                    if (typeof api.subscribeQuotes === 'function') {
+                        api.subscribeQuotes(this.currentSymbol, null, this._mt5TickHandler, activeId);
+                    }
+                    this.syncNativeChartLines();
+                    this.renderOnChartWidget();
+                    if (this.isOrderTicketOpen) this.renderSideOrderTicket();
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                    this.updateBottomLauncherBadge();
+                    if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        const a = chosen.account;
+                        window.FyersAPI.showToast(`Switched execution to ${a.nickname || a.server} (#${a.login || a.id})`, 'info');
+                    }
+                };
+            });
         }
 
         _getMainChartPriceAtClientY(targetCanvas, clientY) {
@@ -3002,7 +3207,14 @@
                 }
                 allPositions = this.positions || [];
             }
+            const activeAccObj = (activeBrokerKey === 'mt5' && window.MT5API)
+                ? (typeof window.MT5API.getActiveAccount === 'function' ? window.MT5API.getActiveAccount() : null)
+                : null;
+            const activeAccId = activeAccObj ? String(activeAccObj.id) : (window.MT5API && window.MT5API.activeAccountId ? String(window.MT5API.activeAccountId) : '');
             const symPositions = (allPositions || []).filter(p => {
+                if (activeBrokerKey === 'mt5' && activeAccId && p && p.account_id && String(p.account_id) !== activeAccId) {
+                    return false;
+                }
                 const pSym = (p && p.symbol) ? String(p.symbol).split(':').pop().toUpperCase().trim() : '';
                 return pSym === currentSym;
             });
@@ -3369,6 +3581,9 @@
                 ? (Array.isArray(window.MT5API.orders) ? window.MT5API.orders : (this.orders || []))
                 : ((window.PaperTrading && activeBrokerKey === 'paper') ? window.PaperTrading.getOrders() : []);
             const symOrders = (allOrders || []).filter(o => {
+                if (activeBrokerKey === 'mt5' && activeAccId && o && o.account_id && String(o.account_id) !== activeAccId) {
+                    return false;
+                }
                 const oSym = (o.symbol || '').split(':').pop().toUpperCase().trim();
                 const statusLower = String(o.status || 'working').toLowerCase();
                 return oSym === currentSym && (statusLower === 'working' || !o.status);

@@ -1743,16 +1743,32 @@ const Datafeed = {
             const cleanSym = symbolInfo.name.split(':').pop().toUpperCase().trim();
             let targetAcc = null;
             const resolveTargetAcc = () => {
-                if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
-                    targetAcc = window.MT5API.accounts.find(a => {
-                        const cleanEx = window.MT5API.getCleanBrokerExchange(a);
-                        return cleanEx === symbolInfo.exchange || 
-                               (a.server && a.server.toUpperCase().includes(symbolInfo.exchange)) ||
-                               (a.nickname && a.nickname.toUpperCase().includes(symbolInfo.exchange));
-                    });
+                const activeAcc = (window.MT5API && typeof window.MT5API.getActiveAccount === 'function')
+                    ? window.MT5API.getActiveAccount()
+                    : null;
+                const accMatchesEx = (a) => {
+                    if (!a || !symbolInfo.exchange || symbolInfo.exchange === 'MT5') return true;
+                    const cleanEx = window.MT5API.getCleanBrokerExchange(a);
+                    return cleanEx === symbolInfo.exchange ||
+                        (a.server && a.server.toUpperCase().includes(symbolInfo.exchange)) ||
+                        (a.nickname && a.nickname.toUpperCase().includes(symbolInfo.exchange));
+                };
+                // Prefer the currently selected execution account if it belongs to this server/exchange
+                if (activeAcc && accMatchesEx(activeAcc)) {
+                    targetAcc = activeAcc;
+                    return targetAcc;
                 }
-                if (!targetAcc && window.MT5API && typeof window.MT5API.getActiveAccount === 'function') {
-                    targetAcc = window.MT5API.getActiveAccount();
+                if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
+                    const matches = window.MT5API.accounts.filter(a => !window.MT5API.isAccountPaused(a.id) && accMatchesEx(a));
+                    const prefId = window.MT5API._preferredAccountByExchange && window.MT5API._preferredAccountByExchange[symbolInfo.exchange];
+                    targetAcc = (prefId && matches.find(a => String(a.id) === String(prefId) && a.is_connected))
+                        || matches.find(a => a.is_connected && Number(a.balance || 0) > 0)
+                        || matches.find(a => a.is_connected)
+                        || matches[0]
+                        || null;
+                }
+                if (!targetAcc && activeAcc) {
+                    targetAcc = activeAcc;
                 }
                 return targetAcc;
             };

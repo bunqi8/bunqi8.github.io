@@ -80,6 +80,9 @@
             this.stealthTargets = new Map();
             this.copierGroups = new Map();
             this.copierLinks = new Map();
+            this._preferredAccountByExchange = (() => {
+                try { return JSON.parse(localStorage.getItem('mt5_pref_acc_by_ex') || '{}') || {}; } catch (_) { return {}; }
+            })();
             try {
                 const rawGroups = localStorage.getItem('tv_copier_groups_backup_v2');
                 if (rawGroups) {
@@ -2394,6 +2397,7 @@
             if (!target) return 'MT5';
             const raw = `${target.server || ''} ${target.broker_name || ''} ${target.nickname || ''}`.toUpperCase();
             if (raw.includes('EXNESS')) return 'EXNESS';
+            if (raw.includes('DERIV')) return 'DERIV';
             if (raw.includes('FTMO')) return 'FTMO';
             if (raw.includes('METAQUOTES')) return 'METAQUOTES';
             if (raw.includes('ICMARKET') || raw.includes('IC MARKET')) return 'IC MARKETS';
@@ -2663,18 +2667,29 @@
                 this.activeAccountId = id;
                 const targetLogin = targetAcc ? String(targetAcc.login || '').trim() : '';
                 const targetServer = targetAcc ? (targetAcc.server || '').trim().toLowerCase() : '';
+                const targetEx = targetAcc ? this.getCleanBrokerExchange(targetAcc) : '';
+                if (targetAcc && targetEx) {
+                    this._preferredAccountByExchange[targetEx] = String(targetAcc.id);
+                    try { localStorage.setItem('mt5_pref_acc_by_ex', JSON.stringify(this._preferredAccountByExchange)); } catch (_) {}
+                }
                 this.accounts.forEach(a => {
                     const matchId = String(a.id) === String(id);
                     const matchPhysical = targetLogin && String(a.login || '').trim() === targetLogin && (!targetServer || (a.server || '').trim().toLowerCase() === targetServer);
                     a.is_active = matchId || matchPhysical;
                 });
 
-                this.positions = (targetAcc && Array.isArray(targetAcc.positions)) ? [...targetAcc.positions] : [];
-                this.orders = (targetAcc && Array.isArray(targetAcc.orders)) ? [...targetAcc.orders] : [];
+                this.positions = (targetAcc && Array.isArray(targetAcc.positions))
+                    ? targetAcc.positions.filter(p => !p.account_id || String(p.account_id) === String(id))
+                    : [];
+                this.orders = (targetAcc && Array.isArray(targetAcc.orders))
+                    ? targetAcc.orders.filter(o => !o.account_id || String(o.account_id) === String(id))
+                    : [];
                 this.notifyAccountListeners();
                 this.notifyPositionListeners(this.positions);
                 this.notifyOrderListeners(this.orders);
                 this.reconnectWebSocket();
+                this.fetchDynamicSlRules(id).catch(() => {});
+                this.fetchStealthTargets(id).catch(() => {});
 
                 if (!skipChartSwitch) {
                     this.switchChartFeedToAccount(id);
@@ -2793,8 +2808,99 @@
             }
 
             if (this.activeSymbol) {
-                this.subscribeQuotes(this.activeSymbol, this.activeResolution);
+                this.subscribeQuotes(this.activeSymbol, this.activeResolution, null, targetAcc ? targetAcc.id : accountId);
             }
+        }
+
+        syncActiveAccountForSymbolExchange(symbol) {
+            if (!symbol || !String(symbol).includes(':')) return false;
+            const symEx = String(symbol).split(':')[0].toUpperCase().trim();
+            if (!symEx || symEx === 'MT5' || symEx === 'PAPER' || symEx === 'FYERS' || symEx === 'NSE' || symEx === 'BSE' || symEx === 'MCX') {
+                return false;
+            }
+            const curActive = this.getActiveAccount();
+            if (curActive && this.getCleanBrokerExchange(curActive) === symEx) {
+                this._preferredAccountByExchange[symEx] = String(curActive.id);
+                return false;
+            }
+            const matches = (this.accounts || []).filter(a => {
+                if (!a || this.isAccountPaused(a.id)) return false;
+                const cleanEx = this.getCleanBrokerExchange(a);
+                return cleanEx === symEx ||
+                    (a.server && a.server.toUpperCase().includes(symEx)) ||
+                    (a.nickname && a.nickname.toUpperCase().includes(symEx));
+            });
+            if (matches.length === 0) return false;
+            const prefId = this._preferredAccountByExchange && this._preferredAccountByExchange[symEx];
+            const chosen = (prefId && matches.find(a => String(a.id) === String(prefId) && a.is_connected))
+                || matches.find(a => a.is_connected && Number(a.balance || 0) > 0)
+                || matches.find(a => a.is_connected)
+                || matches[0];
+            if (chosen && String(chosen.id) !== String(this.activeAccountId)) {
+                console.log(`[MT5API] 🔀 Auto-syncing active account to '${chosen.nickname || chosen.login}' (${chosen.server}) to match chart exchange '${symEx}'.`);
+                this.setActiveAccount(chosen.id, null, true);
+                return true;
+            }
+            return false;
+        }
+
+        getAccountsForTicker(symbol) {
+            const rawSym = String(symbol || '').split(':').pop().toUpperCase().trim();
+            const targetCanon = this.canonicalizeSymbol(rawSym);
+            const curActive = this.getActiveAccount();
+            const curActiveId = curActive ? String(curActive.id) : String(this.activeAccountId || '');
+            const byPhys = new Map();
+            for (const a of (this.accounts || [])) {
+                if (!a || !a.id) continue;
+                if (this.isAccountPaused(a.id)) continue;
+                const phys = a.login
+                    ? `${String(a.login).trim()}::${String(a.server || '').trim().toLowerCase()}`
+                    : String(a.id);
+                const prev = byPhys.get(phys);
+                const isCur = String(a.id) === curActiveId;
+                const prevIsCur = prev && String(prev.id) === curActiveId;
+                if (!prev || isCur || (!prevIsCur && !prev.is_connected && a.is_connected)) {
+                    byPhys.set(phys, a);
+                }
+            }
+            const out = [];
+            for (const acc of byPhys.values()) {
+                const aid = String(acc.id);
+                let catalog = (this._accountSymbolsCache && this._accountSymbolsCache.get(aid)) || null;
+                if (!catalog) {
+                    try {
+                        const raw = localStorage.getItem(`mt5_symbols_${aid}`);
+                        if (raw) {
+                            const p = JSON.parse(raw);
+                            if (Array.isArray(p) && p.length > 0) {
+                                if (!this._accountSymbolsCache) this._accountSymbolsCache = new Map();
+                                this._accountSymbolsCache.set(aid, p);
+                                catalog = p;
+                            }
+                        }
+                    } catch (_) {}
+                }
+                let supportsSymbol = true;
+                let symbolKnown = false;
+                let brokerSymbol = rawSym;
+                if (Array.isArray(catalog) && catalog.length > 0 && rawSym) {
+                    symbolKnown = true;
+                    const names = catalog.map(it => typeof it === 'string' ? it : (it && (it.name || it.symbol || ''))).filter(Boolean);
+                    const exact = names.find(n => n.toUpperCase() === rawSym);
+                    const canon = exact || names.find(n => this.canonicalizeSymbol(n) === targetCanon);
+                    supportsSymbol = Boolean(canon);
+                    if (canon) brokerSymbol = canon;
+                }
+                out.push({
+                    account: acc,
+                    exchange: this.getCleanBrokerExchange(acc),
+                    isActive: aid === curActiveId,
+                    supportsSymbol,
+                    symbolKnown,
+                    brokerSymbol
+                });
+            }
+            return out;
         }
 
         async fetchAccountFullDetails(accountId, onProgress = null) {

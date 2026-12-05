@@ -1086,9 +1086,11 @@
 
             const closeAllIfOutside = (target, fromIframe = false) => {
                 const insideFleetPop = !fromIframe && target && target.closest && target.closest('#tv-fleet-mirror-popover');
+                const insideAccPop = !fromIframe && target && target.closest && target.closest('#tv-acc-switcher-popover');
                 const insideCommitPop = !fromIframe && target && target.closest && target.closest('#tv-commit-popover');
                 const insideFrPop = !fromIframe && target && target.closest && target.closest('#tv-fr-inspector-modal');
                 const insideFleetPill = target && target.closest && target.closest('#tv-fleet-mirror-pill');
+                const insideAccPill = target && target.closest && target.closest('#tv-native-acc-pill');
                 const insideCommitPill = !fromIframe && target && target.closest && target.closest('#tv-commit-pill');
                 const insideFrPill = !fromIframe && target && target.closest && target.closest('#tv-fr-hud-pill');
 
@@ -1097,6 +1099,10 @@
                     const fp = document.getElementById('tv-fleet-mirror-popover');
                     if (fp) fp.style.display = 'none';
                     if (typeof window.TVFleetMirror.refreshUI === 'function') window.TVFleetMirror.refreshUI();
+                }
+                if (!insideAccPop && !insideAccPill) {
+                    const ap = document.getElementById('tv-acc-switcher-popover');
+                    if (ap) ap.style.display = 'none';
                 }
                 if (!insideCommitPop && !insideCommitPill && window.TVCommitStatus && window.TVCommitStatus.isPopoverOpen) {
                     window.TVCommitStatus.isPopoverOpen = false;
@@ -1115,6 +1121,10 @@
                     const fp = document.getElementById('tv-fleet-mirror-popover');
                     if (fp) fp.style.display = 'none';
                     if (typeof window.TVFleetMirror.refreshUI === 'function') window.TVFleetMirror.refreshUI();
+                }
+                if (keepId !== 'accSwitcher') {
+                    const ap = document.getElementById('tv-acc-switcher-popover');
+                    if (ap) ap.style.display = 'none';
                 }
                 if (keepId !== 'commit' && window.TVCommitStatus && window.TVCommitStatus.isPopoverOpen) {
                     window.TVCommitStatus.isPopoverOpen = false;
