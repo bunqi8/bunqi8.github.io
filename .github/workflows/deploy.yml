@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: ["main", "data-integration"]
+    branches: ["main", "data-integration", "live-5f223b5"]
   workflow_dispatch:
 
 permissions:
