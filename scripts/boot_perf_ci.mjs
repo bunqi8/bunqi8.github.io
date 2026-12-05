@@ -212,12 +212,15 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
         opaqueTh = Boolean(thBg && thBg !== 'rgba(0, 0, 0, 0)' && thBg !== 'transparent');
         const paperPos = (window.PaperTrading?.getPositions?.() || [])[0];
         if (paperPos) {
-          window.TVBrokerPanel.openInlineEditor('paper', 'pos', paperPos, 'paper-default');
+          const rowCountBefore = document.querySelectorAll('.tv-bp-pos-row').length;
+          const tpCell = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"] .tv-bp-dbl-edit[data-edit-field="tp"]`);
+          if (tpCell) tpCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
           const editRow = document.querySelector('.tv-bp-inline-edit-row');
+          const rowCountSameLine = document.querySelectorAll('.tv-bp-pos-row').length === rowCountBefore && Boolean(editRow?.classList.contains('tv-bp-pos-row'));
           const tpInp = document.querySelector('.tv-bp-ed-tp');
+          const dblFocusedTp = Boolean(tpInp && document.activeElement === tpInp);
           let keptFocusAndRaw = false;
           if (tpInp) {
-            tpInp.focus();
             tpInp.value = '5';
             tpInp.dispatchEvent(new Event('input', { bubbles: true }));
             const focusAfter5 = document.activeElement === tpInp && tpInp.value === '5';
@@ -233,23 +236,29 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
           const dynModeOpts = Array.from(document.querySelector('.tv-bp-ed-dynmode')?.options || []).map((o) => o.value);
           const dynHasPresets = dynModeOpts.includes('specific_price:last_candle_close') && dynModeOpts.includes('specific_price:custom');
           const chartSyncedDyn = window.TradeUIInstance?._pendingTargetConfirm?.actionType === 'modify_dyn_sl';
-          const saveBtn = document.querySelector('.tv-bp-ed-save');
-          if (saveBtn) saveBtn.click();
+          document.querySelector('.tv-bp-inline-edit-row')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
           await new Promise((r) => setTimeout(r, 50));
           const savedRow = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`);
           const tpShownAfterSave = Boolean(savedRow && savedRow.textContent.includes('5,100'));
+          // Also verify Escape cancels same-line edit mode cleanly
+          const slCell = savedRow?.querySelector('.tv-bp-dbl-edit[data-edit-field]');
+          if (slCell) slCell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+          const openedSecondDbl = Boolean(document.querySelector('.tv-bp-inline-edit-row'));
+          document.querySelector('.tv-bp-inline-edit-row')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          const escCanceled = openedSecondDbl && !document.querySelector('.tv-bp-inline-edit-row');
           let hoverFocused = false;
-          if (savedRow && window.TradeUIInstance) {
-            savedRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+          const hoverRow = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`);
+          if (hoverRow && window.TradeUIInstance) {
+            hoverRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
             const hoveredIn = String(window.TradeUIInstance._hoveredOrderTicket) === String(paperPos.ticket);
-            savedRow.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+            hoverRow.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
             const hoveredOut = window.TradeUIInstance._hoveredOrderTicket == null;
             hoverFocused = hoveredIn && hoveredOut;
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
           const hasInlineConfirm = Boolean(document.querySelector('.tv-bp-pos-close-confirm'));
-          inlineUiWorks = Boolean(editRow) && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && tpShownAfterSave && hoverFocused && hasInlineConfirm && !confirmCalled;
+          inlineUiWorks = Boolean(editRow) && rowCountSameLine && dblFocusedTp && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && tpShownAfterSave && escCanceled && hoverFocused && hasInlineConfirm && !confirmCalled;
         }
       } finally {
         window.confirm = origConfirm;

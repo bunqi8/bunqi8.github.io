@@ -261,6 +261,16 @@
                 .tv-bp-table tbody tr:not(.tv-bp-inline-edit-row):hover {
                     background: rgba(100, 116, 139, 0.06);
                 }
+                .tv-bp-dbl-edit:hover {
+                    text-decoration: underline dashed rgba(41, 98, 255, 0.55);
+                    text-underline-offset: 3px;
+                }
+                .tv-bp-ed-cell {
+                    display: inline-flex;
+                    align-items: center;
+                    flex-wrap: wrap;
+                    gap: 4px;
+                }
                 .tv-bp-pill {
                     display: inline-flex;
                     align-items: center;
@@ -296,9 +306,9 @@
                     gap: 4px;
                 }
                 .tv-bp-ed-input {
-                    height: 24px;
-                    width: 78px;
-                    padding: 0 6px;
+                    height: 23px;
+                    width: 72px;
+                    padding: 0 5px;
                     border-radius: 4px;
                     font-size: 11px;
                     font-weight: 700;
@@ -307,18 +317,18 @@
                     box-sizing: border-box;
                 }
                 .tv-bp-ed-select {
-                    height: 24px;
-                    padding: 0 5px;
+                    height: 23px;
+                    padding: 0 4px;
                     border-radius: 4px;
-                    font-size: 11px;
+                    font-size: 10.5px;
                     font-weight: 600;
                     outline: none;
                 }
                 .tv-bp-stealth-btn {
-                    height: 24px;
-                    padding: 0 6px;
+                    height: 23px;
+                    padding: 0 5px;
                     border-radius: 4px;
-                    font-size: 11px;
+                    font-size: 10.5px;
                     cursor: pointer;
                     border: 1px solid transparent;
                 }
@@ -996,10 +1006,22 @@
             `;
         }
 
-        renderInlineEditorRowHtml(colSpan, theme) {
+        renderInlineTpCellHtml(theme) {
             const d = this.inlineDraft;
             if (!d) return '';
-            const isOrd = d.kind === 'order';
+            const hasTp = String(d.tp || '').trim() !== '' && Number(d.tp) > 0;
+            return `
+                <span class="tv-bp-ed-cell">
+                    <button type="button" class="tv-bp-ed-seedtp" title="${hasTp ? 'TP active' : 'Drop draggable TP line on chart'}" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasTp ? 'transparent' : 'rgba(8,153,129,0.55)'};background:${hasTp ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:10.5px;font-weight:800;cursor:pointer;">${hasTp ? 'TP' : '+TP'}</button>
+                    <input class="tv-bp-ed-input tv-bp-ed-tp" type="number" step="any" placeholder="None" value="${escHtml(d.tp)}" style="background:${theme.bg};color:${theme.text};border:1px solid #089981;">
+                    <button type="button" class="tv-bp-stealth-btn tv-bp-ed-hidetp" title="Toggle Stealth Hidden TP" style="background:${d.hideTp ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.hideTp ? '#0d9488' : theme.border};color:${d.hideTp ? '#0d9488' : theme.muted};opacity:${d.hideTp ? '1' : '0.6'};">🥷</button>
+                </span>
+            `;
+        }
+
+        renderInlineSlCellHtml(theme) {
+            const d = this.inlineDraft;
+            if (!d) return '';
             const tfOpts = DYN_TF_OPTIONS.map((o) => `<option value="${o.val}" ${String(d.dynTf) === o.val ? 'selected' : ''}>${o.label}</option>`).join('');
             const wickOn = d.dynWickTrail !== false;
             const exitVal = d.dynExitMode === 'specific_price'
@@ -1014,61 +1036,34 @@
                 ['specific_price:initial_entry', 'Px: Entry'],
                 ['specific_price:custom', 'Px: Custom']
             ].map(([val, lbl]) => `<option value="${val}" ${exitVal === val ? 'selected' : ''}>${lbl}</option>`).join('');
-            const hasTp = String(d.tp || '').trim() !== '' && Number(d.tp) > 0;
             const hasSl = String(d.sl || '').trim() !== '' && Number(d.sl) > 0;
             const hasTrig = String(d.dynTrigger || '').trim() !== '' && Number(d.dynTrigger) > 0;
 
             return `
-                <tr class="tv-bp-inline-edit-row" style="background:${theme.isDark ? '#1a2030' : '#f1f5ff'};">
-                    <td colspan="${colSpan}" style="padding:0;border-bottom:1px solid ${theme.accent};">
-                        <div class="tv-bp-inline-editor">
-                            <span class="tv-bp-pill" style="background:rgba(41,98,255,0.14);color:${theme.accent};">${isOrd ? 'Edit Order' : 'Edit Trade'} #${escHtml(d.item.ticket || d.item.id)}</span>
-                            ${isOrd ? `
-                                <span class="tv-bp-ed-field"><span style="color:${theme.muted};font-weight:600;">Lots</span>
-                                    <input class="tv-bp-ed-input tv-bp-ed-lots" type="number" step="0.01" min="0.01" value="${escHtml(d.lots)}" style="width:60px;background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">
-                                </span>
-                                <span class="tv-bp-ed-field"><span style="color:${theme.accent};font-weight:700;">Entry</span>
-                                    <input class="tv-bp-ed-input tv-bp-ed-price" type="number" step="any" value="${escHtml(d.price)}" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.accent};">
-                                </span>
-                            ` : ''}
-                            <span class="tv-bp-ed-field">
-                                <button type="button" class="tv-bp-ed-seedtp" title="${hasTp ? 'TP active' : 'Drop draggable TP line on chart'}" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasTp ? 'transparent' : 'rgba(8,153,129,0.55)'};background:${hasTp ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:11px;font-weight:800;cursor:pointer;">${hasTp ? 'TP' : '+TP'}</button>
-                                <input class="tv-bp-ed-input tv-bp-ed-tp" type="number" step="any" placeholder="None" value="${escHtml(d.tp)}" style="background:${theme.bg};color:${theme.text};border:1px solid #089981;">
-                                <button type="button" class="tv-bp-stealth-btn tv-bp-ed-hidetp" title="Toggle Stealth Hidden TP" style="background:${d.hideTp ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.hideTp ? '#0d9488' : theme.border};color:${d.hideTp ? '#0d9488' : theme.muted};opacity:${d.hideTp ? '1' : '0.6'};">🥷</button>
-                            </span>
-                            <span class="tv-bp-ed-field" style="${d.dynEnabled ? 'display:none;' : ''}">
-                                <button type="button" class="tv-bp-ed-seedsl" title="${hasSl ? 'SL active' : 'Drop draggable SL line on chart'}" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasSl ? 'transparent' : 'rgba(242,54,69,0.55)'};background:${hasSl ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:11px;font-weight:800;cursor:pointer;">${hasSl ? 'SL' : '+SL'}</button>
-                                <input class="tv-bp-ed-input tv-bp-ed-sl" type="number" step="any" placeholder="None" value="${escHtml(d.sl)}" style="background:${theme.bg};color:${theme.text};border:1px solid #f23645;">
-                                <button type="button" class="tv-bp-stealth-btn tv-bp-ed-hidesl" title="Toggle Stealth Hidden SL" style="background:${d.hideSl ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.hideSl ? '#0d9488' : theme.border};color:${d.hideSl ? '#0d9488' : theme.muted};opacity:${d.hideSl ? '1' : '0.6'};">🥷</button>
-                            </span>
-                            <span class="tv-bp-ed-field" style="padding:2px 7px;border-radius:5px;flex-wrap:wrap;background:${d.dynEnabled ? 'rgba(139,92,246,0.12)' : 'transparent'};border:1px solid ${d.dynEnabled ? 'rgba(139,92,246,0.4)' : theme.border};">
-                                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:700;color:#8b5cf6;">
-                                    <input class="tv-bp-ed-dynon" type="checkbox" ${d.dynEnabled ? 'checked' : ''}> ⚡ Dyn SL
-                                </label>
-                                ${d.dynEnabled ? `
-                                    <button type="button" class="tv-bp-ed-seeddyn" title="Drop draggable Dyn SL trigger line on chart" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasTrig ? 'transparent' : 'rgba(139,92,246,0.55)'};background:${hasTrig ? 'transparent' : 'rgba(139,92,246,0.15)'};color:#8b5cf6;font-size:10.5px;font-weight:800;cursor:pointer;">${hasTrig ? 'Trig' : '+Trig'}</button>
-                                    <input class="tv-bp-ed-input tv-bp-ed-dyntrig" type="number" step="any" placeholder="Trigger Px" value="${escHtml(d.dynTrigger)}" style="background:${theme.bg};color:${theme.text};border:1px solid #8b5cf6;">
-                                    <select class="tv-bp-ed-select tv-bp-ed-dyntf" title="Candle close timeframe" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">${tfOpts}</select>
-                                    <select class="tv-bp-ed-select tv-bp-ed-dynmode" title="Action once candle closes beyond SL" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">${exitOptions}</select>
-                                    ${d.dynExitMode === 'specific_price' && d.dynExitPreset === 'custom' ? `
-                                        <input class="tv-bp-ed-input tv-bp-ed-dynexitpx" type="number" step="any" placeholder="Exit Px" value="${escHtml(d.dynExitPrice)}" style="background:${theme.bg};color:${theme.text};border:1px solid #8b5cf6;">
-                                    ` : ''}
-                                    <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:${theme.muted};" title="Follow Wick extrema">
-                                        <input class="tv-bp-ed-dynwick" type="checkbox" ${wickOn ? 'checked' : ''}> Wick
-                                    </label>
-                                    <span style="color:#f23645;font-weight:700;font-size:10.5px;">Safe</span>
-                                    <input class="tv-bp-ed-input tv-bp-ed-dynhardsl" type="number" step="any" placeholder="Safe SL" value="${escHtml(d.dynHardSl || '')}" title="Safety Hard MT5 SL" style="width:74px;background:${theme.bg};color:${theme.text};border:1px solid #f23645;">
-                                    <button type="button" class="tv-bp-stealth-btn tv-bp-ed-dynstealth" title="Stealth Hide Safety SL & Exit TP from broker" style="background:${d.dynStealth ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.dynStealth ? '#0d9488' : theme.border};color:${d.dynStealth ? '#0d9488' : theme.muted};opacity:${d.dynStealth ? '1' : '0.6'};">🥷</button>
-                                ` : ''}
-                            </span>
-                            ${d.err ? `<span style="color:#f23645;font-weight:700;">! ${escHtml(d.err)}</span>` : ''}
-                            <span style="display:inline-flex;align-items:center;gap:5px;margin-left:auto;">
-                                <button type="button" class="tv-bp-btn tv-bp-ed-save" ${d.saving ? 'disabled' : ''} style="background:#089981;color:#fff;">${d.saving ? 'Saving…' : '✓ Save'}</button>
-                                <button type="button" class="tv-bp-btn tv-bp-ed-discard" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};">Discard</button>
-                            </span>
-                        </div>
-                    </td>
-                </tr>
+                <span class="tv-bp-ed-cell" style="white-space:normal;">
+                    <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;font-weight:700;font-size:10.5px;color:#8b5cf6;padding:1px 5px;border-radius:4px;background:${d.dynEnabled ? 'rgba(139,92,246,0.14)' : 'transparent'};border:1px solid ${d.dynEnabled ? 'rgba(139,92,246,0.45)' : theme.border};" title="Toggle Dynamic Candle-Close SL">
+                        <input class="tv-bp-ed-dynon" type="checkbox" ${d.dynEnabled ? 'checked' : ''}> ⚡ Dyn
+                    </label>
+                    ${d.dynEnabled ? `
+                        <button type="button" class="tv-bp-ed-seeddyn" title="Drop draggable Dyn SL trigger line on chart" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasTrig ? 'transparent' : 'rgba(139,92,246,0.55)'};background:${hasTrig ? 'transparent' : 'rgba(139,92,246,0.15)'};color:#8b5cf6;font-size:10.5px;font-weight:800;cursor:pointer;">${hasTrig ? 'Trig' : '+Trig'}</button>
+                        <input class="tv-bp-ed-input tv-bp-ed-dyntrig" type="number" step="any" placeholder="Trigger Px" value="${escHtml(d.dynTrigger)}" style="background:${theme.bg};color:${theme.text};border:1px solid #8b5cf6;">
+                        <select class="tv-bp-ed-select tv-bp-ed-dyntf" title="Candle close timeframe" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">${tfOpts}</select>
+                        <select class="tv-bp-ed-select tv-bp-ed-dynmode" title="Action once candle closes beyond SL" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">${exitOptions}</select>
+                        ${d.dynExitMode === 'specific_price' && d.dynExitPreset === 'custom' ? `
+                            <input class="tv-bp-ed-input tv-bp-ed-dynexitpx" type="number" step="any" placeholder="Exit Px" value="${escHtml(d.dynExitPrice)}" style="background:${theme.bg};color:${theme.text};border:1px solid #8b5cf6;">
+                        ` : ''}
+                        <label style="display:inline-flex;align-items:center;gap:2px;cursor:pointer;font-size:10.5px;color:${theme.muted};" title="Follow Wick extrema">
+                            <input class="tv-bp-ed-dynwick" type="checkbox" ${wickOn ? 'checked' : ''}> Wick
+                        </label>
+                        <span style="color:#f23645;font-weight:700;font-size:10.5px;">Safe</span>
+                        <input class="tv-bp-ed-input tv-bp-ed-dynhardsl" type="number" step="any" placeholder="Safe SL" value="${escHtml(d.dynHardSl || '')}" title="Safety Hard MT5 SL" style="width:68px;background:${theme.bg};color:${theme.text};border:1px solid #f23645;">
+                        <button type="button" class="tv-bp-stealth-btn tv-bp-ed-dynstealth" title="Stealth Hide Safety SL & Exit TP from broker" style="background:${d.dynStealth ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.dynStealth ? '#0d9488' : theme.border};color:${d.dynStealth ? '#0d9488' : theme.muted};opacity:${d.dynStealth ? '1' : '0.6'};">🥷</button>
+                    ` : `
+                        <button type="button" class="tv-bp-ed-seedsl" title="${hasSl ? 'SL active' : 'Drop draggable SL line on chart'}" style="height:22px;padding:0 5px;border-radius:4px;border:1px solid ${hasSl ? 'transparent' : 'rgba(242,54,69,0.55)'};background:${hasSl ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:10.5px;font-weight:800;cursor:pointer;">${hasSl ? 'SL' : '+SL'}</button>
+                        <input class="tv-bp-ed-input tv-bp-ed-sl" type="number" step="any" placeholder="None" value="${escHtml(d.sl)}" style="background:${theme.bg};color:${theme.text};border:1px solid #f23645;">
+                        <button type="button" class="tv-bp-stealth-btn tv-bp-ed-hidesl" title="Toggle Stealth Hidden SL" style="background:${d.hideSl ? 'rgba(13,148,136,0.22)' : theme.bg};border-color:${d.hideSl ? '#0d9488' : theme.border};color:${d.hideSl ? '#0d9488' : theme.muted};opacity:${d.hideSl ? '1' : '0.6'};">🥷</button>
+                    `}
+                </span>
             `;
         }
 
@@ -1136,31 +1131,40 @@
                                     : '—';
                                 const dynRule = this.getDynRule(p, accId);
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
-                                    ? ` <span class="tv-bp-pill" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
+                                    ? ` <span class="tv-bp-pill tv-bp-dbl-edit" data-edit-kind="pos" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-field="dynTrigger" title="Double-click to edit Dynamic SL Trigger" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
                                     : '';
                                 const rowEditKey = `pos:${p.ticket}`;
-                                const isEditing = this.inlineDraft && this.inlineDraft.key === rowEditKey;
+                                const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
+                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
 
-                                const actionsHtml = isConfirmDel
-                                    ? `<button type="button" class="tv-bp-btn tv-bp-pos-close-confirm" data-ticket="${escHtml(p.ticket)}" data-lots="${escHtml(p.lots || '')}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Close</button>
-                                       <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Cancel</button>`
-                                    : `<button type="button" class="tv-bp-icon-btn tv-bp-pos-edit" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Edit TP / SL / Dyn SL inline" style="color:${isEditing ? theme.accent : theme.text};">${isEditing ? 'Editing' : '✎'}</button>
-                                       <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Close Position" style="color:#f23645;">✕</button>`;
+                                const actionsHtml = isEditing
+                                    ? `<span style="display:inline-flex;align-items:center;gap:4px;">
+                                           <button type="button" class="tv-bp-btn tv-bp-ed-save" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save changes (Enter)" style="background:#089981;color:#fff;height:23px;padding:0 8px;">${this.inlineDraft.saving ? 'Saving…' : '✓ Save'}</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-ed-discard" title="Cancel edit (Esc)" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:23px;padding:0 7px;">✕</button>
+                                       </span>`
+                                    : (isConfirmDel
+                                        ? `<button type="button" class="tv-bp-btn tv-bp-pos-close-confirm" data-ticket="${escHtml(p.ticket)}" data-lots="${escHtml(p.lots || '')}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Close</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Cancel</button>`
+                                        : `<button type="button" class="tv-bp-icon-btn tv-bp-pos-edit" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Edit TP / SL / Dyn SL inline" style="color:${theme.text};">✎</button>
+                                           <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Close Position" style="color:#f23645;">✕</button>`);
+
+                                const slDblField = (dynRule && Number(dynRule.trigger_price) > 0) ? 'dynHardSl' : 'sl';
+                                const rowBg = isEditing ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;') : '';
+                                const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
                                 return `
-                                    <tr class="tv-bp-pos-row" data-ticket="${escHtml(p.ticket)}" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;">
-                                        <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${isBuy ? 'Long' : 'Short'}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${escHtml(p.lots != null ? p.lots : (p.qty || 0))}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${fmtNum(p.open_price, 3)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${tpCellHtml}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${slCellHtml}${dynTag}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};" data-live="pos-px-${escHtml(p.ticket)}">${est.livePx ? fmtNum(est.livePx, 3) : '—'}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${pnlCol};" data-live="pos-pnl-${escHtml(p.ticket)}">${fmtSignedMoney(est.pnl, snap.currencySym)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};text-align:center;">${actionsHtml}</td>
+                                    <tr class="tv-bp-pos-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-kind="pos" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;${rowBg}">
+                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span>${dErr}</td>
+                                        <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${isBuy ? 'Long' : 'Short'}</span></td>
+                                        <td style="border-bottom:${cellBorder};">${escHtml(p.lots != null ? p.lots : (p.qty || 0))}</td>
+                                        <td style="border-bottom:${cellBorder};">${fmtNum(p.open_price, 3)}</td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="pos" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-field="tp" title="Double-click to edit TP"`} style="border-bottom:${cellBorder};">${isEditing ? this.renderInlineTpCellHtml(theme) : tpCellHtml}</td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="pos" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-field="${slDblField}" title="Double-click to edit SL / Dyn SL"`} style="border-bottom:${cellBorder};">${isEditing ? this.renderInlineSlCellHtml(theme) : `${slCellHtml}${dynTag}`}</td>
+                                        <td style="border-bottom:${cellBorder};" data-live="pos-px-${escHtml(p.ticket)}">${est.livePx ? fmtNum(est.livePx, 3) : '—'}</td>
+                                        <td style="border-bottom:${cellBorder};font-weight:700;color:${pnlCol};" data-live="pos-pnl-${escHtml(p.ticket)}">${fmtSignedMoney(est.pnl, snap.currencySym)}</td>
+                                        <td style="border-bottom:${cellBorder};text-align:center;">${actionsHtml}</td>
                                     </tr>
-                                    ${isEditing ? this.renderInlineEditorRowHtml(9, theme) : ''}
                                 `;
                             }).join('')}
                         </tbody>
@@ -1194,30 +1198,39 @@
                                     : '—';
                                 const dynRule = this.getDynRule(o, accId);
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
-                                    ? ` <span class="tv-bp-pill" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
+                                    ? ` <span class="tv-bp-pill tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="dynTrigger" title="Double-click to edit Dynamic SL Trigger" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
                                     : '';
                                 const rowEditKey = `order:${tid}`;
-                                const isEditing = this.inlineDraft && this.inlineDraft.key === rowEditKey;
+                                const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
+                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
 
-                                const actionsHtml = isConfirmDel
-                                    ? `<button type="button" class="tv-bp-btn tv-bp-ord-cancel-confirm" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Cancel</button>
-                                       <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Keep</button>`
-                                    : `<button type="button" class="tv-bp-icon-btn tv-bp-ord-edit" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" title="Edit Order / SL / TP / Dyn SL inline" style="color:${isEditing ? theme.accent : theme.text};">${isEditing ? 'Editing' : '✎'}</button>
-                                       <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Cancel Order" style="color:#f23645;">✕</button>`;
+                                const actionsHtml = isEditing
+                                    ? `<span style="display:inline-flex;align-items:center;gap:4px;">
+                                           <button type="button" class="tv-bp-btn tv-bp-ed-save" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save changes (Enter)" style="background:#089981;color:#fff;height:23px;padding:0 8px;">${this.inlineDraft.saving ? 'Saving…' : '✓ Save'}</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-ed-discard" title="Cancel edit (Esc)" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:23px;padding:0 7px;">✕</button>
+                                       </span>`
+                                    : (isConfirmDel
+                                        ? `<button type="button" class="tv-bp-btn tv-bp-ord-cancel-confirm" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Cancel</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Keep</button>`
+                                        : `<button type="button" class="tv-bp-icon-btn tv-bp-ord-edit" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" title="Edit Order / SL / TP / Dyn SL inline" style="color:${theme.text};">✎</button>
+                                           <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Cancel Order" style="color:#f23645;">✕</button>`);
+
+                                const slDblField = (dynRule && Number(dynRule.trigger_price) > 0) ? 'dynHardSl' : 'sl';
+                                const rowBg = isEditing ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;') : '';
+                                const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
                                 return `
-                                    <tr class="tv-bp-ord-row" data-ticket="${escHtml(tid)}" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;">
-                                        <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${escHtml(ordType)}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${escHtml(o.lots != null ? o.lots : (o.qty || 0))}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${fmtNum(o.price || o.open_price, 3)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${tpCellHtml}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${slCellHtml}${dynTag}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:rgba(41,98,255,0.1);color:${theme.accent};">${escHtml(o.status || 'Working')}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};text-align:center;">${actionsHtml}</td>
+                                    <tr class="tv-bp-ord-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-kind="order" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;${rowBg}">
+                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span>${dErr}</td>
+                                        <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${escHtml(ordType)}</span></td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="lots" title="Double-click to edit Lots"`} style="border-bottom:${cellBorder};">${isEditing ? `<input class="tv-bp-ed-input tv-bp-ed-lots" type="number" step="0.01" min="0.01" value="${escHtml(this.inlineDraft.lots)}" style="width:58px;background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">` : escHtml(o.lots != null ? o.lots : (o.qty || 0))}</td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="price" title="Double-click to edit Entry Price"`} style="border-bottom:${cellBorder};">${isEditing ? `<input class="tv-bp-ed-input tv-bp-ed-price" type="number" step="any" value="${escHtml(this.inlineDraft.price)}" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.accent};">` : fmtNum(o.price || o.open_price, 3)}</td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="tp" title="Double-click to edit TP"`} style="border-bottom:${cellBorder};">${isEditing ? this.renderInlineTpCellHtml(theme) : tpCellHtml}</td>
+                                        <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="${slDblField}" title="Double-click to edit SL / Dyn SL"`} style="border-bottom:${cellBorder};">${isEditing ? this.renderInlineSlCellHtml(theme) : `${slCellHtml}${dynTag}`}</td>
+                                        <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:rgba(41,98,255,0.1);color:${theme.accent};">${escHtml(o.status || 'Working')}</span></td>
+                                        <td style="border-bottom:${cellBorder};text-align:center;">${actionsHtml}</td>
                                     </tr>
-                                    ${isEditing ? this.renderInlineEditorRowHtml(8, theme) : ''}
                                 `;
                             }).join('')}
                         </tbody>
@@ -1576,7 +1589,7 @@
             return true;
         }
 
-        openInlineEditor(brokerKey, kind, item, accountId) {
+        openInlineEditor(brokerKey, kind, item, accountId, focusField = null) {
             const ui = window.TradeUIInstance;
             const decimals = (ui && typeof ui._getSymbolDecimals === 'function') ? ui._getSymbolDecimals(item.symbol) : 2;
             const dynRule = this.getDynRule(item, accountId);
@@ -1606,16 +1619,29 @@
                 dynExitPreset: (dynRule && dynRule.exit_preset) || ((dynRule && dynRule.exit_mode === 'specific_price') ? 'last_candle_close' : 'market'),
                 dynExitPrice: fmtOpt(dynRule && dynRule.exit_price),
                 dynWickTrail: dynRule ? dynRule.wick_trail !== false : true,
-                dynHardSl: fmtOpt((dynRule && dynRule.hard_sl) || item.sl),
+                dynHardSl: fmtOpt((dynRule && dynRule.hard_sl) || effSl.price),
                 dynHardSlUserEdited: Boolean(dynRule && dynRule.hard_sl_locked),
                 dynStealth: Boolean((dynRule && dynRule.hide_sl) || (stealth && stealth.hide_sl)),
                 hadExistingDyn: Boolean(dynRule),
+                _pendingFocusField: focusField || (kind === 'order' ? 'price' : 'tp'),
                 saving: false,
                 err: ''
             };
 
             this.syncPanelEditToChart(this.inlineDraft);
             this.renderOrPatch(brokerKey, true);
+        }
+
+        discardInlineEditor(brokerKey = null) {
+            if (!this.inlineDraft) return;
+            const ui = window.TradeUIInstance;
+            const t = this.inlineDraft.item ? this.inlineDraft.item.ticket : null;
+            const bKey = brokerKey || this.inlineDraft.brokerKey || this.activeBroker;
+            this.inlineDraft = null;
+            if (ui && ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === String(t)) {
+                ui._dismissTargetConfirmBar({ revert: true, skipNotifyPanel: true });
+            }
+            this.renderOrPatch(bKey, true);
         }
 
         async commitInlineEditor() {
@@ -1985,11 +2011,37 @@
                 };
             });
 
-            // Inline editor bidirectional listeners
+            // Double-click any value cell -> open same-line editor focused & selected on that exact field
+            slot.querySelectorAll('.tv-bp-dbl-edit').forEach((cell) => {
+                cell.ondblclick = (e) => {
+                    e.stopPropagation();
+                    const kind = cell.getAttribute('data-edit-kind') || 'pos';
+                    const ticket = Number(cell.getAttribute('data-ticket'));
+                    const accId = cell.getAttribute('data-account') || null;
+                    const field = cell.getAttribute('data-edit-field') || null;
+                    const item = kind === 'order'
+                        ? snap.orders.find((o) => Number(o.ticket || o.id) === ticket)
+                        : snap.positions.find((p) => Number(p.ticket) === ticket);
+                    if (item) this.openInlineEditor(brokerKey, kind, item, accId, field);
+                };
+            });
+
+            // Inline editor bidirectional listeners (right inside the row)
             const edRow = slot.querySelector('.tv-bp-inline-edit-row');
             if (edRow && this.inlineDraft) {
                 const syncToChart = () => {
                     this.syncPanelEditToChart(this.inlineDraft);
+                };
+                edRow.onkeydown = (ev) => {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        this.commitInlineEditor();
+                    } else if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        this.discardInlineEditor(brokerKey);
+                    }
                 };
                 const bindInp = (sel, field) => {
                     const el = edRow.querySelector(sel);
@@ -1997,20 +2049,6 @@
                     el.oninput = () => {
                         this.inlineDraft[field] = el.value;
                         syncToChart();
-                    };
-                    el.onkeydown = (ev) => {
-                        if (ev.key === 'Enter') {
-                            ev.preventDefault();
-                            this.commitInlineEditor();
-                        } else if (ev.key === 'Escape') {
-                            ev.preventDefault();
-                            const t = this.inlineDraft.item.ticket;
-                            this.inlineDraft = null;
-                            if (ui && ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === String(t)) {
-                                ui._dismissTargetConfirmBar({ revert: true, skipNotifyPanel: true });
-                            }
-                            this.renderOrPatch(brokerKey, true);
-                        }
                     };
                 };
                 bindInp('.tv-bp-ed-tp', 'tp');
@@ -2026,9 +2064,6 @@
                         this.inlineDraft.dynHardSlUserEdited = true;
                         syncToChart();
                     };
-                    hardSlEl.onkeydown = (ev) => {
-                        if (ev.key === 'Enter') { ev.preventDefault(); this.commitInlineEditor(); }
-                    };
                 }
 
                 const bindSeed = (sel, field) => {
@@ -2036,6 +2071,7 @@
                     if (!b) return;
                     b.onclick = () => {
                         this.seedPanelTargetPrice(this.inlineDraft, field);
+                        this.inlineDraft._pendingFocusField = field === 'dyn_sl' ? 'dynTrigger' : field;
                         this.renderOrPatch(brokerKey, true);
                     };
                 };
@@ -2074,6 +2110,9 @@
                             const hs = ui._resolveSafetyHardSlForDyn(this.inlineDraft.item, Number(this.inlineDraft.dynTrigger || 0), {});
                             if (hs > 0) this.inlineDraft.dynHardSl = hs.toFixed(this.inlineDraft.decimals);
                         }
+                        this.inlineDraft._pendingFocusField = 'dynTrigger';
+                    } else {
+                        this.inlineDraft._pendingFocusField = 'sl';
                     }
                     syncToChart();
                     this.renderOrPatch(brokerKey, true);
@@ -2116,16 +2155,29 @@
                 };
 
                 const saveBtn = edRow.querySelector('.tv-bp-ed-save');
-                if (saveBtn) saveBtn.onclick = () => this.commitInlineEditor();
+                if (saveBtn) saveBtn.onclick = (e) => { e.stopPropagation(); this.commitInlineEditor(); };
                 const discBtn = edRow.querySelector('.tv-bp-ed-discard');
-                if (discBtn) discBtn.onclick = () => {
-                    const t = this.inlineDraft.item.ticket;
-                    this.inlineDraft = null;
-                    if (ui && ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === String(t)) {
-                        ui._dismissTargetConfirmBar({ revert: true, skipNotifyPanel: true });
+                if (discBtn) discBtn.onclick = (e) => { e.stopPropagation(); this.discardInlineEditor(brokerKey); };
+
+                if (this.inlineDraft._pendingFocusField) {
+                    const focusMap = {
+                        tp: '.tv-bp-ed-tp',
+                        sl: '.tv-bp-ed-sl',
+                        dynTrigger: '.tv-bp-ed-dyntrig',
+                        dynHardSl: '.tv-bp-ed-dynhardsl',
+                        lots: '.tv-bp-ed-lots',
+                        price: '.tv-bp-ed-price'
+                    };
+                    const targetSel = focusMap[this.inlineDraft._pendingFocusField] || '.tv-bp-ed-tp';
+                    delete this.inlineDraft._pendingFocusField;
+                    const focusEl = edRow.querySelector(targetSel);
+                    if (focusEl) {
+                        try {
+                            focusEl.focus();
+                            if (typeof focusEl.select === 'function') focusEl.select();
+                        } catch (_) {}
                     }
-                    this.renderOrPatch(brokerKey, true);
-                };
+                }
             }
 
             slot.querySelectorAll('.tv-bp-inspect-acc').forEach((btn) => {
