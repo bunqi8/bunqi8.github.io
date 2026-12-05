@@ -274,13 +274,25 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1 && posEntry.getLineLengthUnit?.() === 'pixel' && posEntry.getLineLength?.() === 16) : true;
             let pendLeftOk = true;
             if (window.PaperTrading && typeof window.PaperTrading.placeOrder === 'function') {
-              const pRes = window.PaperTrading.placeOrder({ symbol: 'DERIV:BTCUSD', type: 'BUY', orderType: 'limit', lots: 0.1, price: 85000 });
+              const pRes = window.PaperTrading.placeOrder({ symbol: 'DERIV:BTCUSD', type: 'BUY', orderType: 'limit', lots: 0.1, price: 85000, tp: 91000, sl: 81000 });
               if (pRes && pRes.ticket) {
                 ui.syncNativeChartLines();
                 await new Promise((r) => setTimeout(r, 80));
-                const pendLine = ui.nativeOrderLines?.get(pRes.ticket)?.line;
-                if (pendLine) {
-                  pendLeftOk = pendLine.getLineLengthUnit?.() === 'pixel' && pendLine.getLineLength?.() === -16 && pendLine.getLineStyle?.() === 2 && pendLine.getText?.() === 'LIMIT';
+                const pendData = ui.nativeOrderLines?.get(pRes.ticket);
+                const pendLine = pendData?.line;
+                if (pendLine && pendData) {
+                  // Pending targets must stay strictly hidden when unhovered even if stale pendingTpPrice/pendingSlPrice remained
+                  pendData.pendingTpPrice = 91000;
+                  pendData.pendingSlPrice = 81000;
+                  ui._hoveredOrderTicket = null;
+                  ui.syncNativeChartLines();
+                  const hiddenIdleOk = !pendData.tpLine && !pendData.slLine && pendData.pendingTpPrice == null && pendData.pendingSlPrice == null;
+                  ui._hoveredOrderTicket = pRes.ticket;
+                  const showOnHoverOk = ui._shouldShowOrderTargets(ui._asPositionLikeForOrd(pendData.ord), pendData, 'tp', 91000) === true;
+                  ui._hoveredOrderTicket = null;
+                  ui.syncNativeChartLines();
+                  const hideAfterUnhoverOk = !pendData.tpLine && !pendData.slLine;
+                  pendLeftOk = pendLine.getLineLengthUnit?.() === 'pixel' && pendLine.getLineLength?.() === -16 && pendLine.getLineStyle?.() === 2 && pendLine.getText?.() === 'LIMIT' && hiddenIdleOk && showOnHoverOk && hideAfterUnhoverOk;
                 }
               }
             }

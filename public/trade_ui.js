@@ -3883,6 +3883,19 @@
                 } else {
                     data.isPendingOrderData = true;
                     data.ord = ord;
+                    const activeConfirmForOrd = Boolean(this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(ord.ticket));
+                    const activeDragForOrd = Boolean(
+                        (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === String(ord.ticket)) ||
+                        (this._posDragSession && this._posDragSession.activated && this._posDragSession.pos && String(this._posDragSession.pos.ticket) === String(ord.ticket))
+                    );
+                    if (!activeConfirmForOrd && !activeDragForOrd) {
+                        data.pendingTpPrice = null;
+                        data.pendingSlPrice = null;
+                        data.pendingDynSlPrice = null;
+                        data.pendingTpCancel = false;
+                        data.pendingSlCancel = false;
+                        data.pendingDynSlCancel = false;
+                    }
                 }
 
                 if (!data.line && !data.creating) {
@@ -4351,10 +4364,8 @@
             if (isPendingOrd) {
                 if (this._hoveredOrderTicket != null && String(pos.ticket) === String(this._hoveredOrderTicket)) return true;
                 if (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === String(pos.ticket)) return true;
+                if (this._posDragSession && this._posDragSession.activated && this._posDragSession.pos && String(this._posDragSession.pos.ticket) === String(pos.ticket)) return true;
                 if (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(pos.ticket)) return true;
-                if (data && (data.pendingTpPrice != null || data.pendingSlPrice != null || data.pendingDynSlPrice != null || data.pendingTpCancel || data.pendingSlCancel || data.pendingDynSlCancel)) {
-                    return true;
-                }
                 return false;
             }
             if (this._getChartGroupCount() <= 1) return true;
@@ -11546,7 +11557,7 @@
                 data.pendingDynSlCancel = false;
                 data.pendingSlPrice = null;
                 data.pendingSlCancel = false;
-            } else if (pending.actionType === 'edit_pending_order' || pending.actionType === 'edit_both') {
+            } else if (pending.actionType === 'edit_pending_order' || pending.actionType === 'modify_pending_target' || pending.actionType === 'edit_both') {
                 data.pendingTpPrice = null;
                 data.pendingSlPrice = null;
                 data.pendingDynSlPrice = null;

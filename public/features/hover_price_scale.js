@@ -311,7 +311,7 @@
         if (!Number.isFinite(minLeft)) minLeft = Math.max(0, paneW - 180);
         if (!Number.isFinite(maxRight)) maxRight = Math.min(paneW, 180);
 
-        const padX = isExpanded ? 320 : 64;
+        const padX = isLeft ? (isExpanded ? 72 : 36) : (isExpanded ? 320 : 64);
         const padY = isExpanded ? 52 : 36;
         const corrLeft = isLeft ? 0 : Math.max(0, minLeft - padX);
         const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : (isExpanded ? paneW + 90 : paneW);
