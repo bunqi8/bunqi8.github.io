@@ -332,6 +332,62 @@
                     cursor: pointer;
                     border: 1px solid transparent;
                 }
+                .tv-bp-flt-wrap {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 10px;
+                    padding: 10px 14px 16px;
+                }
+                .tv-bp-flt-toolbar {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 10px;
+                    flex-wrap: wrap;
+                    padding: 8px 10px;
+                    border-radius: 7px;
+                }
+                .tv-bp-flt-section {
+                    border-radius: 8px;
+                    overflow: hidden;
+                }
+                .tv-bp-flt-sec-hd {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 7px 12px;
+                    font-size: 11.5px;
+                    font-weight: 700;
+                }
+                .tv-bp-flt-qty-box {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 2px;
+                }
+                .tv-bp-flt-step {
+                    width: 20px;
+                    height: 22px;
+                    border-radius: 4px;
+                    font-size: 12px;
+                    font-weight: 700;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+                .tv-bp-flt-qty {
+                    width: 56px;
+                    height: 22px;
+                    padding: 0 4px;
+                    border-radius: 4px;
+                    font-size: 11px;
+                    font-weight: 700;
+                    text-align: center;
+                    font-variant-numeric: tabular-nums;
+                    outline: none;
+                    box-sizing: border-box;
+                }
             `;
             document.head.appendChild(style);
         }
@@ -745,13 +801,18 @@
                     : theme.text;
                 const cnt = m.positions.length + m.orders.length;
                 const inspTag = (this.inspectedMt5AccountId && String(this.inspectedMt5AccountId) !== String(activeAcc.id)) ? 'Inspecting' : '';
+                const flt = (window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
+                    ? window.TVFleetMirror.getDiscoveryState()
+                    : null;
+                const diffCnt = (flt && flt.counts && flt.counts.diff) || 0;
+                const subBadgeText = inspTag || (diffCnt > 0 ? `⚠ ${diffCnt}` : '');
 
                 dock.updateTabLiveText('mt5', {
                     liveText: `${accName} · ${eqText}${pnlText}`,
                     liveColor: liveCol,
                     liveTitle: `Active MT5 Account: ${accName} · Equity ${eqText}${pnlText}`,
                     badge: cnt > 0 ? String(cnt) : '',
-                    subBadge: inspTag
+                    subBadge: subBadgeText
                 });
             } else {
                 dock.updateTabLiveText('mt5', {
@@ -791,9 +852,25 @@
             const histSig = activeSub === 'history' ? String(snap.history.length) : '';
             const actLen = (activeSub === 'activity' && window.TradeUIInstance) ? String(window.TradeUIInstance.activityLogs.length) : '';
             const editSig = this.inlineDraft ? `${this.inlineDraft.key}:${this.inlineDraft.dynEnabled}:${this.inlineDraft.dynExitMode}:${this.inlineDraft.hideTp}:${this.inlineDraft.hideSl}:${this.inlineDraft.saving}:${this.inlineDraft.err}` : '';
+            let fltSig = '';
+            if (brokerKey === 'mt5' && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function') {
+                const flt = window.TVFleetMirror.getDiscoveryState();
+                const diffSig = (flt.linkedDiffs || []).map((d) => d.sig).join(',');
+                const linkSig = Array.from((flt.linkByTicket || new Map()).entries()).map(([k, v]) => `${k}:${v.memberCount}:${v.pendingUpdate ? v.pendingUpdate.sig : ''}`).join(',');
+                const pendSig = activeSub === 'fleet'
+                    ? (flt.pendingGroups || []).map((g) => `${g.accountId}:${g.items.map((it) => `${it.ticket}:${it.targets.entry}:${it.targets.tp}:${it.targets.sl}:${it.scaledLots}:${it.isSyncedToActive ? it.syncedToTicket : 0}`).join(';')}`).join(',')
+                    : `${(flt.counts && flt.counts.pending) || 0}`;
+                const ghostSig = activeSub === 'fleet'
+                    ? Array.from((window.TVFleetMirror.plottedGhosts || new Map()).keys()).sort().join(',')
+                    : '';
+                const lm = activeSub === 'fleet'
+                    ? `${window.TVFleetMirror.lotMode || 'source'}:${window.TVFleetMirror.fixedLots || 0.01}`
+                    : '';
+                fltSig = `${flt.canonSym || ''}|${diffSig}|${linkSig}|${pendSig}|${ghostSig}|${lm}`;
+            }
             return [
                 brokerKey, targetId, snap.activeAccountId, snap.isInspectingOther,
-                activeSub, symQ, accSig, posSig, ordSig, histSig, actLen,
+                activeSub, symQ, accSig, posSig, ordSig, histSig, actLen, fltSig,
                 this.confirmActionKey || '', editSig, this.getTheme().isDark
             ].join('|');
         }
@@ -971,10 +1048,19 @@
         }
 
         renderSubBarHtml(brokerKey, snap, activeSub, theme) {
+            const flt = (brokerKey === 'mt5' && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
+                ? window.TVFleetMirror.getDiscoveryState()
+                : null;
+            const fltPending = (flt && flt.counts && flt.counts.pending) || 0;
+            const fltDiff = (flt && flt.counts && flt.counts.diff) || 0;
+            const fltLabel = fltDiff > 0
+                ? `Fleet (⚠ ${fltDiff})`
+                : (fltPending > 0 ? `Fleet (${fltPending})` : 'Fleet');
             const tabs = brokerKey === 'mt5'
                 ? [
                     { id: 'positions', label: `Positions${snap.positions.length ? ` (${snap.positions.length})` : ''}` },
                     { id: 'orders', label: `Orders${snap.orders.length ? ` (${snap.orders.length})` : ''}` },
+                    { id: 'fleet', label: fltLabel, hasAlert: fltDiff > 0 },
                     { id: 'all_accounts', label: `All Accounts (${snap.accounts.length})` },
                     { id: 'history', label: `History${snap.history.length ? ` (${snap.history.length})` : ''}` },
                     { id: 'activity', label: 'Activity' }
@@ -990,7 +1076,10 @@
 
             const tabsHtml = tabs.map((t) => {
                 const isAct = t.id === activeSub;
-                return `<button type="button" class="tv-bp-subtab" data-subtab="${t.id}" style="background:${isAct ? (theme.isDark ? theme.accent : '#131722') : theme.pillBg};color:${isAct ? '#ffffff' : theme.text};">${escHtml(t.label)}</button>`;
+                const alertStyle = (!isAct && t.hasAlert)
+                    ? 'background:rgba(245,158,11,0.16);color:#d97706;border:1px solid rgba(245,158,11,0.45);'
+                    : `background:${isAct ? (theme.isDark ? theme.accent : '#131722') : theme.pillBg};color:${isAct ? '#ffffff' : theme.text};`;
+                return `<button type="button" class="tv-bp-subtab" data-subtab="${t.id}" style="${alertStyle}">${escHtml(t.label)}</button>`;
             }).join('');
 
             return `
@@ -1108,6 +1197,9 @@
                     `;
                 }
                 const targetId = snap.targetAccount ? String(snap.targetAccount.id || '') : '';
+                const flt = (brokerKey === 'mt5' && !snap.isInspectingOther && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
+                    ? window.TVFleetMirror.getDiscoveryState()
+                    : null;
                 return `
                     <table class="tv-bp-table">
                         <thead><tr>
@@ -1133,10 +1225,26 @@
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
                                     ? ` <span class="tv-bp-pill tv-bp-dbl-edit" data-edit-kind="pos" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-field="dynTrigger" title="Double-click to edit Dynamic SL Trigger" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
                                     : '';
+                                const lMeta = flt && flt.linkByTicket ? flt.linkByTicket.get(String(p.ticket)) : null;
+                                const linkPillHtml = lMeta
+                                    ? ` <span class="tv-bp-pill" title="Linked with: ${escHtml((lMeta.peerLabels || []).join(', '))}" style="background:rgba(41,98,255,0.12);color:${theme.accent};font-size:10px;">🔗${lMeta.memberCount}</span>`
+                                    : '';
+                                const diffItem = lMeta && lMeta.pendingUpdate ? lMeta.pendingUpdate : null;
+                                const diffPillHtml = diffItem
+                                    ? `<div style="margin-top:2px;"><span class="tv-bp-pill" title="${escHtml(diffItem.diffs.join(' · '))}" style="background:rgba(245,158,11,0.16);color:#d97706;font-size:10px;">⚠ ${escHtml(diffItem.diffs.join(', '))}</span></div>`
+                                    : '';
                                 const rowEditKey = `pos:${p.ticket}`;
                                 const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
                                 const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
+
+                                const fleetQuickHtml = (!isEditing && !isConfirmDel && diffItem)
+                                    ? `<span style="display:inline-flex;align-items:center;gap:3px;margin-right:4px;">
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-review" data-diff-sig="${escHtml(diffItem.sig)}" title="Review peer change on chart" style="background:rgba(245,158,11,0.16);color:#d97706;border-color:rgba(245,158,11,0.4);height:22px;padding:0 6px;">👁 Review</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-confirm" data-diff-sig="${escHtml(diffItem.sig)}" title="Confirm & apply update" style="background:#089981;color:#fff;height:22px;padding:0 6px;">✓</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-reject" data-diff-sig="${escHtml(diffItem.sig)}" title="Reject update & unlink immediately" style="background:${theme.pillBg};color:#f23645;border-color:${theme.border};height:22px;padding:0 6px;">Unlink</button>
+                                       </span>`
+                                    : '';
 
                                 const actionsHtml = isEditing
                                     ? `<span style="display:inline-flex;align-items:center;gap:4px;">
@@ -1146,16 +1254,18 @@
                                     : (isConfirmDel
                                         ? `<button type="button" class="tv-bp-btn tv-bp-pos-close-confirm" data-ticket="${escHtml(p.ticket)}" data-lots="${escHtml(p.lots || '')}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Close</button>
                                            <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Cancel</button>`
-                                        : `<button type="button" class="tv-bp-icon-btn tv-bp-pos-edit" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Edit TP / SL / Dyn SL inline" style="color:${theme.text};">✎</button>
+                                        : `${fleetQuickHtml}<button type="button" class="tv-bp-icon-btn tv-bp-pos-edit" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Edit TP / SL / Dyn SL inline" style="color:${theme.text};">✎</button>
                                            <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Close Position" style="color:#f23645;">✕</button>`);
 
                                 const slDblField = (dynRule && Number(dynRule.trigger_price) > 0) ? 'dynHardSl' : 'sl';
-                                const rowBg = isEditing ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;') : '';
+                                const rowBg = isEditing
+                                    ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;')
+                                    : (diffItem ? 'background:rgba(245,158,11,0.06);' : '');
                                 const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
                                 return `
                                     <tr class="tv-bp-pos-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-kind="pos" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;${rowBg}">
-                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span>${dErr}</td>
+                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span>${linkPillHtml}${diffPillHtml}${dErr}</td>
                                         <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${isBuy ? 'Long' : 'Short'}</span></td>
                                         <td style="border-bottom:${cellBorder};">${escHtml(p.lots != null ? p.lots : (p.qty || 0))}</td>
                                         <td style="border-bottom:${cellBorder};">${fmtNum(p.open_price, 3)}</td>
@@ -1177,6 +1287,9 @@
                     return `<div style="padding:32px;text-align:center;color:${theme.muted};">No working or pending orders on this account.</div>`;
                 }
                 const targetId = snap.targetAccount ? String(snap.targetAccount.id || '') : '';
+                const flt = (brokerKey === 'mt5' && !snap.isInspectingOther && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
+                    ? window.TVFleetMirror.getDiscoveryState()
+                    : null;
                 return `
                     <table class="tv-bp-table">
                         <thead><tr>
@@ -1200,10 +1313,26 @@
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
                                     ? ` <span class="tv-bp-pill tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="dynTrigger" title="Double-click to edit Dynamic SL Trigger" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
                                     : '';
+                                const lMeta = flt && flt.linkByTicket ? flt.linkByTicket.get(String(tid)) : null;
+                                const linkPillHtml = lMeta
+                                    ? ` <span class="tv-bp-pill" title="Linked with: ${escHtml((lMeta.peerLabels || []).join(', '))}" style="background:rgba(41,98,255,0.12);color:${theme.accent};font-size:10px;">🔗${lMeta.memberCount}</span>`
+                                    : '';
+                                const diffItem = lMeta && lMeta.pendingUpdate ? lMeta.pendingUpdate : null;
+                                const diffPillHtml = diffItem
+                                    ? `<div style="margin-top:2px;"><span class="tv-bp-pill" title="${escHtml(diffItem.diffs.join(' · '))}" style="background:rgba(245,158,11,0.16);color:#d97706;font-size:10px;">⚠ ${escHtml(diffItem.diffs.join(', '))}</span></div>`
+                                    : '';
                                 const rowEditKey = `order:${tid}`;
                                 const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
                                 const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
+
+                                const fleetQuickHtml = (!isEditing && !isConfirmDel && diffItem)
+                                    ? `<span style="display:inline-flex;align-items:center;gap:3px;margin-right:4px;">
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-review" data-diff-sig="${escHtml(diffItem.sig)}" title="Review peer change on chart" style="background:rgba(245,158,11,0.16);color:#d97706;border-color:rgba(245,158,11,0.4);height:22px;padding:0 6px;">👁 Review</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-confirm" data-diff-sig="${escHtml(diffItem.sig)}" title="Confirm & apply update" style="background:#089981;color:#fff;height:22px;padding:0 6px;">✓</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-flt-reject" data-diff-sig="${escHtml(diffItem.sig)}" title="Reject update & unlink immediately" style="background:${theme.pillBg};color:#f23645;border-color:${theme.border};height:22px;padding:0 6px;">Unlink</button>
+                                       </span>`
+                                    : '';
 
                                 const actionsHtml = isEditing
                                     ? `<span style="display:inline-flex;align-items:center;gap:4px;">
@@ -1213,16 +1342,18 @@
                                     : (isConfirmDel
                                         ? `<button type="button" class="tv-bp-btn tv-bp-ord-cancel-confirm" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Cancel</button>
                                            <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Keep</button>`
-                                        : `<button type="button" class="tv-bp-icon-btn tv-bp-ord-edit" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" title="Edit Order / SL / TP / Dyn SL inline" style="color:${theme.text};">✎</button>
+                                        : `${fleetQuickHtml}<button type="button" class="tv-bp-icon-btn tv-bp-ord-edit" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" title="Edit Order / SL / TP / Dyn SL inline" style="color:${theme.text};">✎</button>
                                            <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Cancel Order" style="color:#f23645;">✕</button>`);
 
                                 const slDblField = (dynRule && Number(dynRule.trigger_price) > 0) ? 'dynHardSl' : 'sl';
-                                const rowBg = isEditing ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;') : '';
+                                const rowBg = isEditing
+                                    ? (theme.isDark ? 'background:rgba(41,98,255,0.12);' : 'background:#eef4ff;')
+                                    : (diffItem ? 'background:rgba(245,158,11,0.06);' : '');
                                 const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
                                 return `
                                     <tr class="tv-bp-ord-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-kind="order" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;${rowBg}">
-                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span>${dErr}</td>
+                                        <td style="border-bottom:${cellBorder};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span>${linkPillHtml}${diffPillHtml}${dErr}</td>
                                         <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${escHtml(ordType)}</span></td>
                                         <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="lots" title="Double-click to edit Lots"`} style="border-bottom:${cellBorder};">${isEditing ? `<input class="tv-bp-ed-input tv-bp-ed-lots" type="number" step="0.01" min="0.01" value="${escHtml(this.inlineDraft.lots)}" style="width:58px;background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">` : escHtml(o.lots != null ? o.lots : (o.qty || 0))}</td>
                                         <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="price" title="Double-click to edit Entry Price"`} style="border-bottom:${cellBorder};">${isEditing ? `<input class="tv-bp-ed-input tv-bp-ed-price" type="number" step="any" value="${escHtml(this.inlineDraft.price)}" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.accent};">` : fmtNum(o.price || o.open_price, 3)}</td>
@@ -1236,6 +1367,10 @@
                         </tbody>
                     </table>
                 `;
+            }
+
+            if (activeSub === 'fleet' && brokerKey === 'mt5') {
+                return this.renderFleetTabHtml(snap, theme, thStyle);
             }
 
             if (activeSub === 'all_accounts' && brokerKey === 'mt5') {
@@ -1336,6 +1471,165 @@
                     </tbody>
                 </table>
             `;
+        }
+
+        renderFleetTabHtml(snap, theme, thStyle) {
+            const fm = window.TVFleetMirror;
+            if (!fm || typeof fm.getDiscoveryState !== 'function') {
+                return `<div style="padding:28px;text-align:center;color:${theme.muted};">Fleet sync engine is initializing...</div>`;
+            }
+            const flt = fm.getDiscoveryState();
+            const lotMode = fm.lotMode || 'source';
+            const fixedLots = fm.fixedLots || 0.01;
+            const ghostCount = fm.plottedGhosts ? fm.plottedGhosts.size : 0;
+
+            const toolbarHtml = `
+                <div class="tv-bp-flt-toolbar" style="background:${theme.subBg};border:1px solid ${theme.border};">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span class="tv-bp-pill" style="background:rgba(41,98,255,0.12);color:${theme.accent};font-size:11px;">Chart: ${escHtml(flt.canonSym || '—')}</span>
+                        <span style="color:${theme.muted};font-size:11.5px;">Copying into <strong style="color:${theme.text};">${escHtml(flt.activeAccLabel || 'Active Account')}</strong> · Pending orders only</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span style="color:${theme.muted};font-size:11px;">Default Qty:</span>
+                        <select class="tv-bp-flt-lotmode" style="height:24px;padding:0 6px;border-radius:5px;border:1px solid ${theme.border};background:${theme.bg};color:${theme.text};font-size:11px;">
+                            <option value="source" ${lotMode === 'source' ? 'selected' : ''}>1:1 Source Lots</option>
+                            <option value="ratio" ${lotMode === 'ratio' ? 'selected' : ''}>Scale by Balance</option>
+                            <option value="fixed" ${lotMode === 'fixed' ? 'selected' : ''}>Fixed Lots</option>
+                        </select>
+                        ${lotMode === 'fixed' ? `<input class="tv-bp-flt-fixedlots" type="number" step="0.01" min="0.01" value="${escHtml(fixedLots)}" style="width:62px;height:24px;padding:0 5px;border-radius:5px;border:1px solid ${theme.border};background:${theme.bg};color:${theme.text};font-size:11px;font-weight:700;">` : ''}
+                        ${ghostCount > 0 ? `<button type="button" class="tv-bp-btn tv-bp-flt-clear-ghosts" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:24px;">Clear Chart Previews (${ghostCount})</button>` : ''}
+                        <button type="button" class="tv-bp-btn tv-bp-flt-sync" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:24px;">↻ Sync Now</button>
+                    </div>
+                </div>
+            `;
+
+            const diffsHtml = flt.linkedDiffs && flt.linkedDiffs.length ? `
+                <div class="tv-bp-flt-section" style="border:1px solid rgba(245,158,11,0.45);background:${theme.isDark ? 'rgba(245,158,11,0.06)' : 'rgba(245,158,11,0.04)'};">
+                    <div class="tv-bp-flt-sec-hd" style="border-bottom:1px solid rgba(245,158,11,0.28);color:#d97706;">
+                        <span>⚠ Incoming Updates for Linked Orders (${flt.linkedDiffs.length})</span>
+                        <span style="font-weight:500;font-size:11px;color:${theme.muted};">Review on chart before updating, or Reject &amp; Unlink to keep separate</span>
+                    </div>
+                    <table class="tv-bp-table">
+                        <tbody>
+                            ${flt.linkedDiffs.map((d) => {
+                                const sym = (d.targetTrade && d.targetTrade.symbol) || flt.canonSym || '';
+                                return `
+                                    <tr>
+                                        <td style="border-bottom:1px solid ${theme.border};">
+                                            <strong>${escHtml(sym)}</strong>
+                                            <span style="color:${theme.muted};font-size:11px;">#${escHtml(d.targetTicket)}</span>
+                                            <span class="tv-bp-pill" style="margin-left:4px;background:${theme.pillBg};color:${theme.muted};font-size:10px;">${d.targetIsPending ? 'Pending' : 'Position'}</span>
+                                        </td>
+                                        <td style="border-bottom:1px solid ${theme.border};">
+                                            <span style="color:${theme.muted};font-size:11px;">Changed on</span> <strong>${escHtml(d.sourceAccountLabel)}</strong>${d.sourceTicket ? ` <span style="color:${theme.muted};">#${escHtml(d.sourceTicket)}</span>` : ''}:
+                                            <strong style="color:#d97706;margin-left:4px;">${escHtml(d.diffs.join(' · '))}</strong>
+                                        </td>
+                                        <td style="border-bottom:1px solid ${theme.border};text-align:right;">
+                                            <span style="display:inline-flex;align-items:center;gap:5px;">
+                                                <button type="button" class="tv-bp-btn tv-bp-flt-review" data-diff-sig="${escHtml(d.sig)}" style="background:${theme.bg};color:#d97706;border-color:rgba(245,158,11,0.5);height:24px;padding:0 8px;">👁 ${d.isExitPrompt ? 'Review Close' : 'Review on Chart'}</button>
+                                                <button type="button" class="tv-bp-btn tv-bp-flt-confirm" data-diff-sig="${escHtml(d.sig)}" style="background:${d.isExitPrompt ? '#f23645' : '#089981'};color:#fff;height:24px;padding:0 8px;">✓ ${d.isExitPrompt ? 'Confirm Close' : 'Confirm Update'}</button>
+                                                <button type="button" class="tv-bp-btn tv-bp-flt-reject" data-diff-sig="${escHtml(d.sig)}" style="background:${theme.pillBg};color:#f23645;border-color:${theme.border};height:24px;padding:0 8px;">✕ Reject &amp; Unlink</button>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            ` : '';
+
+            const peerRows = [];
+            (flt.pendingGroups || []).forEach((grp) => {
+                (grp.items || []).forEach((it) => peerRows.push(it));
+            });
+
+            const pendingSectionHtml = `
+                <div class="tv-bp-flt-section" style="border:1px solid ${theme.border};">
+                    <div class="tv-bp-flt-sec-hd" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};color:${theme.text};">
+                        <span>Other Accounts · ${escHtml(flt.canonSym || 'Chart')} Pending Orders (${peerRows.length})</span>
+                        <span style="font-weight:500;font-size:11px;color:${theme.muted};">Copy places a linked pending order on ${escHtml(flt.activeAccLabel || 'this account')}</span>
+                    </div>
+                    ${peerRows.length ? `
+                        <table class="tv-bp-table">
+                            <thead><tr>
+                                <th style="${thStyle}">Account / Ticket</th><th style="${thStyle}">Type</th><th style="${thStyle}">Peer Qty</th><th style="${thStyle}">Entry</th><th style="${thStyle}">TP</th><th style="${thStyle}">SL / Dyn SL</th><th style="${thStyle}">Copy Qty</th><th style="${thStyle}text-align:right;">Actions</th>
+                            </tr></thead>
+                            <tbody>
+                                ${peerRows.map((it) => {
+                                    const t = it.targets || {};
+                                    const isBuy = String(t.side || 'BUY').toUpperCase() === 'BUY';
+                                    const isGhosted = fm.plottedGhosts && fm.plottedGhosts.has(it.key);
+                                    const ovVal = fm.qtyOverrides && fm.qtyOverrides.has(it.key) ? fm.qtyOverrides.get(it.key) : it.scaledLots;
+                                    const dynTag = (t.dynRule && Number(t.dynRule.trigger_price) > 0)
+                                        ? ` <span class="tv-bp-pill" style="background:rgba(139,92,246,0.14);color:#8b5cf6;font-size:10px;">⚡ ${fmtNum(t.dynRule.trigger_price, flt.decimals)}</span>`
+                                        : '';
+                                    const syncedTag = it.isSyncedToActive
+                                        ? ` <span class="tv-bp-pill" style="background:rgba(8,153,129,0.14);color:#089981;font-size:10px;">🔗 Linked ↔ #${escHtml(it.syncedToTicket)}</span>`
+                                        : '';
+                                    return `
+                                        <tr data-flt-key="${escHtml(it.key)}">
+                                            <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(it.accountLabel)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(it.ticket)}</span>${syncedTag}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(41,98,255,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#2962ff' : '#f23645'};">${escHtml(t.orderType || (isBuy ? 'BUY LIMIT' : 'SELL LIMIT'))}</span></td>
+                                            <td style="border-bottom:1px solid ${theme.border};">${escHtml(t.lots)}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;">${fmtNum(t.entry, flt.decimals)}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:#089981;">${t.tp > 0 ? `${fmtNum(t.tp, flt.decimals)}${t.hideTp ? ' 🥷' : ''}` : '—'}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:#d97706;">${t.sl > 0 ? `${fmtNum(t.sl, flt.decimals)}${t.hideSl ? ' 🥷' : ''}` : '—'}${dynTag}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};">
+                                                <span class="tv-bp-flt-qty-box">
+                                                    <button type="button" class="tv-bp-flt-step" data-key="${escHtml(it.key)}" data-dir="-1" style="background:${theme.pillBg};color:${theme.text};border:1px solid ${theme.border};">−</button>
+                                                    <input class="tv-bp-flt-qty" data-key="${escHtml(it.key)}" type="number" step="0.01" min="0.01" value="${escHtml(ovVal)}" style="background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">
+                                                    <button type="button" class="tv-bp-flt-step" data-key="${escHtml(it.key)}" data-dir="1" style="background:${theme.pillBg};color:${theme.text};border:1px solid ${theme.border};">+</button>
+                                                </span>
+                                            </td>
+                                            <td style="border-bottom:1px solid ${theme.border};text-align:right;">
+                                                <span style="display:inline-flex;align-items:center;gap:5px;">
+                                                    <button type="button" class="tv-bp-btn tv-bp-flt-ghost" data-key="${escHtml(it.key)}" title="Preview peer order lines on chart" style="background:${isGhosted ? 'rgba(41,98,255,0.16)' : theme.bg};color:${isGhosted ? theme.accent : theme.text};border-color:${isGhosted ? theme.accent : theme.border};height:24px;padding:0 7px;">👁 ${isGhosted ? 'Previewing' : 'Preview'}</button>
+                                                    <button type="button" class="tv-bp-btn tv-bp-flt-copy" data-key="${escHtml(it.key)}" style="background:${it.isSyncedToActive ? theme.pillBg : theme.accent};color:${it.isSyncedToActive ? theme.text : '#fff'};border-color:${it.isSyncedToActive ? theme.border : 'transparent'};height:24px;padding:0 9px;">${it.isSyncedToActive ? 'Copy Again' : 'Copy & Link'}</button>
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    ` : `<div style="padding:20px;text-align:center;color:${theme.muted};font-size:12px;">No pending orders for <strong>${escHtml(flt.canonSym || 'this ticker')}</strong> on other connected MT5 accounts.</div>`}
+                </div>
+            `;
+
+            const groupsHtml = flt.linkedGroups && flt.linkedGroups.length ? `
+                <div class="tv-bp-flt-section" style="border:1px solid ${theme.border};">
+                    <div class="tv-bp-flt-sec-hd" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};color:${theme.text};">
+                        <span>🔗 Linked Orders (${flt.linkedGroups.length})</span>
+                        <span style="font-weight:500;font-size:11px;color:${theme.muted};">Linked orders sync Entry / TP / SL / Dyn SL / Close even after fill (independent lots)</span>
+                    </div>
+                    <table class="tv-bp-table">
+                        <tbody>
+                            ${flt.linkedGroups.map((g) => {
+                                const peerChips = (g.peers || []).map((p) =>
+                                    `<span class="tv-bp-pill" style="background:${theme.pillBg};color:${theme.text};font-size:10px;">${escHtml(p.accountLabel)} #${escHtml(p.ticket)} · ${p.isPending ? 'Pending' : 'Position'}</span>`
+                                ).join(' ') + (g.exitedPeers || []).map((ep) =>
+                                    `<span class="tv-bp-pill" style="background:rgba(242,54,69,0.12);color:#f23645;font-size:10px;">${escHtml(ep.account_id)} #${escHtml(ep.ticket)} · ${escHtml(ep.reason || 'closed')}</span>`
+                                ).join(' ');
+                                return `
+                                    <tr>
+                                        <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(g.curSymbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(g.curTicket)}</span></td>
+                                        <td style="border-bottom:1px solid ${theme.border};"><span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">${peerChips || `<span style="color:${theme.muted};font-size:11px;">Standalone peer</span>`}</span></td>
+                                        <td style="border-bottom:1px solid ${theme.border};">
+                                            ${g.pendingUpdate ? `<span class="tv-bp-pill" style="background:rgba(245,158,11,0.16);color:#d97706;font-size:10px;">⚠ ${escHtml(g.pendingUpdate.diffs.join(', '))}</span>` : `<span class="tv-bp-pill" style="background:rgba(8,153,129,0.12);color:#089981;font-size:10px;">Synced ✓</span>`}
+                                        </td>
+                                        <td style="border-bottom:1px solid ${theme.border};text-align:right;">
+                                            <button type="button" class="tv-bp-btn tv-bp-flt-unlink-grp" data-account="${escHtml(g.curAccountId)}" data-ticket="${escHtml(g.curTicket)}" style="background:${theme.pillBg};color:#f23645;border-color:${theme.border};height:22px;padding:0 8px;">Unlink</button>
+                                        </td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            ` : '';
+
+            return `<div class="tv-bp-flt-wrap">${toolbarHtml}${diffsHtml}${pendingSectionHtml}${groupsHtml}</div>`;
         }
 
         seedPanelTargetPrice(draft, field) {
@@ -1665,6 +1959,10 @@
                 }
 
                 let finalTicket = item.ticket || item.id;
+                const editAccId = d.accountId || item.account_id || (window.MT5API ? window.MT5API.activeAccountId : '');
+                if (d.brokerKey === 'mt5' && window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
+                    window.TVFleetMirror.markSelfEdited(editAccId, finalTicket);
+                }
                 if (d.kind === 'order') {
                     if (!(nextPx > 0) || !(nextLots > 0)) throw new Error('Invalid Entry/Lots');
                     if (d.brokerKey === 'paper' && window.PaperTrading) {
@@ -1746,7 +2044,8 @@
                         window.MT5API.fetchPositions(d.accountId),
                         window.MT5API.fetchOrders(d.accountId),
                         typeof window.MT5API.fetchStealthTargets === 'function' ? window.MT5API.fetchStealthTargets(d.accountId) : Promise.resolve(),
-                        typeof window.MT5API.fetchDynamicSlRules === 'function' ? window.MT5API.fetchDynamicSlRules(d.accountId) : Promise.resolve()
+                        typeof window.MT5API.fetchDynamicSlRules === 'function' ? window.MT5API.fetchDynamicSlRules(d.accountId) : Promise.resolve(),
+                        typeof window.MT5API.fetchFleetMirrorSnapshot === 'function' ? window.MT5API.fetchFleetMirrorSnapshot() : Promise.resolve()
                     ]);
                 }
                 this.renderOrPatch(d.brokerKey, true);
@@ -1951,6 +2250,9 @@
                     try {
                         if (brokerKey === 'mt5' && window.MT5API) {
                             await window.MT5API.closePosition({ ticket, lots, accountId });
+                            if (typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                                setTimeout(() => window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}), 250);
+                            }
                         } else if (brokerKey === 'paper' && window.PaperTrading) {
                             window.PaperTrading.closePosition(ticket, lots);
                         } else if (window.TradingEngine) {
@@ -1995,6 +2297,9 @@
                     try {
                         if (brokerKey === 'mt5' && window.MT5API) {
                             await window.MT5API.cancelPendingOrder({ ticket, accountId });
+                            if (typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                                setTimeout(() => window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}), 250);
+                            }
                         } else if (brokerKey === 'paper' && window.PaperTrading) {
                             window.PaperTrading.cancelOrder(ticket);
                         } else if (window.TradingEngine) {
@@ -2206,6 +2511,129 @@
             if (loadHistBtn && snap.targetAccount) {
                 loadHistBtn.onclick = () => this.loadMt5History(String(snap.targetAccount.id));
             }
+
+            if (brokerKey === 'mt5' && window.TVFleetMirror) {
+                const fm = window.TVFleetMirror;
+                const flt = typeof fm.getDiscoveryState === 'function' ? fm.getDiscoveryState() : null;
+                const findDiffBySig = (sig) => (flt && flt.linkedDiffs ? flt.linkedDiffs.find((d) => String(d.sig) === String(sig)) : null);
+
+                const lotModeSel = slot.querySelector('.tv-bp-flt-lotmode');
+                if (lotModeSel) {
+                    lotModeSel.onchange = () => {
+                        fm.lotMode = lotModeSel.value || 'source';
+                        if (typeof fm._savePrefs === 'function') fm._savePrefs();
+                        fm.qtyOverrides?.clear();
+                        this.renderOrPatch('mt5', true);
+                    };
+                }
+                const fixedIn = slot.querySelector('.tv-bp-flt-fixedlots');
+                if (fixedIn) {
+                    fixedIn.onchange = () => {
+                        const v = parseFloat(fixedIn.value);
+                        if (v > 0) {
+                            fm.fixedLots = v;
+                            if (typeof fm._savePrefs === 'function') fm._savePrefs();
+                            fm.qtyOverrides?.clear();
+                            this.renderOrPatch('mt5', true);
+                        }
+                    };
+                }
+                const syncBtn = slot.querySelector('.tv-bp-flt-sync');
+                if (syncBtn && window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                    syncBtn.onclick = async () => {
+                        syncBtn.disabled = true;
+                        await window.MT5API.fetchFleetMirrorSnapshot().catch(() => {});
+                        this.renderOrPatch('mt5', true);
+                        this.syncBadgesToDock();
+                    };
+                }
+                const clrBtn = slot.querySelector('.tv-bp-flt-clear-ghosts');
+                if (clrBtn && typeof fm.clearAllGhosts === 'function') {
+                    clrBtn.onclick = () => {
+                        fm.clearAllGhosts();
+                        this.renderOrPatch('mt5', true);
+                    };
+                }
+                slot.querySelectorAll('.tv-bp-flt-qty').forEach((inp) => {
+                    inp.oninput = () => {
+                        const k = inp.getAttribute('data-key');
+                        const v = parseFloat(inp.value);
+                        if (k && v > 0 && fm.qtyOverrides) fm.qtyOverrides.set(k, v);
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-step').forEach((btn) => {
+                    btn.onclick = () => {
+                        const k = btn.getAttribute('data-key');
+                        const dir = Number(btn.getAttribute('data-dir') || 1);
+                        const row = btn.closest('tr');
+                        const inp = row ? row.querySelector('.tv-bp-flt-qty') : null;
+                        if (!k || !inp) return;
+                        const step = parseFloat(inp.step || '0.01') || 0.01;
+                        const cur = parseFloat(inp.value) || 0.01;
+                        const next = Math.max(0.01, Math.round((cur + dir * step) * 1000) / 1000);
+                        inp.value = String(next);
+                        if (fm.qtyOverrides) fm.qtyOverrides.set(k, next);
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-ghost').forEach((btn) => {
+                    btn.onclick = () => {
+                        const k = btn.getAttribute('data-key');
+                        if (k && typeof fm.toggleGhostPlot === 'function') {
+                            fm.toggleGhostPlot(k);
+                        }
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-copy').forEach((btn) => {
+                    btn.onclick = () => {
+                        const k = btn.getAttribute('data-key');
+                        const item = flt && flt.allByKey ? flt.allByKey.get(k) : null;
+                        const ov = (fm.qtyOverrides && k && fm.qtyOverrides.has(k)) ? fm.qtyOverrides.get(k) : null;
+                        if (item && typeof fm.clonePendingToDraft === 'function') {
+                            fm.clonePendingToDraft(item, ov);
+                        }
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-review').forEach((btn) => {
+                    btn.onclick = (e) => {
+                        e.stopPropagation();
+                        const d = findDiffBySig(btn.getAttribute('data-diff-sig'));
+                        if (d && typeof fm.reviewUpdateOnChart === 'function') fm.reviewUpdateOnChart(d);
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-confirm').forEach((btn) => {
+                    btn.onclick = async (e) => {
+                        e.stopPropagation();
+                        const d = findDiffBySig(btn.getAttribute('data-diff-sig'));
+                        if (!d) return;
+                        btn.disabled = true;
+                        if (d.isExitPrompt && typeof fm.mirrorCloseLinked === 'function') {
+                            fm.mirrorCloseLinked(d);
+                            btn.disabled = false;
+                        } else if (typeof fm.confirmUpdateDirect === 'function') {
+                            await fm.confirmUpdateDirect(d);
+                        }
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-reject').forEach((btn) => {
+                    btn.onclick = async (e) => {
+                        e.stopPropagation();
+                        const d = findDiffBySig(btn.getAttribute('data-diff-sig'));
+                        if (!d || typeof fm.rejectAndUnlink !== 'function') return;
+                        btn.disabled = true;
+                        await fm.rejectAndUnlink(d);
+                    };
+                });
+                slot.querySelectorAll('.tv-bp-flt-unlink-grp').forEach((btn) => {
+                    btn.onclick = async (e) => {
+                        e.stopPropagation();
+                        const accId = btn.getAttribute('data-account');
+                        const tkt = Number(btn.getAttribute('data-ticket'));
+                        if (!accId || !tkt || typeof fm.rejectAndUnlink !== 'function') return;
+                        btn.disabled = true;
+                        await fm.rejectAndUnlink(accId, tkt);
+                    };
+                });
+            }
         }
 
         async loadMt5History(accountId) {
@@ -2302,6 +2730,15 @@
             }
             if (window.MT5API && typeof window.MT5API.onDynamicSlUpdate === 'function') {
                 window.MT5API.onDynamicSlUpdate(() => this.scheduleRefresh('mt5'));
+            }
+            if (window.MT5API && typeof window.MT5API.onFleetMirrorUpdate === 'function') {
+                window.MT5API.onFleetMirrorUpdate(() => this.scheduleRefresh('mt5'));
+            }
+            if (window.MT5API && typeof window.MT5API.onCopierLinksUpdate === 'function') {
+                window.MT5API.onCopierLinksUpdate(() => this.scheduleRefresh('mt5'));
+            }
+            if (window.MT5API && typeof window.MT5API.onAccountUpdate === 'function') {
+                window.MT5API.onAccountUpdate(() => this.scheduleRefresh('mt5'));
             }
             if (window.PaperTrading && typeof window.PaperTrading.onUpdate === 'function') {
                 window.PaperTrading.onUpdate(() => this.scheduleRefresh('paper'));

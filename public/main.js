@@ -884,11 +884,11 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock15')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock16')
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
         Promise.all([
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock15'),
-            window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock15')
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock16'),
+            window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock16')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {
                 window.TVBottomDock.syncTradingControls();

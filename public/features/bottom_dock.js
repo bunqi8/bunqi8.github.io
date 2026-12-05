@@ -643,6 +643,19 @@
 
             if (tab.subBadge) {
                 if (refs.subEl.textContent !== tab.subBadge) refs.subEl.textContent = tab.subBadge;
+                if (String(tab.subBadge).startsWith('⚠')) {
+                    refs.subEl.style.background = 'rgba(245,158,11,0.18)';
+                    refs.subEl.style.color = '#d97706';
+                    refs.subEl.style.padding = '1px 6px';
+                    refs.subEl.style.borderRadius = '999px';
+                    refs.subEl.style.fontWeight = '700';
+                } else {
+                    refs.subEl.style.background = '';
+                    refs.subEl.style.color = '';
+                    refs.subEl.style.padding = '';
+                    refs.subEl.style.borderRadius = '';
+                    refs.subEl.style.fontWeight = '';
+                }
                 refs.subEl.style.display = 'inline-block';
             } else {
                 refs.subEl.style.display = 'none';

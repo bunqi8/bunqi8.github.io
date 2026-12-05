@@ -8762,11 +8762,13 @@
                             hideSl: wantHideSl,
                             hideTp: wantHideTp,
                             dynSlRule: pending.stagedDynRule || null,
-                            linkType: pending.stagedLinkMeta.linkType || 'copied'
+                            linkType: pending.stagedLinkMeta.linkType || 'copied',
+                            isSyncAccept: Boolean(pending.stagedLinkMeta.isSyncUpdate)
                         }).catch(() => {});
                     } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
                         window.TVFleetMirror.markSelfEdited(curOrd.account_id, finalTicket);
                     }
+                    setTimeout(() => { if (window.MT5API && window.MT5API.fetchFleetMirrorSnapshot) window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}); }, 250);
                     if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
                         window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
                     }
@@ -8958,6 +8960,9 @@
 
                 this.logActivity('Position Closed', `Ticket #${curPos.ticket} (${via})`);
                 this.syncNativeChartLines();
+                if (window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                    setTimeout(() => window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}), 250);
+                }
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
 
                 if (this._pendingTargetConfirm === pending) {
@@ -9003,6 +9008,9 @@
                 const elapsed = Date.now() - t0;
                 this.logActivity('Order Cancelled', `Order #${ord.ticket} (${elapsed}ms)`);
                 this.syncNativeChartLines();
+                if (window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                    setTimeout(() => window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}), 250);
+                }
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
 
                 if (this._pendingTargetConfirm === pending) {
@@ -9399,11 +9407,13 @@
                             hideSl: wantHideSl,
                             hideTp: wantHideTp,
                             dynSlRule: pending.stagedDynRule || null,
-                            linkType: pending.stagedLinkMeta.linkType || 'matched'
+                            linkType: pending.stagedLinkMeta.linkType || 'matched',
+                            isSyncAccept: Boolean(pending.stagedLinkMeta.isSyncUpdate)
                         }).catch(() => {});
                     } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
                         window.TVFleetMirror.markSelfEdited(curPos.account_id, curPos.ticket);
                     }
+                    setTimeout(() => { if (window.MT5API && window.MT5API.fetchFleetMirrorSnapshot) window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}); }, 250);
                     if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
                         window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
                     }
@@ -10091,11 +10101,24 @@
                 const effContent = isErr
                     ? `${iconRetrySvg}<span style="margin-left:3px;font-size:10px;font-weight:800;">Retry</span>`
                     : (confirmHtml || confirmSvg);
+                const isSyncLinkBar = Boolean(pending.stagedLinkMeta && (pending.stagedLinkMeta.isSyncUpdate || pending.stagedLinkMeta.isExitPrompt));
+                const rejectLinkBtnHtml = isSyncLinkBar
+                    ? `<button id="tv-target-confirm-reject-unlink" type="button" title="Reject incoming change &amp; unlink this order (stays independent)" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 7px;background:rgba(242,54,69,0.14);color:#f23645;font-size:10px;font-weight:800;display:inline-flex;align-items:center;">Reject &amp; Unlink</button>`
+                    : '';
                 actionsEl.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
-                    ${editBtnHtml}
+                    ${rejectLinkBtnHtml}${editBtnHtml}
                     <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
                 `;
+                const btnRejectUnlink = actionsEl.querySelector('#tv-target-confirm-reject-unlink');
+                if (btnRejectUnlink) {
+                    btnRejectUnlink.onclick = () => {
+                        const accId = (curOrd && curOrd.account_id) || (curPos && curPos.account_id) || (window.MT5API && window.MT5API.activeAccountId);
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.rejectAndUnlink === 'function') {
+                            window.TVFleetMirror.rejectAndUnlink(accId, pending.ticket);
+                        }
+                    };
+                }
             };
 
             const queryBoth = (sel) => bar.querySelector(sel) || actionsEl.querySelector(sel);

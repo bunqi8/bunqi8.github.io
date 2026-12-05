@@ -383,14 +383,122 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
         window.StrategyTesterUI.destroyAll();
         strategyWorks = dockedInTab && detachedFloatingWhileOnOtherTab && redocked;
       }
+      let fleetUiWorks = false;
+      let fleetDebug = null;
+      try {
+        const noLegacyFleetDom = !document.getElementById('tv-fleet-mirror-pill')
+          && !document.getElementById('tv-fleet-mirror-popover')
+          && !document.getElementById('tv-fleet-diff-bar')
+          && (!iframeDoc || !iframeDoc.getElementById('tv-fleet-mirror-pill'));
+        const api = window.MT5API;
+        const fm = window.TVFleetMirror;
+        const ui = window.TradeUIInstance;
+        const bp = window.TVBrokerPanel;
+        if (api && fm && ui && bp) {
+          const prevAccs = api.accounts;
+          const prevActiveId = api.activeAccountId;
+          const prevOrders = api.orders;
+          const prevPositions = api.positions;
+          const prevGroups = api.copierGroups;
+          const prevLinks = api.copierLinks;
+          const prevConnected = api.isConnected;
+          const origDeleteLink = api.deleteCopierLink;
+          const origFetchSnap = api.fetchFleetMirrorSnapshot;
+          let unlinkCalled = false;
+          try {
+            api.isConnected = true;
+            api.activeAccountId = 'acc_a';
+            const ordA = { ticket: 101, account_id: 'acc_a', symbol: 'BTCUSD.m', type: 'BUY LIMIT', lots: 0.1, price: 88000, sl: 85000, tp: 95000 };
+            const ordB = { ticket: 202, account_id: 'acc_b', symbol: 'BTCUSD', type: 'BUY LIMIT', lots: 0.2, price: 88000, sl: 85200, tp: 96000 };
+            const posB = { ticket: 203, account_id: 'acc_b', symbol: 'BTCUSD', type: 'BUY', lots: 0.5, open_price: 87000, current_price: 90000, sl: 84000, tp: 98000 };
+            const ordBOtherSym = { ticket: 204, account_id: 'acc_b', symbol: 'XAUUSD', type: 'SELL LIMIT', lots: 0.1, price: 2700, sl: 2750, tp: 2600 };
+            api.accounts = [
+              { id: 'acc_a', nickname: 'AlphaAcc', connected: true, balance: 10000, equity: 10000, positions: [], orders: [ordA] },
+              { id: 'acc_b', nickname: 'BetaAcc', connected: true, balance: 20000, equity: 20500, positions: [posB], orders: [ordB, ordBOtherSym] }
+            ];
+            api.orders = [ordA];
+            api.positions = [];
+            api.copierGroups = [{
+              group_id: 'grp_ci_1',
+              symbol_canonical: 'BTCUSD',
+              side: 'BUY',
+              latest_snapshot: { entry: 88000, sl: 85200, tp: 96000 },
+              last_changer_by_field: { sl: 'acc_b', tp: 'acc_b' },
+              exited_peers: [],
+              members: [
+                { account_id: 'acc_a', ticket: 101, link_type: 'copied', baseline_lots: 0.1, last_observed: { entry: 88000, sl: 85000, tp: 95000 } },
+                { account_id: 'acc_b', ticket: 202, link_type: 'copied', baseline_lots: 0.2, last_observed: { entry: 88000, sl: 85200, tp: 96000 } }
+              ]
+            }];
+            api.copierLinks = [];
+            api.deleteCopierLink = async (accId, ticket) => {
+              if (String(accId) === 'acc_a' && Number(ticket) === 101) {
+                unlinkCalled = true;
+                api.copierGroups = [];
+                api.copierLinks = [];
+              }
+              return { success: true };
+            };
+            api.fetchFleetMirrorSnapshot = async () => ({ success: true });
+
+            dock.openTab('mt5');
+            bp.subTabs.mt5 = 'orders';
+            bp.renderOrPatch('mt5', true);
+            bp.syncBadgesToDock();
+            const ordHasLinkAndWarn = Boolean(document.querySelector('.tv-bp-ord-row[data-ticket="101"] .tv-bp-flt-review'));
+            const mt5SubBadgeWarn = Boolean(document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-sub')?.textContent?.includes('1'));
+
+            const fleetTabBtn = document.querySelector('.tv-bp-subtab[data-subtab="fleet"]');
+            if (fleetTabBtn) fleetTabBtn.click();
+            const fleetHasDiffBtn = Boolean(document.querySelector('.tv-bp-flt-review'));
+            const fleetHas202 = Boolean(document.querySelector('tr[data-flt-key="acc_b:202"]'));
+            const fleetNoExecuted203 = !document.querySelector('tr[data-flt-key="acc_b:203"]');
+            const fleetNoOtherTicker204 = !document.querySelector('tr[data-flt-key="acc_b:204"]');
+
+            ui.syncNativeChartLines();
+            const copyBtn = document.querySelector('.tv-bp-flt-copy[data-key="acc_b:202"]');
+            if (copyBtn) copyBtn.click();
+            const draftOk = Boolean(ui._draftPendingOrder && ui._draftPendingOrder.copiedFrom && Number(ui._draftPendingOrder.copiedFrom.source_ticket) === 202);
+            if (typeof ui.clearDraftOrderLine === 'function') ui.clearDraftOrderLine();
+
+            const revBtn = document.querySelector('.tv-bp-flt-review');
+            if (revBtn) revBtn.click();
+            const confirmBar = document.getElementById('tv-target-confirm-actions') || iframeDoc?.getElementById('tv-target-confirm-actions');
+            const rejectUnlinkBtn = confirmBar?.querySelector('#tv-target-confirm-reject-unlink');
+            const chartHasReviewReject = Boolean(rejectUnlinkBtn);
+            if (rejectUnlinkBtn) {
+              rejectUnlinkBtn.click();
+              await new Promise((r) => setTimeout(r, 30));
+            }
+            const unlinkedOk = unlinkCalled && (fm.getDiscoveryState()?.counts?.diff || 0) === 0;
+            fleetUiWorks = noLegacyFleetDom && ordHasLinkAndWarn && mt5SubBadgeWarn && fleetHasDiffBtn && fleetHas202 && fleetNoExecuted203 && fleetNoOtherTicker204 && draftOk && chartHasReviewReject && unlinkedOk;
+            fleetDebug = { noLegacyFleetDom, ordHasLinkAndWarn, mt5SubBadgeWarn, fleetHasDiffBtn, fleetHas202, fleetNoExecuted203, fleetNoOtherTicker204, draftOk, chartHasReviewReject, unlinkedOk };
+          } finally {
+            fm.clearAllGhosts();
+            api.accounts = prevAccs;
+            api.activeAccountId = prevActiveId;
+            api.orders = prevOrders;
+            api.positions = prevPositions;
+            api.copierGroups = prevGroups;
+            api.copierLinks = prevLinks;
+            api.isConnected = prevConnected;
+            api.deleteCopierLink = origDeleteLink;
+            api.fetchFleetMirrorSnapshot = origFetchSnap;
+            ui.syncNativeChartLines();
+            bp.subTabs.mt5 = 'positions';
+            bp.renderOrPatch('mt5', true);
+            bp.syncBadgesToDock();
+          }
+        }
+      } catch (err) { fleetDebug = { err: String(err && err.message || err) }; }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, fleetUiWorks, fleetDebug, closedH, isClosedAfter: !dock.isOpen };
     });
-    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
+    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || !dockCheck.fleetUiWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
     }
-    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px liveMinW=${dockCheck.liveTabMinW}px opaqueTh=${dockCheck.opaqueTh} inlineUi=${dockCheck.inlineUiWorks} inPlaceDom=${dockCheck.mt5BtnSameRef && dockCheck.eqElSameRef}`);
+    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px liveMinW=${dockCheck.liveTabMinW}px opaqueTh=${dockCheck.opaqueTh} inlineUi=${dockCheck.inlineUiWorks} fleetUi=${dockCheck.fleetUiWorks} inPlaceDom=${dockCheck.mt5BtnSameRef && dockCheck.eqElSameRef}`);
   }
 
   const metrics = await page.evaluate(async () => {

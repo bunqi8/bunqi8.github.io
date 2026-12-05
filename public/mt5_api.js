@@ -7582,7 +7582,8 @@
                     target_account_id: String(targetAcc),
                     target_ticket: Number(payload.target_ticket),
                     source_account_id: String(payload.source_account_id),
-                    source_ticket: Number(payload.source_ticket)
+                    source_ticket: Number(payload.source_ticket),
+                    is_sync_accept: Boolean(payload.is_sync_accept)
                 };
                 if (ep) {
                     try {
@@ -7600,6 +7601,43 @@
                         const res = await this._fetchOrderWithGistRetry(ep, '/api/copier_link', {
                             method: 'POST',
                             body: JSON.stringify(cleanPayload)
+                        });
+                        const data = await res.json();
+                        if (data && data.success) {
+                            this._handleCopierLinksSnapshot(data);
+                            this.notifyFleetMirrorListeners();
+                        }
+                        return data;
+                    }
+                }
+                return { success: false, error: 'Bridge endpoint offline' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        async ackCopierSync(accountId, ticket, appliedSnapshot = null) {
+            try {
+                const targetAcc = String(accountId || this.activeAccountId || '').trim();
+                const tkt = Number(ticket);
+                if (!targetAcc || !tkt) return { success: false };
+                const ep = this.getEndpointForAccount(targetAcc) || (this.endpoints || []).find(e => e.enabled && e.url);
+                if (ep) {
+                    try {
+                        const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                        if (sock && sock.readyState === WebSocket.OPEN) {
+                            const wsRes = await this.wsRequest(ep.id, { action: 'ack_copier_sync', account_id: targetAcc, ticket: tkt, applied_snapshot: appliedSnapshot }, 4000);
+                            if (wsRes && wsRes.success) {
+                                this._handleCopierLinksSnapshot(wsRes);
+                                this.notifyFleetMirrorListeners();
+                                return wsRes;
+                            }
+                        }
+                    } catch (_) {}
+                    if (ep.url) {
+                        const res = await this._fetchOrderWithGistRetry(ep, '/api/copier_link/ack', {
+                            method: 'POST',
+                            body: JSON.stringify({ account_id: targetAcc, ticket: tkt, applied_snapshot: appliedSnapshot })
                         });
                         const data = await res.json();
                         if (data && data.success) {
