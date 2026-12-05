@@ -28,6 +28,7 @@
             const marks = [];
             const longTasks = [];
             const scriptLoads = [];
+            const loadedScriptSet = new Set();
             const slowFetches = [];
             const inFlightFetches = new Map();
             let fetchSeq = 0;
@@ -70,6 +71,20 @@
                 mark('head:storage_audit', `keys=${localStorage.length} totalKB=${(totalBytes / 1024).toFixed(1)} sw=${swActive}${bigStr ? ' top=[' + bigStr + ']' : ''}`);
             } catch (_) {}
 
+            const getResTimingStr = (fullUrl) => {
+                try {
+                    if (!p || typeof p.getEntriesByName !== 'function' || !fullUrl) return '';
+                    const entries = p.getEntriesByName(fullUrl);
+                    const r = entries && entries.length ? entries[entries.length - 1] : null;
+                    if (!r) return '';
+                    const q = Math.round((r.requestStart || r.startTime) - r.startTime);
+                    const ttfb = Math.round((r.responseStart || r.requestStart || r.startTime) - (r.requestStart || r.startTime));
+                    const dl = Math.round(r.responseEnd - (r.responseStart || r.startTime));
+                    const sz = r.transferSize > 0 ? `${(r.transferSize / 1024).toFixed(1)}KB` : 'cached/cors';
+                    return ` | resDur=${Math.round(r.duration)}ms(q=${q}ms,ttfb=${ttfb}ms,dl=${dl}ms,${sz})`;
+                } catch (_) { return ''; }
+            };
+
             // Capture EVERY <script> completion & error via capture-phase load/error listener
             document.addEventListener('load', (e) => {
                 const el = e && e.target;
@@ -77,11 +92,14 @@
                 const t = nowMs();
                 const dt = Math.round(t - prevScriptMs);
                 prevScriptMs = t;
-                const src = (el.getAttribute('src') || 'inline').split('?')[0];
+                const rawSrc = el.getAttribute('src') || 'inline';
+                const src = rawSrc.split('?')[0];
+                loadedScriptSet.add(src);
                 lastScriptSrc = src;
+                const resInfo = (dt >= 300 || el.src) ? getResTimingStr(el.src) : '';
                 scriptLoads.push({ t: Math.round(t), dt, src, wall: wall() });
-                if (dt >= 80 || /main\.js|trade_ui\.js|mt5_api\.js|mt5_ui\.js|datafeed\.js|watchlist_ui\.js|core\.standalone\.js/i.test(src)) {
-                    console.log(`[BootDebug ${wall()} +${Math.round(t)}ms] script:loaded ${src} (+${dt}ms since prev) | readyState=${document.readyState}`);
+                if (dt >= 80 || /main\.js|trade_ui\.js|mt5_api\.js|mt5_ui\.js|datafeed\.js|watchlist_ui\.js|flight_recorder\.js|duckdb-init\.js|core\.standalone\.js/i.test(src)) {
+                    console.log(`[BootDebug ${wall()} +${Math.round(t)}ms] script:loaded ${src} (+${dt}ms since prev)${dt >= 250 ? resInfo : ''} | readyState=${document.readyState}`);
                 }
             }, true);
 
@@ -154,7 +172,14 @@
                             .map(r => `${String(r.name).split('/').pop().split('?')[0]}=${Math.round(r.duration)}ms`)
                             .join(', ');
                     } catch (_) {}
-                    console.warn(`[BootDebug][STALL_CHECK +${elapsed}ms] Waiting... readyState=${document.readyState} lastMark=${lastMarkName} lastScript=${lastScriptSrc} mainRun=${Boolean(window.__tvMainExecuted)} widgetInit=${Boolean(window.tvWidget)} inflight=[${inflight || 'none'}] slowRes=[${slowRes || 'none'}]`);
+                    let pendingScripts = '';
+                    try {
+                        const pending = Array.from(document.scripts || [])
+                            .map(s => (s.getAttribute('src') || '').split('?')[0])
+                            .filter(s => s && !loadedScriptSet.has(s));
+                        pendingScripts = `pendingScripts=${pending.length}[${pending.slice(0, 4).join(',')}]`;
+                    } catch (_) {}
+                    console.warn(`[BootDebug][STALL_CHECK +${elapsed}ms] Waiting... readyState=${document.readyState} lastMark=${lastMarkName} lastScript=${lastScriptSrc} ${pendingScripts} mainRun=${Boolean(window.__tvMainExecuted)} widgetInit=${Boolean(window.tvWidget)} inflight=[${inflight || 'none'}] slowRes=[${slowRes || 'none'}]`);
                 }
             }, 250);
 
@@ -197,13 +222,14 @@
                         .map(r => ({
                             name: String(r.name).split('?')[0].split('/').slice(-2).join('/'),
                             dur: Math.round(r.duration),
-                            wait: Math.round((r.responseStart || r.startTime) - r.startTime),
+                            q: Math.round((r.requestStart || r.startTime) - r.startTime),
+                            wait: Math.round((r.responseStart || r.requestStart || r.startTime) - (r.requestStart || r.startTime)),
                             dl: Math.round(r.responseEnd - (r.responseStart || r.startTime)),
                             kb: r.transferSize ? +(r.transferSize / 1024).toFixed(1) : 0
                         }))
                         .filter(r => r.dur >= 150)
                         .sort((a, b) => b.dur - a.dur)
-                        .slice(0, 10);
+                        .slice(0, 12);
                 } catch (_) {}
 
                 console.log(`[BootDebug][SUMMARY ${wall()}] reason=${reason} totalNavMs=${totalMs}ms | longTasks=${longTasks.length} | slowFetches=${slowFetches.length}`);
@@ -211,7 +237,7 @@
                     console.log('[BootDebug] Milestones:', marks.map(m => `${m.name}@+${m.t}ms`).join(' -> '));
                 }
                 if (resList.length) {
-                    console.log('[BootDebug] Slowest Resources (>=150ms):', resList.map(r => `${r.name}:${r.dur}ms(ttfb=${r.wait}ms,dl=${r.dl}ms,${r.kb}KB)`).join(' | '));
+                    console.log('[BootDebug] Slowest Resources (>=150ms):', resList.map(r => `${r.name}:${r.dur}ms(q=${r.q}ms,ttfb=${r.wait}ms,dl=${r.dl}ms,${r.kb}KB)`).join(' | '));
                 }
                 if (longTasks.length) {
                     console.log('[BootDebug] Main-Thread LongTasks (>=120ms):', longTasks.map(l => `${l.dur}ms@+${l.start}ms(after=${l.after})`).join(' | '));
