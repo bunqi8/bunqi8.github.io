@@ -1,12 +1,10 @@
 /**
  * Unified Resizable & Pluggable Bottom Dock (Lazy-Loaded Post-Chart-Ready)
  *
- * Tabs:
- *  - MT5 | Fyers | Paper Trading (rendered via TVBrokerPanel with per-broker
- *    separated accounts, independent inspection, real-time PnL/orders, and exits)
- *  - Strategy Tester (preserves full original StrategyTesterUI header & mode UI;
- *    can float/detach freely while switching broker tabs underneath)
- *  - Extensible TVBottomDock.registerTab(...) for future panels
+ * Key guarantees:
+ *  - Persistent tab buttons (never destroyed/rebuilt on badge/live-PnL ticks -> zero click drops)
+ *  - Dedicated in-place live balance/PnL slot directly on the MT5 tab button
+ *  - Preserves StrategyTesterUI native header/mode UI and independent floating popup across tab switches
  */
 (function (window) {
     'use strict';
@@ -17,18 +15,11 @@
     const STRIP_HEIGHT = 34;
     const MIN_HEIGHT = 180;
 
-    function escHtml(s) {
-        return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-    }
-
     class BottomDockManager {
         constructor() {
             this.tabs = new Map();
             this.tabOrder = [];
+            this.tabEls = new Map(); // id -> { btn, titleEl, liveEl, badgeEl, subEl }
             this.activeTabId = 'mt5';
             this.isOpen = false;
             this.isFullscreen = false;
@@ -39,6 +30,7 @@
             this.slots = new Map();
             this._statusObserver = null;
             this._lastLayoutSig = '';
+            this._renderedOrderSig = '';
 
             this.loadState();
             this.injectStyles();
@@ -50,7 +42,7 @@
 
             window.__tvBottomDockActive = true;
             this.applyInitialExistingPanels();
-            this.renderTabs();
+            this.renderTabs(true);
             if (window.TVBrokerPanel && typeof window.TVBrokerPanel.syncBadgesToDock === 'function') {
                 window.TVBrokerPanel.syncBadgesToDock();
             }
@@ -130,10 +122,6 @@
                     box-sizing: border-box;
                     font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
                     box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.06);
-                    transition: height 0.16s cubic-bezier(0.4, 0, 0.2, 1);
-                }
-                body.st-resizing #tv-bottom-dock {
-                    transition: none !important;
                 }
                 #tv-bottom-dock.dock-fullscreen {
                     top: 0 !important;
@@ -182,6 +170,7 @@
                     align-items: flex-end;
                     gap: 3px;
                     overflow-x: auto;
+                    overflow-y: hidden;
                     scrollbar-width: none;
                     flex: 1 1 auto;
                     min-width: 0;
@@ -193,7 +182,7 @@
                     align-items: center;
                     gap: 6px;
                     height: 29px;
-                    padding: 0 13px;
+                    padding: 0 12px;
                     border: 1px solid transparent;
                     border-bottom: none;
                     border-radius: 6px 6px 0 0;
@@ -203,8 +192,19 @@
                     cursor: pointer;
                     white-space: nowrap;
                     flex-shrink: 0;
-                    transition: background 0.12s, color 0.12s;
                     box-sizing: border-box;
+                    touch-action: manipulation;
+                }
+                .tv-dock-tab-live {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 5px;
+                    font-size: 11px;
+                    font-weight: 600;
+                    font-variant-numeric: tabular-nums;
+                    padding-left: 6px;
+                    margin-left: 2px;
+                    border-left: 1px solid rgba(100, 116, 139, 0.25);
                 }
                 .tv-dock-tab-badge {
                     font-size: 10px;
@@ -270,6 +270,7 @@
                     display: none;
                     flex-direction: column;
                     min-height: 0;
+                    min-width: 0;
                     overflow: hidden;
                 }
                 .tv-dock-slot.active {
@@ -293,7 +294,6 @@
                 #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-collapse {
                     display: none !important;
                 }
-                /* Suppress legacy bottom launchers / unslotted old panels */
                 #tv-trade-bottom-launcher,
                 #tv-trade-bottom-panel,
                 #st-launcher-pill {
@@ -365,6 +365,9 @@
                 visible: true,
                 badge: '',
                 subBadge: '',
+                liveText: '',
+                liveColor: '',
+                liveTitle: '',
                 canDetach: false
             }, existing || {}, def);
 
@@ -381,18 +384,37 @@
                 this.bodyEl.appendChild(slot);
                 this.slots.set(def.id, slot);
             }
-            this.renderTabs();
+            this.renderTabs(true);
             if (this.isOpen && this.activeTabId === def.id) {
                 this.mountTab(def.id);
             }
         }
 
+        /**
+         * Updates tab text/badges/live balance completely IN-PLACE without recreating DOM buttons.
+         */
         updateTab(id, patch) {
             const tab = this.tabs.get(id);
             if (!tab) return;
+            const prevVisible = tab.visible;
             Object.assign(tab, patch || {});
-            this.renderTabs();
-            this.updateWindowButtons();
+            if (prevVisible !== tab.visible) {
+                this.renderTabs(false);
+                this.updateWindowButtons();
+            } else {
+                this._patchTabButton(id);
+            }
+        }
+
+        updateTabLiveText(id, { liveText = '', liveColor = '', liveTitle = '', badge = null, subBadge = null } = {}) {
+            const tab = this.tabs.get(id);
+            if (!tab) return;
+            tab.liveText = liveText;
+            tab.liveColor = liveColor;
+            tab.liveTitle = liveTitle;
+            if (badge !== null) tab.badge = badge;
+            if (subBadge !== null) tab.subBadge = subBadge;
+            this._patchTabButton(id);
         }
 
         registerBuiltInTabs() {
@@ -426,7 +448,6 @@
                     const st = window.StrategyTesterUI;
                     if (!st || !st.container) return;
                     if (st.isDetached) {
-                        // Snap floating window back into its dock tab when explicitly clicked/docked
                         st.isDetached = false;
                         st.isCollapsed = false;
                         st.isFullscreen = false;
@@ -502,62 +523,149 @@
                 .filter((t) => t && t.visible);
         }
 
-        renderTabs() {
-            if (!this.tabsEl) return;
+        _createTabButton(tab) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'tv-dock-tab-btn';
+            btn.dataset.dockTab = tab.id;
+
+            const iconSpan = document.createElement('span');
+            iconSpan.style.cssText = 'display:inline-flex;align-items:center;flex-shrink:0;';
+            iconSpan.innerHTML = tab.icon || '';
+
+            const titleEl = document.createElement('span');
+            const liveEl = document.createElement('span');
+            liveEl.className = 'tv-dock-tab-live';
+            liveEl.style.display = 'none';
+
+            const badgeEl = document.createElement('span');
+            badgeEl.className = 'tv-dock-tab-badge';
+            badgeEl.style.display = 'none';
+
+            const subEl = document.createElement('span');
+            subEl.className = 'tv-dock-tab-sub';
+            subEl.style.display = 'none';
+
+            btn.append(iconSpan, titleEl, liveEl, badgeEl, subEl);
+
+            btn.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                const isFloatingStrategy = tab.id === 'strategy' && Boolean(window.StrategyTesterUI && window.StrategyTesterUI.isDetached);
+                const isActive = tab.id === this.activeTabId;
+                if (isFloatingStrategy) {
+                    this.openTab('strategy');
+                } else if (isActive && this.isOpen) {
+                    this.collapse();
+                } else {
+                    this.openTab(tab.id);
+                }
+            });
+
+            btn.addEventListener('mouseenter', () => {
+                const isActive = tab.id === this.activeTabId;
+                if (!(isActive && this.isOpen)) {
+                    btn.style.background = this.getTheme().hoverBg;
+                }
+            });
+            btn.addEventListener('mouseleave', () => {
+                const isActive = tab.id === this.activeTabId;
+                if (!(isActive && this.isOpen)) {
+                    btn.style.background = 'transparent';
+                }
+            });
+
+            this.tabEls.set(tab.id, { btn, titleEl, liveEl, badgeEl, subEl });
+            this._patchTabButton(tab.id);
+            return btn;
+        }
+
+        _patchTabButton(id) {
+            const tab = this.tabs.get(id);
+            const refs = this.tabEls.get(id);
+            if (!tab || !refs) return;
             const theme = this.getTheme();
+            const isActive = id === this.activeTabId;
+
+            refs.btn.style.display = tab.visible ? 'inline-flex' : 'none';
+            refs.btn.classList.toggle('active', isActive);
+            if (tab.liveTitle && refs.btn.title !== tab.liveTitle) {
+                refs.btn.title = tab.liveTitle;
+            }
+
+            if (isActive && this.isOpen) {
+                refs.btn.style.background = theme.panelBg;
+                refs.btn.style.color = theme.accent;
+                refs.btn.style.borderColor = theme.border;
+                refs.btn.style.borderTop = `2px solid ${theme.accent}`;
+                refs.btn.style.borderBottom = 'none';
+            } else if (isActive) {
+                refs.btn.style.background = 'transparent';
+                refs.btn.style.color = theme.text;
+                refs.btn.style.borderColor = 'transparent';
+                refs.btn.style.borderTop = '2px solid transparent';
+                refs.btn.style.borderBottom = `2px solid ${theme.accent}`;
+            } else {
+                refs.btn.style.background = 'transparent';
+                refs.btn.style.color = theme.textMuted;
+                refs.btn.style.borderColor = 'transparent';
+                refs.btn.style.borderTop = '2px solid transparent';
+                refs.btn.style.borderBottom = '2px solid transparent';
+            }
+
+            if (refs.titleEl.textContent !== tab.title) {
+                refs.titleEl.textContent = tab.title;
+            }
+
+            if (tab.liveText) {
+                if (refs.liveEl.textContent !== tab.liveText) refs.liveEl.textContent = tab.liveText;
+                refs.liveEl.style.color = tab.liveColor || theme.text;
+                refs.liveEl.style.display = 'inline-flex';
+            } else {
+                refs.liveEl.style.display = 'none';
+            }
+
+            if (tab.badge) {
+                if (refs.badgeEl.textContent !== tab.badge) refs.badgeEl.textContent = tab.badge;
+                refs.badgeEl.style.background = isActive ? theme.accent : (theme.isDark ? '#2a2e39' : '#131722');
+                refs.badgeEl.style.color = '#ffffff';
+                refs.badgeEl.style.display = 'inline-block';
+            } else {
+                refs.badgeEl.style.display = 'none';
+            }
+
+            if (tab.subBadge) {
+                if (refs.subEl.textContent !== tab.subBadge) refs.subEl.textContent = tab.subBadge;
+                refs.subEl.style.display = 'inline-block';
+            } else {
+                refs.subEl.style.display = 'none';
+            }
+        }
+
+        renderTabs(forceOrder = false) {
+            if (!this.tabsEl) return;
             const visible = this.getVisibleTabs();
             if (!visible.some((t) => t.id === this.activeTabId) && visible.length) {
                 this.activeTabId = visible[0].id;
             }
 
-            this.tabsEl.innerHTML = '';
-            for (const tab of visible) {
-                const isActive = tab.id === this.activeTabId;
-                const isFloatingStrategy = tab.id === 'strategy' && Boolean(window.StrategyTesterUI && window.StrategyTesterUI.isDetached);
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = `tv-dock-tab-btn${isActive ? ' active' : ''}`;
-                btn.dataset.dockTab = tab.id;
-
-                if (isActive && this.isOpen) {
-                    btn.style.background = theme.panelBg;
-                    btn.style.color = theme.accent;
-                    btn.style.borderColor = theme.border;
-                    btn.style.borderTop = `2px solid ${theme.accent}`;
-                } else if (isActive) {
-                    btn.style.background = 'transparent';
-                    btn.style.color = theme.text;
-                    btn.style.borderBottom = `2px solid ${theme.accent}`;
-                } else {
-                    btn.style.background = 'transparent';
-                    btn.style.color = theme.textMuted;
-                }
-
-                const badgeHtml = tab.badge
-                    ? `<span class="tv-dock-tab-badge" style="background:${isActive ? theme.accent : (theme.isDark ? '#2a2e39' : '#131722')};color:#ffffff;">${escHtml(tab.badge)}</span>`
-                    : '';
-                const subHtml = tab.subBadge
-                    ? `<span class="tv-dock-tab-sub">${escHtml(tab.subBadge)}</span>`
-                    : '';
-
-                btn.innerHTML = `${tab.icon || ''}<span>${escHtml(tab.title)}</span>${badgeHtml}${subHtml}`;
-                btn.onmouseenter = () => {
-                    if (!(isActive && this.isOpen)) btn.style.background = theme.hoverBg;
-                };
-                btn.onmouseleave = () => {
-                    if (!(isActive && this.isOpen)) btn.style.background = 'transparent';
-                };
-                btn.onclick = () => {
-                    if (isFloatingStrategy) {
-                        // Clicking Strategy tab when floating re-docks it cleanly into the drawer
-                        this.openTab('strategy');
-                    } else if (isActive && this.isOpen) {
-                        this.collapse();
-                    } else {
-                        this.openTab(tab.id);
+            const orderSig = this.tabOrder.join(',');
+            if (forceOrder || orderSig !== this._renderedOrderSig) {
+                this._renderedOrderSig = orderSig;
+                for (const id of this.tabOrder) {
+                    const tab = this.tabs.get(id);
+                    if (!tab) continue;
+                    let refs = this.tabEls.get(id);
+                    if (!refs) {
+                        this._createTabButton(tab);
+                        refs = this.tabEls.get(id);
                     }
-                };
-                this.tabsEl.appendChild(btn);
+                    if (refs && refs.btn.parentElement !== this.tabsEl) {
+                        this.tabsEl.appendChild(refs.btn);
+                    }
+                }
+            }
+            for (const id of this.tabOrder) {
+                this._patchTabButton(id);
             }
         }
 
@@ -585,14 +693,17 @@
             const tab = this.tabs.get(targetId);
             if (!tab) return;
             if (!tab.visible) tab.visible = true;
+            const wasSame = this.isOpen && this.activeTabId === targetId;
             this.activeTabId = targetId;
             this.isOpen = true;
-            this.applyTheme();
-            this.renderTabs();
-            this.mountTab(targetId);
-            this.updateWindowButtons();
-            this.syncLayout();
-            this.saveState();
+            if (!wasSame) {
+                this.applyTheme();
+                this.renderTabs(false);
+                this.mountTab(targetId);
+                this.updateWindowButtons();
+                this.syncLayout();
+                this.saveState();
+            }
         }
 
         collapse() {
@@ -607,7 +718,7 @@
                 }
             }
             this.applyTheme();
-            this.renderTabs();
+            this.renderTabs(false);
             this.updateWindowButtons();
             this.syncLayout();
             this.saveState();
@@ -786,7 +897,6 @@
             });
 
             if (isVis && isDet) {
-                // Keep Strategy floating smoothly on document.body while allowing any other tab below
                 if (st && st.container && st.container.parentElement !== document.body) {
                     document.body.appendChild(st.container);
                     st.container.style.display = 'flex';

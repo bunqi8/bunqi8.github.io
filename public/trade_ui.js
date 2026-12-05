@@ -2009,11 +2009,7 @@
                         <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${this._escHtml(accDisp.liveTitle)}">
                             <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                             <span>${this._escHtml(accBadgeLabel)}</span>
-                            <span id="tv-native-acc-bal" class="tv-legend-acc-bal ${accDisp.pnlSign === 'neg' ? 'tv-legend-acc-bal-neg' : ''}" style="display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
                             <span style="opacity:0.65;font-size:9px;margin-left:1px;">▾</span>
-                        </button>
-                        <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'tv-legend-exit-btn-active' : ''}" ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
-                            <span>${accDisp.openPosCount > 0 ? `✕ Exit (${accDisp.openPosCount})` : (accDisp.pendingOrderCount > 0 ? `✕ Orders (${accDisp.pendingOrderCount})` : '✕ Exit')}</span>
                         </button>
                     </div>
                     <div id="${this.tooltipId}" class="tv-legend-tooltip"></div>
@@ -2067,7 +2063,6 @@
                                 <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${this._escHtml(accDisp.liveTitle)}">
                                     <span style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                                     <span>${this._escHtml(accBadgeLabel)}</span>
-                                    <span id="tv-native-acc-bal" class="tv-legend-acc-bal ${accDisp.pnlSign === 'neg' ? 'tv-legend-acc-bal-neg' : ''}" style="display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
                                     <span style="opacity:0.65;font-size:8.5px;margin-left:1px;">▾</span>
                                 </button>
                             </div>
@@ -2088,9 +2083,6 @@
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                                         <rect x="3" y="3" width="18" height="18" rx="3" ry="3"/><line x1="15" y1="3" x2="15" y2="21"/>
                                     </svg>
-                                </button>
-                                <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'tv-legend-exit-btn-active' : ''}" ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
-                                    <span>${accDisp.openPosCount > 0 ? `✕ Exit (${accDisp.openPosCount})` : (accDisp.pendingOrderCount > 0 ? `✕ Orders (${accDisp.pendingOrderCount})` : '✕ Exit')}</span>
                                 </button>
                             </div>
                         </div>
@@ -4546,6 +4538,9 @@
                     if (bottomExitBtn.getAttribute('title') !== accDisp.exitAllTitle) bottomExitBtn.setAttribute('title', accDisp.exitAllTitle);
                 }
                 this._refreshExitAllConfirmModal(accDisp);
+                if (window.TVBrokerPanel && typeof window.TVBrokerPanel.onLiveTickOrAccountSync === 'function') {
+                    window.TVBrokerPanel.onLiveTickOrAccountSync(accDisp);
+                }
             } catch (_) {}
         }
 

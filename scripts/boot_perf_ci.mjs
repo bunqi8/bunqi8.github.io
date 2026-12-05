@@ -176,6 +176,15 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       const openH = parseInt(rootEl?.style.height || '0', 10);
       const stripH = stripEl ? stripEl.getBoundingClientRect().height : 0;
       const noRightClutter = !document.getElementById('tv-dock-acc-chip') && !document.getElementById('tv-dock-exit-all');
+      const iframeDoc = document.querySelector('iframe')?.contentDocument;
+      const chartNoExitNoBal = iframeDoc
+        ? (!iframeDoc.getElementById('tv-native-btn-exit-all') && !iframeDoc.getElementById('tv-native-acc-bal'))
+        : true;
+      const mt5BtnBefore = document.querySelector('[data-dock-tab="mt5"]');
+      const eqElBefore = document.querySelector('[data-live="equity"]');
+      if (window.TradeUIInstance) window.TradeUIInstance._syncLiveAccountBalanceElements(iframeDoc);
+      const mt5BtnSameRef = mt5BtnBefore && mt5BtnBefore === document.querySelector('[data-dock-tab="mt5"]');
+      const eqElSameRef = eqElBefore && eqElBefore === document.querySelector('[data-live="equity"]');
       dock.openTab('paper');
       const activePaper = dock.activeTabId;
       dock.registerTab({ id: 'ci_orders', title: 'Orders Probe', order: 50, visible: true });
@@ -194,12 +203,12 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, stripH, noRightClutter, activePaper, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter, chartNoExitNoBal, mt5BtnSameRef, eqElSameRef, activePaper, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
     });
-    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || dockCheck.activePaper !== 'paper' || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
+    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
     }
-    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px stripH=${dockCheck.stripH}px closedH=${dockCheck.closedH}px strategyDetachRedock=${dockCheck.strategyWorks}`);
+    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px stripH=${dockCheck.stripH}px inPlaceDom=${dockCheck.mt5BtnSameRef && dockCheck.eqElSameRef} chartClean=${dockCheck.chartNoExitNoBal} strategyDetachRedock=${dockCheck.strategyWorks}`);
   }
 
   const metrics = await page.evaluate(async () => {
