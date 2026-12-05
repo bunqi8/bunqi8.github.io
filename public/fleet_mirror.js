@@ -888,32 +888,32 @@
                     const pr = effPill.getBoundingClientRect();
                     const ir = effIframe ? effIframe.getBoundingClientRect() : { top: 0, left: 0 };
                     const candTop = Math.max(44, Math.round(ir.top + pr.bottom + 6));
-                    const candLeft = Math.max(12, Math.min(window.innerWidth - 456, Math.round(ir.left + pr.left)));
+                    const candLeft = Math.max(12, Math.min(window.innerWidth - 656, Math.round(ir.left + pr.left)));
                     if (!this._anchorPos || forceAnchor || Math.abs(candLeft - this._anchorPos.left) > 32 || Math.abs(candTop - this._anchorPos.top) > 16) {
                         this._anchorPos = { top: candTop, left: candLeft };
                     }
                 }
             } catch (_) {}
             const topPx = this._anchorPos ? this._anchorPos.top : 54;
-            const leftPx = this._anchorPos ? this._anchorPos.left : Math.max(12, Math.min(360, window.innerWidth - 456));
+            const leftPx = this._anchorPos ? this._anchorPos.left : Math.max(12, Math.min(280, window.innerWidth - 656));
 
             if (pop.style.display !== 'block') pop.style.display = 'block';
             pop.style.position = 'fixed';
             pop.style.top = `${topPx}px`;
             pop.style.left = `${leftPx}px`;
-            pop.style.width = '440px';
+            pop.style.width = '640px';
             pop.style.maxWidth = 'calc(100vw - 24px)';
-            pop.style.maxHeight = 'calc(100vh - 90px)';
+            pop.style.maxHeight = 'calc(100vh - 84px)';
             pop.style.overflowY = 'auto';
             pop.style.zIndex = '100040';
             pop.style.background = bg;
             pop.style.border = `1px solid ${border}`;
-            pop.style.borderRadius = '10px';
-            pop.style.padding = '11px 12px';
-            pop.style.boxShadow = '0 16px 38px rgba(0,0,0,0.42)';
+            pop.style.borderRadius = '12px';
+            pop.style.padding = '14px 16px';
+            pop.style.boxShadow = '0 18px 44px rgba(0,0,0,0.44)';
             pop.style.color = fg;
             pop.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif';
-            pop.style.fontSize = '11.5px';
+            pop.style.fontSize = '12px';
 
             // Avoid wiping focused Qty input while user is editing
             if (document.activeElement && pop.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') {
@@ -951,7 +951,7 @@
 
             const renderGhostBtn = (key, title = 'Plot live Ghost lines on chart') => {
                 const on = this.plottedGhosts.has(key);
-                return `<button type="button" class="tv-fm-ghost-btn" data-key="${this._esc(key)}" title="${this._esc(title)}" style="padding:2px 6px;border-radius:4px;border:1px solid ${on ? '#8b5cf6' : border};background:${on ? 'rgba(139,92,246,0.2)' : 'transparent'};color:${on ? '#a78bfa' : muted};font-size:10px;font-weight:700;cursor:pointer;">${on ? '👁 On' : '👁 Ghost'}</button>`;
+                return `<button type="button" class="tv-fm-ghost-btn" data-key="${this._esc(key)}" title="${this._esc(title)}" style="height:24px;padding:0 8px;border-radius:5px;border:1px solid ${on ? '#8b5cf6' : border};background:${on ? 'rgba(139,92,246,0.2)' : 'transparent'};color:${on ? '#a78bfa' : muted};font-size:10.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">${on ? '👁 On' : '👁 Ghost'}</button>`;
             };
 
             let sectionsHtml = '';
@@ -1038,54 +1038,81 @@
                 </div>`;
             }
 
+            const renderTargetBadges = (t) => {
+                const pills = [];
+                if (t.tp > 0) {
+                    pills.push(`<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.28);color:#10b981;font-size:10px;font-weight:700;">TP ${t.tp.toFixed(dec)}${t.hideTp ? ' 🥷' : ''}</span>`);
+                }
+                if (t.sl > 0) {
+                    pills.push(`<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;background:rgba(242,54,69,0.12);border:1px solid rgba(242,54,69,0.28);color:#ef4444;font-size:10px;font-weight:700;">SL ${t.sl.toFixed(dec)}${t.hideSl ? ' 🥷' : ''}</span>`);
+                }
+                if (t.dynRule && t.dynRule.trigger_price > 0) {
+                    pills.push(`<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:4px;background:rgba(139,92,246,0.14);border:1px solid rgba(139,92,246,0.32);color:#8b5cf6;font-size:10px;font-weight:700;">⚡ Dyn ${this._esc(t.dynRule.timeframe)}m @ ${Number(t.dynRule.trigger_price).toFixed(dec)}</span>`);
+                }
+                return pills.length > 0
+                    ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">${pills.join('')}</div>`
+                    : `<div style="font-size:10px;color:${muted};margin-top:4px;font-style:italic;">No TP / SL / DynSL set</div>`;
+            };
+
             const renderCopyableTradeGroups = (groups, headerColor, headerLabel) => {
                 if (!Array.isArray(groups) || groups.length === 0) return '';
-                return `<div style="margin-bottom:10px;">
-                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:${headerColor};letter-spacing:0.4px;margin-bottom:5px;">${headerLabel}</div>
-                    ${groups.map(g => `
-                        <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:7px 9px;margin-bottom:6px;">
-                            <div style="font-weight:700;font-size:10.5px;color:${muted};margin-bottom:5px;">Account: <strong style="color:${fg};">${this._esc(g.accountLabel)}</strong></div>
-                            ${g.items.map(it => {
-                                const tags = this._formatTargetTags(it.targets, dec);
+                return `<div style="margin-bottom:12px;">
+                    <div style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:${headerColor};letter-spacing:0.45px;margin-bottom:6px;">${headerLabel}</div>
+                    ${groups.map(g => {
+                        const groupKeys = g.items.map(x => x.key);
+                        const allGroupGhost = groupKeys.length > 0 && groupKeys.every(k => this.plottedGhosts.has(k));
+                        return `
+                        <div style="background:${cardBg};border:1px solid ${border};border-radius:9px;padding:9px 11px;margin-bottom:8px;">
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid ${isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)'};">
+                                <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:${muted};">
+                                    <span>Account:</span>
+                                    <strong style="color:${fg};font-size:12px;">${this._esc(g.accountLabel)}</strong>
+                                    <span style="padding:1px 6px;border-radius:10px;background:${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.07)'};color:${fg};font-size:10px;font-weight:700;">${g.items.length}</span>
+                                </div>
+                                ${groupKeys.length > 1 ? `<button type="button" class="tv-fm-ghost-group-btn" data-keys="${this._esc(groupKeys.join(','))}" style="padding:2px 8px;border-radius:4px;border:1px solid ${allGroupGhost ? '#8b5cf6' : border};background:${allGroupGhost ? 'rgba(139,92,246,0.2)' : 'transparent'};color:${allGroupGhost ? '#a78bfa' : muted};font-size:10px;font-weight:700;cursor:pointer;">${allGroupGhost ? '👁 Hide Group' : '👁 Ghost All'}</button>` : ''}
+                            </div>
+                            ${g.items.map((it, idx) => {
                                 const isBuy = it.targets.side === 'BUY';
                                 const typeTxt = it.itemType === 'pending'
                                     ? String(it.targets.orderType || it.targets.side).replace('_', ' ')
                                     : `${it.targets.side} EXEC`;
                                 const syncPill = it.isSyncedToActive
-                                    ? `<span style="padding:1px 5px;border-radius:3px;background:rgba(16,185,129,0.16);color:#10b981;font-size:9.5px;font-weight:800;margin-left:4px;">🔗 Synced ↔ My #${this._esc(String(it.syncedToTicket || ''))}</span>`
+                                    ? `<span style="padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.16);color:#10b981;font-size:10px;font-weight:800;">🔗 Synced ↔ My #${this._esc(String(it.syncedToTicket || ''))}</span>`
                                     : (it.matchedTargetTicket
-                                        ? `<span style="padding:1px 5px;border-radius:3px;background:rgba(139,92,246,0.16);color:#a78bfa;font-size:9.5px;font-weight:800;margin-left:4px;">↔ My #${this._esc(String(it.matchedTargetTicket))}</span>`
+                                        ? `<span style="padding:1px 6px;border-radius:4px;background:rgba(139,92,246,0.16);color:#a78bfa;font-size:10px;font-weight:800;">↔ My #${this._esc(String(it.matchedTargetTicket))}</span>`
                                         : '');
                                 return `
-                                <div style="padding:6px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
-                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                                        <span>
-                                            <span style="padding:1px 4px;border-radius:3px;background:${isBuy ? 'rgba(41,98,255,0.18)' : 'rgba(242,54,69,0.18)'};color:${isBuy ? '#60a5fa' : '#f87171'};font-weight:800;font-size:9.5px;">${this._esc(typeTxt)}</span>
-                                            <strong style="margin-left:4px;">#${it.ticket}</strong>
-                                            <span style="color:${fg};font-weight:700;"> @ ${it.targets.entry.toFixed(dec)}</span>
-                                            <span style="color:${muted};font-size:10px;"> (Src: ${it.targets.lots})</span>
-                                            ${syncPill}
-                                        </span>
-                                        <div style="display:flex;align-items:center;gap:4px;">
-                                            <div style="display:inline-flex;align-items:center;border:1px solid ${border};border-radius:4px;overflow:hidden;height:20px;background:${bg};" title="Draft quantity (defaults to same as ${this._esc(g.accountLabel)}: ${it.targets.lots})">
-                                                <button type="button" class="tv-fm-qty-step" data-key="${this._esc(it.key)}" data-dir="-1" style="width:16px;height:100%;border:none;background:transparent;color:${muted};font-weight:700;cursor:pointer;padding:0;">&minus;</button>
-                                                <input type="number" class="tv-fm-qty-input" data-key="${this._esc(it.key)}" value="${it.scaledLots}" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" style="width:44px;height:100%;border:none;border-left:1px solid ${border};border-right:1px solid ${border};background:transparent;color:${fg};font-size:10.5px;font-weight:700;text-align:center;outline:none;padding:0 2px;font-variant-numeric:tabular-nums;" />
-                                                <button type="button" class="tv-fm-qty-step" data-key="${this._esc(it.key)}" data-dir="1" style="width:16px;height:100%;border:none;background:transparent;color:${muted};font-weight:700;cursor:pointer;padding:0;">+</button>
+                                <div style="padding:8px 0;${idx > 0 ? `border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};` : ''}">
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                                        <div style="min-width:0;flex:1;">
+                                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                                <span style="padding:2px 6px;border-radius:4px;background:${isBuy ? 'rgba(41,98,255,0.16)' : 'rgba(242,54,69,0.16)'};color:${isBuy ? '#3b82f6' : '#ef4444'};font-weight:800;font-size:10px;letter-spacing:0.2px;">${this._esc(typeTxt)}</span>
+                                                <strong style="font-size:12px;">#${it.ticket}</strong>
+                                                <span style="color:${fg};font-weight:800;font-size:12px;font-variant-numeric:tabular-nums;">@ ${it.targets.entry.toFixed(dec)}</span>
+                                                <span style="color:${muted};font-size:10.5px;">Src Qty: <strong>${it.targets.lots}</strong></span>
+                                                ${syncPill}
+                                            </div>
+                                            ${renderTargetBadges(it.targets)}
+                                        </div>
+                                        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                                            <div style="display:inline-flex;align-items:center;border:1px solid ${border};border-radius:5px;overflow:hidden;height:24px;background:${bg};" title="Draft quantity (defaults to same as ${this._esc(g.accountLabel)}: ${it.targets.lots})">
+                                                <button type="button" class="tv-fm-qty-step" data-key="${this._esc(it.key)}" data-dir="-1" style="width:20px;height:100%;border:none;background:transparent;color:${muted};font-weight:800;font-size:12px;cursor:pointer;padding:0;">&minus;</button>
+                                                <input type="number" class="tv-fm-qty-input" data-key="${this._esc(it.key)}" value="${it.scaledLots}" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" style="width:48px;height:100%;border:none;border-left:1px solid ${border};border-right:1px solid ${border};background:transparent;color:${fg};font-size:11px;font-weight:800;text-align:center;outline:none;padding:0 3px;font-variant-numeric:tabular-nums;" />
+                                                <button type="button" class="tv-fm-qty-step" data-key="${this._esc(it.key)}" data-dir="1" style="width:20px;height:100%;border:none;background:transparent;color:${muted};font-weight:800;font-size:12px;cursor:pointer;padding:0;">+</button>
                                             </div>
                                             ${renderGhostBtn(it.key)}
-                                            <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Replicate full trade (Entry, Qty, TP, SL, Stealth, DynSL) as a Draft on chart · confirm ✓ to execute" style="padding:2px 7px;border-radius:4px;border:none;background:#2962ff;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft</button>
+                                            <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Replicate full trade (Entry, Qty, TP, SL, Stealth, DynSL) as a Draft on chart · confirm ✓ to execute" style="height:24px;padding:0 10px;border-radius:5px;border:none;background:#2962ff;color:#fff;font-size:10.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">📝 Draft</button>
                                         </div>
                                     </div>
-                                    ${tags.length > 0 ? `<div style="font-size:10px;color:${muted};margin-top:3px;">${this._esc(tags.join(' · '))}</div>` : ''}
                                 </div>`;
                             }).join('')}
-                        </div>
-                    `).join('')}
+                        </div>`;
+                    }).join('')}
                 </div>`;
             };
 
             // 3. Pending Order Candidates
-            sectionsHtml += renderCopyableTradeGroups(st.pendingGroups, '#60a5fa', `📋 Pending Orders (${st.counts.pending})`);
+            sectionsHtml += renderCopyableTradeGroups(st.pendingGroups, '#3b82f6', `📋 Pending Orders (${st.counts.pending})`);
 
             // 4. Executed Trades (filtered by account / Executed toggle / Synced toggle)
             sectionsHtml += renderCopyableTradeGroups(st.executedGroups, '#10b981', `⚡ Executed Trades (${st.counts.executed})`);
@@ -1100,7 +1127,7 @@
                         : (this.filterSync === 'synced'
                             ? `No trades currently synced/copied to <strong>${this._esc(st.activeAccLabel || 'this account')}</strong> for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.`
                             : `No matching fleet trades found on selected accounts for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.`));
-                sectionsHtml = `<div style="padding:18px 10px;text-align:center;color:${muted};font-size:11px;line-height:1.45;">${emptyHint}</div>`;
+                sectionsHtml = `<div style="padding:24px 12px;text-align:center;color:${muted};font-size:11.5px;line-height:1.5;border:1px dashed ${border};border-radius:8px;">${emptyHint}</div>`;
             }
 
             const presets = [
@@ -1112,7 +1139,7 @@
             ];
             const presetChipsHtml = presets.map(p => {
                 const active = this.lotMode === p.id;
-                return `<button type="button" class="tv-fm-lot-preset" data-mode="${p.id}" style="padding:2px 6px;border-radius:4px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.18)' : 'transparent'};color:${active ? '#60a5fa' : muted};font-size:9.5px;font-weight:700;cursor:pointer;">${p.label}</button>`;
+                return `<button type="button" class="tv-fm-lot-preset" data-mode="${p.id}" style="padding:3px 8px;border-radius:5px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.16)' : 'transparent'};color:${active ? '#3b82f6' : muted};font-size:10.5px;font-weight:700;cursor:pointer;">${p.label}</button>`;
             }).join('');
 
             const avail = st.availableAccounts || [];
@@ -1121,39 +1148,45 @@
             const accChipsHtml = avail.map(a => {
                 const dot = a.isConnected ? '#10b981' : '#9ca3af';
                 const active = a.selected;
-                return `<button type="button" class="tv-fm-flt-acc" data-acc-id="${this._esc(a.accountId)}" title="Toggle ${this._esc(a.accountLabel)} (${a.pendingCount} pend, ${a.executedCount} exec)" style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.16)' : 'transparent'};color:${active ? fg : muted};font-size:9.5px;font-weight:700;cursor:pointer;"><span style="width:5px;height:5px;border-radius:50%;background:${dot};"></span><span>${this._esc(a.accountLabel)}</span><span style="opacity:0.75;">(${a.totalCount})</span></button>`;
+                const zeroMute = (!active || a.totalCount === 0) ? 'opacity:0.78;' : '';
+                return `<button type="button" class="tv-fm-flt-acc" data-acc-id="${this._esc(a.accountId)}" title="Toggle ${this._esc(a.accountLabel)} (${a.pendingCount} pending, ${a.executedCount} executed)" style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:5px;border:1px solid ${active ? '#2962ff' : border};background:${active ? 'rgba(41,98,255,0.14)' : 'transparent'};color:${active ? fg : muted};font-size:10.5px;font-weight:700;cursor:pointer;${zeroMute}"><span style="width:6px;height:6px;border-radius:50%;background:${dot};flex-shrink:0;"></span><span>${this._esc(a.accountLabel)}</span><span style="padding:0 4px;border-radius:8px;background:${a.totalCount > 0 ? 'rgba(41,98,255,0.18)' : (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)')};color:${a.totalCount > 0 ? '#3b82f6' : muted};font-size:9.5px;font-weight:800;">${a.totalCount}</span></button>`;
             }).join('');
-            const chipBtnStyle = (on, accent = '#2962ff') => `padding:2px 6px;border-radius:4px;border:1px solid ${on ? accent : border};background:${on ? `${accent}24` : 'transparent'};color:${on ? fg : muted};font-size:9.5px;font-weight:700;cursor:pointer;`;
+            const chipBtnStyle = (on, accent = '#2962ff') => `padding:3px 8px;border-radius:5px;border:1px solid ${on ? accent : border};background:${on ? `${accent}22` : 'transparent'};color:${on ? fg : muted};font-size:10.5px;font-weight:700;cursor:pointer;`;
 
             pop.innerHTML = `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-                    <div>
-                        <div style="font-weight:800;font-size:12.5px;">Fleet Trades · ${this._esc(st.canonSym || st.symbol)}</div>
-                        <div style="font-size:10px;color:${muted};">Copies full order (Entry, Qty, TP, SL, DynSL) as chart draft</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <div style="font-weight:800;font-size:13.5px;">Fleet Trades · ${this._esc(st.canonSym || st.symbol)}</div>
+                        <span style="padding:2px 8px;border-radius:10px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.32);color:#10b981;font-size:10px;font-weight:800;">Target: ${this._esc(st.activeAccLabel || 'Active')}</span>
                     </div>
-                    <div style="display:flex;align-items:center;gap:5px;">
-                        <button id="tv-fm-refresh-btn" type="button" title="Sync fresh fleet snapshot" style="padding:3px 7px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:10px;font-weight:700;cursor:pointer;">↻</button>
-                        <button id="tv-fm-close-pop" type="button" style="background:none;border:none;color:${muted};font-size:13px;cursor:pointer;padding:0 3px;">✕</button>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        ${this.plottedGhosts.size > 0 ? `<button id="tv-fm-clear-ghosts-btn" type="button" title="Remove all ghost lines from chart" style="padding:3px 8px;border-radius:5px;border:1px solid #8b5cf6;background:rgba(139,92,246,0.14);color:#8b5cf6;font-size:10px;font-weight:800;cursor:pointer;">Clear Ghosts (${this.plottedGhosts.size})</button>` : ''}
+                        <button id="tv-fm-refresh-btn" type="button" title="Sync fresh fleet snapshot" style="padding:4px 8px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:11px;font-weight:700;cursor:pointer;">↻</button>
+                        <button id="tv-fm-close-pop" type="button" style="background:none;border:none;color:${muted};font-size:15px;cursor:pointer;padding:0 4px;">✕</button>
                     </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:4px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid ${border};flex-wrap:wrap;">
-                    <span style="font-size:10px;font-weight:700;color:${muted};margin-right:2px;">Copy Qty:</span>
-                    ${presetChipsHtml}
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid ${border};flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                        <span style="font-size:10.5px;font-weight:700;color:${muted};margin-right:2px;">Copy Qty:</span>
+                        ${presetChipsHtml}
+                    </div>
+                    <span style="font-size:10px;color:${muted};">Full Entry, Qty, TP, SL, Stealth &amp; DynSL replicate to draft</span>
                 </div>
-                <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:6px 8px;margin-bottom:8px;">
-                    <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:5px;">
-                        <span style="font-size:9.5px;font-weight:800;color:${muted};text-transform:uppercase;">Accounts:</span>
+                <div style="background:${cardBg};border:1px solid ${border};border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:7px;">
+                        <span style="font-size:10px;font-weight:800;color:${muted};text-transform:uppercase;min-width:64px;">Accounts:</span>
                         <button type="button" id="tv-fm-flt-acc-all" style="${chipBtnStyle(allAccsOn)}">All</button>
                         <button type="button" id="tv-fm-flt-acc-none" style="${chipBtnStyle(noneAccsOn, '#f23645')}">None</button>
-                        ${accChipsHtml || `<span style="font-size:9.5px;color:${muted};">No other accounts</span>`}
+                        ${accChipsHtml || `<span style="font-size:10px;color:${muted};">No other accounts</span>`}
                     </div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">
-                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                            <span style="font-size:9.5px;font-weight:800;color:${muted};text-transform:uppercase;">Type:</span>
-                            <button type="button" class="tv-fm-flt-type" data-type="pending" style="${chipBtnStyle(this.filterTypes.pending, '#60a5fa')}">Pending (${st.counts.totalPending || 0})</button>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                            <span style="font-size:10px;font-weight:800;color:${muted};text-transform:uppercase;min-width:64px;">Type:</span>
+                            <button type="button" class="tv-fm-flt-type" data-type="pending" style="${chipBtnStyle(this.filterTypes.pending, '#3b82f6')}">Pending (${st.counts.totalPending || 0})</button>
                             <button type="button" class="tv-fm-flt-type" data-type="executed" style="${chipBtnStyle(this.filterTypes.executed, '#10b981')}">Executed (${st.counts.totalExecuted || 0})</button>
                         </div>
-                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                            <span style="font-size:10px;font-weight:800;color:${muted};text-transform:uppercase;margin-right:2px;">Sync:</span>
                             <button type="button" class="tv-fm-flt-sync" data-sync="all" style="${chipBtnStyle(this.filterSync === 'all')}">All</button>
                             <button type="button" class="tv-fm-flt-sync" data-sync="synced" title="Show only trades copied/synced onto ${this._esc(st.activeAccLabel || 'this account')}" style="${chipBtnStyle(this.filterSync === 'synced', '#10b981')}">🔗 Synced (${st.counts.synced || 0})</button>
                             <button type="button" class="tv-fm-flt-sync" data-sync="unsynced" style="${chipBtnStyle(this.filterSync === 'unsynced', '#f59e0b')}">Unsynced</button>
@@ -1241,6 +1274,29 @@
             pop.querySelectorAll('.tv-fm-ghost-btn').forEach(btn => {
                 btn.onclick = () => this.toggleGhostPlot(btn.getAttribute('data-key'));
             });
+            pop.querySelectorAll('.tv-fm-ghost-group-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const keys = String(btn.getAttribute('data-keys') || '').split(',').filter(Boolean);
+                    const allOn = keys.length > 0 && keys.every(k => this.plottedGhosts.has(k));
+                    for (const k of keys) {
+                        if (allOn) this.plottedGhosts.delete(k);
+                        else {
+                            const it = st.allByKey.get(k);
+                            if (it) this.plottedGhosts.set(k, it);
+                        }
+                    }
+                    const uiInst = this._getTradeUI();
+                    if (uiInst) this.syncGhostLines(uiInst);
+                    this.refreshUI();
+                };
+            });
+            const clearGhostsBtn = pop.querySelector('#tv-fm-clear-ghosts-btn');
+            if (clearGhostsBtn) {
+                clearGhostsBtn.onclick = () => {
+                    this.clearAllGhosts();
+                    this.refreshUI();
+                };
+            }
             pop.querySelectorAll('.tv-fm-clone-btn').forEach(btn => {
                 btn.onclick = () => {
                     const key = btn.getAttribute('data-key');
