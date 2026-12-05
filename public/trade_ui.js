@@ -1678,7 +1678,7 @@
                     if (prevStealth) {
                         this._syncHoveredStealthLines(prevStealth, null, iframeDoc);
                     }
-                    if (hadHover && !this._mouseIsDownInChart && !this._isDraggingTargetLine && this.nativeLines && this.nativeLines.size > 1) {
+                    if (hadHover && !this._mouseIsDownInChart && !this._isDraggingTargetLine && (this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0))) {
                         this.syncNativeChartLines();
                     } else {
                         this._refreshOrderGroupHighlight(iframeDoc);
@@ -1702,7 +1702,7 @@
                     }
                 };
                 iframeDoc.addEventListener('wheel', () => {
-                    if (this.nativeLines && this.nativeLines.size > 1) {
+                    if (this._getChartGroupCount() > 1) {
                         this._scheduleLayoutOverlappingLines(160);
                     }
                 }, { passive: true, capture: true });
@@ -4941,10 +4941,13 @@
             const key = String(ticket ?? '');
             if (!key) return resolveSlot(0);
 
-            // Evict closed tickets only when active positions are tracked
-            if (this.nativeLines && this.nativeLines.size > 0) {
+            // Evict closed tickets across both executed positions and pending orders
+            if ((this.nativeLines && this.nativeLines.size > 0) || (this.nativeOrderLines && this.nativeOrderLines.size > 0)) {
                 for (const k of Array.from(this._orderGroupColorMap.keys())) {
-                    if (!this.nativeLines.has(Number(k)) && !this.nativeLines.has(k)) {
+                    const numK = Number(k);
+                    const inPos = this.nativeLines && (this.nativeLines.has(numK) || this.nativeLines.has(k));
+                    const inOrd = this.nativeOrderLines && (this.nativeOrderLines.has(numK) || this.nativeOrderLines.has(k));
+                    if (!inPos && !inOrd) {
                         this._orderGroupColorMap.delete(k);
                     }
                 }
@@ -5346,7 +5349,8 @@
                     this._hideLineHoverProjection();
                     return;
                 }
-                if (!this.nativeLines || this.nativeLines.size === 0 || !this._isMainChartCanvasTarget(e.target)) {
+                const hasAnyOrders = Boolean((this.nativeLines && this.nativeLines.size > 0) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
+                if (!hasAnyOrders || !this._isMainChartCanvasTarget(e.target)) {
                     const prevStealth = this._hoveredStealthTarget;
                     this._hoveredLineTarget = null;
                     this._hoveredStealthTarget = null;
@@ -11514,13 +11518,27 @@
                 String(this._pendingTargetConfirm.ticket) === String(ord.ticket)
             );
             const ordLike = this._asPositionLikeForOrd(ord);
+            const isHovered = this._hoveredOrderTicket != null && String(ord.ticket) === String(this._hoveredOrderTicket);
             const ordTag = this._getOrderTicketTag(ord);
             let ordText;
             if (!ord.isDraft) {
                 const shortKind = baseTxt.replace(/\bLIMIT\b/i, 'LMT').replace(/\bSTOP\b/i, 'STP');
-                const prot = this._getOrderProtectionTag(ordLike);
-                const stealthMark = (Number(ord.tp) > 0 && ord.hide_tp) || (Number(ord.sl) > 0 && ord.hide_sl) ? '🥷' : '';
-                ordText = `⏳ ${ordTag}${shortKind}${prot ? ` · ${prot}` : ''}${stealthMark}`;
+                if (isHovered || isEditingPendPx) {
+                    const targetParts = [];
+                    if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
+                    if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
+                    const dynR = this._getDynamicSlRuleForPos(ordLike);
+                    if (dynR && Number(dynR.trigger_price) > 0) {
+                        targetParts.push(`⚡Dyn ${Number(dynR.trigger_price).toFixed(dec)}`);
+                    }
+                    ordText = targetParts.length > 0
+                        ? `⏳ ${ordTag}${shortKind} · ${targetParts.join(' · ')}`
+                        : `⏳ ${ordTag}${shortKind}`;
+                } else {
+                    const prot = this._getOrderProtectionTag(ordLike);
+                    const stealthMark = (Number(ord.tp) > 0 && ord.hide_tp) || (Number(ord.sl) > 0 && ord.hide_sl) ? '🥷' : '';
+                    ordText = `⏳ ${ordTag}${shortKind}${prot ? ` · ${prot}` : ''}${stealthMark}`;
+                }
             } else {
                 const targetParts = [];
                 if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
