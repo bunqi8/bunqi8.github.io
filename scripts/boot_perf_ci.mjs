@@ -278,7 +278,60 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 }
               }
             }
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
+            let hoverScaleOk = false;
+            try {
+              for (let w = 0; w < 10 && !window.TVHoverPriceScale; w++) {
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              const hps = window.TVHoverPriceScale;
+              if (hps) {
+                // Verify exact price-scale expansion math (linear, log, inverted, already-visible no-op)
+                const noOp = hps.computeExpandedPriceRange({ from: 80000, to: 100000 }, [85000, 95000], 500, false) === null;
+                const linExp = hps.computeExpandedPriceRange({ from: 43000, to: 45000 }, [39000, 44000, 52000], 500, false);
+                const linOk = Boolean(linExp && linExp.from < 39000 && linExp.to > 52000);
+                const asymExp = hps.computeExpandedPriceRange({ from: 43000, to: 44000 }, [43100, 43500, 54000], 500, false);
+                const asymPadOk = Boolean(asymExp && asymExp.to > 54000 && (43100 - asymExp.from) / (asymExp.to - asymExp.from) >= 0.06);
+                const logExp = hps.computeExpandedPriceRange({ from: 100, to: 200 }, [80, 150, 400], 500, true);
+                const logOk = Boolean(logExp && logExp.from < 80 && logExp.to > 400);
+                const invExp = hps.computeExpandedPriceRange({ from: 45000, to: 43000 }, [39000, 52000], 500, false);
+                const invOk = Boolean(invExp && invExp.from > 52000 && invExp.to < 39000);
+
+                // If chart has bars loaded, also test live psApi hover expansion & restore without changing timeScale
+                let liveChartScaleOk = true;
+                const chart = window.tvWidget?.activeChart ? window.tvWidget.activeChart() : window.tvWidget?.chart?.();
+                const pane = chart && typeof chart.getPanes === 'function' ? chart.getPanes()[0] : null;
+                const psApi = pane && (pane.getMainSourcePriceScale?.() || pane.getRightPriceScales?.()[0]);
+                await new Promise((r) => setTimeout(r, 260));
+                const initVr = psApi?.getVisiblePriceRange?.();
+                const initTr = chart?.getVisibleRange?.();
+                if (chart && psApi && initVr && Number.isFinite(initVr.from) && Number.isFinite(initVr.to) && initTr && paperPos?.ticket) {
+                  const farTp = Math.round(initVr.to * 1.8);
+                  const farSl = Math.round(initVr.from * 0.45);
+                  window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: farSl, tp: farTp });
+                  ui.syncNativeChartLines();
+                  await new Promise((r) => setTimeout(r, 40));
+                  const row2 = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`);
+                  if (row2) {
+                    row2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+                    await new Promise((r) => setTimeout(r, 380));
+                    const expVr = psApi.getVisiblePriceRange();
+                    const expTr = chart.getVisibleRange();
+                    const expandedBoth = expVr && expVr.from <= farSl && expVr.to >= farTp;
+                    const timeUnchanged = expTr && Math.abs(expTr.from - initTr.from) < 1 && Math.abs(expTr.to - initTr.to) < 1;
+                    const row2Leave = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`) || row2;
+                    row2Leave.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+                    await new Promise((r) => setTimeout(r, 360));
+                    const rstVr = psApi.getVisiblePriceRange();
+                    const initSpan = Math.max(1, initVr.to - initVr.from);
+                    const rstSpan = rstVr ? (rstVr.to - rstVr.from) : 0;
+                    const restoredOk = rstSpan > 0 && Math.abs(rstSpan - initSpan) / initSpan < 0.08;
+                    liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && restoredOk);
+                  }
+                }
+                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk;
+              }
+            } catch (_) {}
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();

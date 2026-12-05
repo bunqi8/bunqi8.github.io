@@ -418,7 +418,7 @@
             }
             const parsed = ticketOrNull == null ? null : ((Number.isFinite(Number(ticketOrNull)) && String(Number(ticketOrNull)) === String(ticketOrNull)) ? Number(ticketOrNull) : ticketOrNull);
             const iframeDoc = typeof ui._resolveIframeDoc === 'function' ? ui._resolveIframeDoc(null) : (document.querySelector('iframe')?.contentDocument || null);
-            if (typeof ui._applyChartHoverState === 'function' && (ui._getChartGroupCount() > 1 || (ui.nativeOrderLines && ui.nativeOrderLines.size > 0))) {
+            if (typeof ui._applyChartHoverState === 'function' && (ui._getChartGroupCount() >= 1 || (ui.nativeOrderLines && ui.nativeOrderLines.size > 0))) {
                 ui._applyChartHoverState(parsed, null, iframeDoc);
             } else {
                 ui._hoveredOrderTicket = parsed;

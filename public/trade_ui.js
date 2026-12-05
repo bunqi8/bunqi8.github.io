@@ -59,6 +59,8 @@
             this.tooltipId = 'tv-native-chart-tooltip';
             this.overlayContainerId = 'tv-chart-positions-overlay';
             this._focusedOrderTicket = null;
+            this._hoverScaleState = null;
+            this._bracketMicrotaskPending = false;
             this._knownPositionTickets = new Set();
             this._knownPositionSymbol = '';
             this._nearestTargetKeys = new Set();
@@ -1762,7 +1764,10 @@
                         }, 60);
                     }
                 };
-                iframeDoc.addEventListener('wheel', () => {
+                iframeDoc.addEventListener('wheel', (e) => {
+                    if (e && !this._isMainChartCanvasTarget(e.target) && window.TVHoverPriceScale) {
+                        window.TVHoverPriceScale.markUserOverride(this);
+                    }
                     if (this._getChartGroupCount() > 1) {
                         this._scheduleLayoutOverlappingLines(160);
                     }
@@ -1771,6 +1776,9 @@
                     this._mouseIsDownInChart = true;
                     this._clearOrderHoverDwell();
                     this._pendingLineClick = null;
+                    if (e && !this._isMainChartCanvasTarget(e.target) && window.TVHoverPriceScale) {
+                        window.TVHoverPriceScale.markUserOverride(this);
+                    }
                     if (e && e.altKey && e.button === 0 && this._isMainChartCanvasTarget(e.target)) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -4127,6 +4135,8 @@
                 this._knownPositionSymbol = symKey;
                 this._knownPositionTickets = new Set();
                 this._focusedOrderTicket = null;
+            this._hoverScaleState = null;
+            this._bracketMicrotaskPending = false;
             }
 
             const ordered = this._sortPositionsChronologically(symPositions);
@@ -4142,6 +4152,8 @@
 
             if (ordered.length === 0) {
                 this._focusedOrderTicket = null;
+            this._hoverScaleState = null;
+            this._bracketMicrotaskPending = false;
             } else if (this._focusedOrderTicket == null || !activeIds.has(String(this._focusedOrderTicket))) {
                 this._focusedOrderTicket = ordered[ordered.length - 1].ticket;
             }
@@ -5707,7 +5719,13 @@
                                     const la = this._tvLineAdapter;
                                     if (la && Number.isFinite(la._tvGroupOpacity) && la._tvGroupOpacity <= 0.01) return;
                                 } catch (_) {}
-                                return origDraw.apply(this, arguments);
+                                const res = origDraw.apply(this, arguments);
+                                try {
+                                    if (window.TVHoverPriceScale && this._tvGroupMgr && this._tvLineAdapter) {
+                                        window.TVHoverPriceScale.onDrawFrame(this._tvGroupMgr, this._tvLineAdapter);
+                                    }
+                                } catch (_) {}
+                                return res;
                             };
                         }
                         if (!r._tvPatchedDrawBodyText) {
@@ -6095,7 +6113,7 @@
             return Boolean(posLike && (posLike.isDraft || String(posLike.ticket) === '__DRAFT__'));
         }
 
-        _applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc = null) {
+        _applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc = null, foundAdapter = null) {
             const prevStealthTarget = this._hoveredStealthTarget;
             const stealthChanged = (
                 String(prevStealthTarget ? prevStealthTarget.ticket : '') !== String(foundStealthTarget ? foundStealthTarget.ticket : '') ||
@@ -6109,6 +6127,20 @@
             const trackHover = Boolean(this._getChartGroupCount() >= 1);
             if (trackHover) {
                 if (this._hoveredOrderTicket !== foundTicket) {
+                    let origRect = null;
+                    if (foundTicket != null && foundAdapter) {
+                        const hm = this._getLineCanvasHitMetrics(foundAdapter);
+                        if (hm && hm.cache && Number.isFinite(hm.cache.left) && Number.isFinite(hm.cache.right) && Number.isFinite(hm.cache.top) && Number.isFinite(hm.cache.bottom)) {
+                            origRect = {
+                                adapter: foundAdapter,
+                                left: hm.cache.left,
+                                right: hm.cache.right,
+                                top: hm.cache.top,
+                                bottom: hm.cache.bottom,
+                                centerY: Number.isFinite(hm.y) ? hm.y : (hm.cache.top + hm.cache.bottom) / 2,
+                            };
+                        }
+                    }
                     this._hoveredOrderTicket = foundTicket;
                     if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
                         this.syncNativeChartLines();
@@ -6116,11 +6148,14 @@
                         this._refreshOrderGroupHighlight(iframeDoc);
                     }
                     this._layoutOverlappingChartLines();
+                    if (window.TVHoverPriceScale) window.TVHoverPriceScale.sync(this, foundTicket, origRect);
                 } else if (foundTicket != null) {
                     this._renderOrderGroupBracket(iframeDoc, foundTicket);
                 }
             } else if (foundStealthTarget != null) {
                 this._renderOrderGroupBracket(iframeDoc, foundStealthTarget.ticket);
+            } else if (window.TVHoverPriceScale && this._hoverScaleState && this._hoverScaleState.isExpanded) {
+                window.TVHoverPriceScale.sync(this, null, null);
             }
         }
 
@@ -6143,6 +6178,7 @@
                 const localX = e.clientX - rect.left;
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
+                let foundAdapter = null;
                 let hoverSource = null;
                 let hoveredQtyTarget = null;
                 let foundStealthTarget = null;
@@ -6189,6 +6225,7 @@
                     if (tpHit.inPill || slHit.inPill || dynSlHit.inPill || posHit.inPill || tpArmHit.inPill || slArmHit.inPill) {
                         foundTicket = ticket;
                         hoverSource = 'pill';
+                        foundAdapter = posHit.inPill ? entryAdapter : (tpHit.inPill ? data.tpLine : (slHit.inPill ? data.slLine : (dynSlHit.inPill ? data.dynSlLine : (tpArmHit.inPill ? data.tpArmLine : data.slArmLine))));
                     }
                     if (!foundStealthTarget && posLike) {
                         if (tpHit.inPill || tpArmHit.inPill) {
@@ -6214,6 +6251,21 @@
                         break;
                     }
                     if (foundTicket !== null) break;
+                }
+
+                // Keep hover latched while mouse sits inside original pill bounds if scale expansion moved the pill away
+                if (foundTicket == null && activeHoverTicket != null && this._hoverScaleState && this._hoverScaleState.isExpanded && String(this._hoverScaleState.ticket) === activeHoverTicket && this._hoverScaleState.hoverOrigRect) {
+                    const hr = this._hoverScaleState.hoverOrigRect;
+                    const pad = 6;
+                    if (localX >= hr.left - pad && localX <= hr.right + pad && localY >= hr.top - pad && localY <= hr.bottom + pad) {
+                        const curM = hr.adapter ? this._getLineCanvasHitMetrics(hr.adapter) : null;
+                        const curY = curM && Number.isFinite(curM.y) ? curM.y : NaN;
+                        if (!Number.isFinite(curY) || Math.abs(curY - hr.centerY) > 6) {
+                            foundTicket = this._hoveredOrderTicket;
+                            hoverSource = 'pill';
+                            foundAdapter = hr.adapter;
+                        }
+                    }
                 }
 
                 // Line hover disabled: only card-pill hover (Pass 1) or double-click / panel row hover triggers detail focus
@@ -6256,11 +6308,11 @@
                 if (foundTicket == null && foundStealthTarget == null) {
                     this._clearOrderHoverDwell();
                     if (curTicketStr !== '' || curStealthKey !== '') {
-                        this._applyChartHoverState(null, null, iframeDoc);
+                        this._applyChartHoverState(null, null, iframeDoc, null);
                     }
                 } else if (curTicketStr === nextTicketStr && (curTicketStr !== '' || curStealthKey === nextStealthKey)) {
                     this._clearOrderHoverDwell();
-                    this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc);
+                    this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc, foundAdapter);
                 } else {
                     const effSource = hoverSource || 'pill';
                     const dwellMs = 150;
@@ -6277,6 +6329,7 @@
                         this._clearOrderHoverDwell();
                         const snapTicket = foundTicket;
                         const snapStealth = foundStealthTarget;
+                        const snapAdapter = foundAdapter;
                         this._orderHoverPending = {
                             ticketStr: nextTicketStr,
                             stealthKey: nextStealthKey,
@@ -6290,7 +6343,7 @@
                             if (!this.isMouseOverChart || this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) {
                                 return;
                             }
-                            this._applyChartHoverState(snapTicket, snapStealth, iframeDoc);
+                            this._applyChartHoverState(snapTicket, snapStealth, iframeDoc, snapAdapter);
                         }, dwellMs);
                     }
                 }
@@ -13272,6 +13325,8 @@
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;
             this._draggingTargetTicket = null;
+            if (window.TVHoverPriceScale) window.TVHoverPriceScale.cancel(this);
+            this._hoverScaleState = null;
             this._hoveredOrderTicket = null;
             this._hoveredLineTarget = null;
             this._hoveredStealthTarget = null;
