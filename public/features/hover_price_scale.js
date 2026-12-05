@@ -866,22 +866,63 @@
         } catch (_) {}
     }
 
-    function buildRoundRectPath(ctx, x, y, w, h, radii) {
+    function resolveCardCornerSpec(r, h) {
+        const la = r && r._tvLineAdapter;
+        let role = la && la._tvCardRole;
+        if (!role && la) {
+            if (la._tvIsEntryLine || typeof r._drawCloseButton === 'function' || typeof r._drawReverseButton === 'function') {
+                role = 'main';
+            } else {
+                const txt = String((r._adapter && typeof r._adapter.getText === 'function' && r._adapter.getText()) || '').toUpperCase();
+                if (txt.includes('SL') || txt.includes('DYN')) role = 'sl';
+                else if (txt.includes('TP')) role = 'tp';
+            }
+        }
+        if (role === 'tp') {
+            return { style: 'chamfer', size: Math.min(5, Math.max(3.5, Math.floor((h - 2) * 0.3))) };
+        }
+        if (role === 'sl') {
+            return { style: 'stepped', size: Math.min(4, Math.max(2.5, Math.floor(h * 0.2))) };
+        }
+        return { style: 'capsule', size: Math.max(4, Math.floor((h - 1) / 2)) };
+    }
+
+    function buildStyledCardPath(ctx, x, y, w, h, style, radii) {
         const [tl, tr, br, bl] = radii;
         ctx.beginPath();
         ctx.moveTo(x + tl, y);
         ctx.lineTo(x + w - tr, y);
-        if (tr > 0) ctx.arcTo(x + w, y, x + w, y + tr, tr);
-        else ctx.lineTo(x + w, y);
+        if (tr > 0) {
+            if (style === 'chamfer') ctx.lineTo(x + w, y + tr);
+            else if (style === 'stepped') { ctx.lineTo(x + w - tr, y + tr); ctx.lineTo(x + w, y + tr); }
+            else ctx.arcTo(x + w, y, x + w, y + tr, tr);
+        } else {
+            ctx.lineTo(x + w, y);
+        }
         ctx.lineTo(x + w, y + h - br);
-        if (br > 0) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
-        else ctx.lineTo(x + w, y + h);
+        if (br > 0) {
+            if (style === 'chamfer') ctx.lineTo(x + w - br, y + h);
+            else if (style === 'stepped') { ctx.lineTo(x + w - br, y + h - br); ctx.lineTo(x + w - br, y + h); }
+            else ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+        } else {
+            ctx.lineTo(x + w, y + h);
+        }
         ctx.lineTo(x + bl, y + h);
-        if (bl > 0) ctx.arcTo(x, y + h, x, y + h - bl, bl);
-        else ctx.lineTo(x, y + h);
+        if (bl > 0) {
+            if (style === 'chamfer') ctx.lineTo(x, y + h - bl);
+            else if (style === 'stepped') { ctx.lineTo(x + bl, y + h - bl); ctx.lineTo(x, y + h - bl); }
+            else ctx.arcTo(x, y + h, x, y + h - bl, bl);
+        } else {
+            ctx.lineTo(x, y + h);
+        }
         ctx.lineTo(x, y + tl);
-        if (tl > 0) ctx.arcTo(x, y, x + tl, y, tl);
-        else ctx.lineTo(x, y);
+        if (tl > 0) {
+            if (style === 'chamfer') ctx.lineTo(x + tl, y);
+            else if (style === 'stepped') { ctx.lineTo(x + tl, y + tl); ctx.lineTo(x + tl, y); }
+            else ctx.arcTo(x, y, x + tl, y, tl);
+        } else {
+            ctx.lineTo(x, y);
+        }
         ctx.closePath();
     }
 
@@ -890,7 +931,7 @@
         const c = (r && r._cache) || {};
         const isFirst = !Number.isFinite(c.left) || Math.abs(x - c.left) <= 1;
         const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
-        const rad = Math.min(Math.floor((h - 1) / 2), h <= 16 ? 4 : 5);
+        const { style, size: rad } = resolveCardCornerSpec(r, h);
         const tl = isFirst ? rad : 0;
         const bl = isFirst ? rad : 0;
         const tr = isLast ? rad : 0;
@@ -902,25 +943,25 @@
         ctx.save();
         if (fill) {
             ctx.fillStyle = fill;
-            buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+            buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
             ctx.fill();
         }
         if (blocked) {
             ctx.fillStyle = 'rgba(140, 140, 140, 0.75)';
-            buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+            buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
             ctx.fill();
         }
         if (stroke) {
             ctx.strokeStyle = stroke;
             ctx.lineWidth = 1;
             if (isFirst) {
-                buildRoundRectPath(ctx, bx, by, bw, bh, [tl, tr, br, bl]);
+                buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
                 ctx.stroke();
             } else {
                 ctx.beginPath();
                 ctx.rect(x, y - 0.5, w + 1, h + 1);
                 ctx.clip();
-                buildRoundRectPath(ctx, x - 0.5, by, w, bh, [0, tr, br, 0]);
+                buildStyledCardPath(ctx, x - 0.5, by, w, bh, style, [0, tr, br, 0]);
                 ctx.stroke();
             }
         }
@@ -984,9 +1025,9 @@
                 const h = this._height();
                 const c = this._cache || {};
                 const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
-                const rad = Math.min(Math.floor((h - 1) / 2), h <= 16 ? 4 : 5);
+                const { style, size: rad } = resolveCardCornerSpec(this, h);
                 ctx.save();
-                buildRoundRectPath(ctx, x, y + 0.5, w - (isLast ? 0.5 : 0), h - 1, [0, isLast ? rad : 0, isLast ? rad : 0, 0]);
+                buildStyledCardPath(ctx, x, y + 0.5, w - (isLast ? 0.5 : 0), h - 1, style, [0, isLast ? rad : 0, isLast ? rad : 0, 0]);
                 ctx.clip();
                 origRev.call(this, ctx, x, y);
                 ctx.restore();

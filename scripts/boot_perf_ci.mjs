@@ -480,15 +480,17 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 let roundedCardOk = false;
                 try {
                   let arcCount = 0;
+                  let lineCount = 0;
                   const fakeCtx = {
                     save: () => {}, restore: () => {}, beginPath: () => {}, closePath: () => {},
-                    moveTo: () => {}, lineTo: () => {}, rect: () => {}, clip: () => {},
+                    moveTo: () => {}, lineTo: () => { lineCount++; }, rect: () => {}, clip: () => {},
                     fill: () => {}, stroke: () => {}, fillRect: () => {}, strokeRect: () => {},
                     arcTo: () => { arcCount++; },
                   };
-                  const makeFakeRenderer = (hasCancel, hasClose) => ({
+                  const makeFakeRenderer = (role, hasCancel, hasClose) => ({
+                    _tvLineAdapter: { _tvCardRole: role },
                     _cache: { left: 100, right: 220 },
-                    _height: () => 20,
+                    _height: () => (role === 'main' ? 20 : 16),
                     _bodyWidth: () => 80,
                     _quantityWidth: () => 20,
                     _cancelButtonWidth: () => 20,
@@ -505,19 +507,28 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     ...(hasCancel ? { _drawCancelButton: () => {} } : {}),
                     ...(hasClose ? { _drawCloseButton: () => {} } : {}),
                   });
-                  const ordR = makeFakeRenderer(true, false);
-                  const posR = makeFakeRenderer(false, true);
-                  hps.patchRoundedCardRenderer(ordR);
-                  hps.patchRoundedCardRenderer(posR);
-                  ordR._drawBody(fakeCtx, 100, 50);
-                  const ordBodyArcs = arcCount; // 2 left corners * (fill + stroke) = 4
-                  ordR._drawQuantity(fakeCtx, 180, 50);
-                  const ordQtyArcs = arcCount; // middle segment adds 0 arcs
-                  ordR._drawCancelButton(fakeCtx, 200, 50);
-                  const ordCancelArcs = arcCount; // 2 right corners * (fill + stroke) = 4 more
-                  posR._drawBody(fakeCtx, 100, 90);
-                  posR._drawCloseButton(fakeCtx, 200, 90);
-                  roundedCardOk = ordR._tvPatchedRoundedCard && posR._tvPatchedRoundedCard && ordBodyArcs === 4 && ordQtyArcs === 4 && ordCancelArcs === 8 && arcCount === 16;
+                  const mainR = makeFakeRenderer('main', false, true);
+                  const tpR = makeFakeRenderer('tp', true, false);
+                  const slR = makeFakeRenderer('sl', true, false);
+                  hps.patchRoundedCardRenderer(mainR);
+                  hps.patchRoundedCardRenderer(tpR);
+                  hps.patchRoundedCardRenderer(slR);
+                  // Main order -> capsule uses arcTo on outer corners
+                  mainR._drawBody(fakeCtx, 100, 50);
+                  mainR._drawQuantity(fakeCtx, 180, 50);
+                  mainR._drawCloseButton(fakeCtx, 200, 50);
+                  const mainArcs = arcCount;
+                  // TP -> 45-deg chamfer uses straight lineTo (0 arcTo calls)
+                  arcCount = 0; lineCount = 0;
+                  tpR._drawBody(fakeCtx, 100, 80);
+                  tpR._drawCancelButton(fakeCtx, 200, 80);
+                  const tpOk = arcCount === 0 && lineCount > 12;
+                  // SL -> stepped corners use extra orthogonal lineTo points (more segments than chamfer, 0 arcTo calls)
+                  arcCount = 0; lineCount = 0;
+                  slR._drawBody(fakeCtx, 100, 110);
+                  slR._drawCancelButton(fakeCtx, 200, 110);
+                  const slOk = arcCount === 0 && lineCount > 20;
+                  roundedCardOk = mainR._tvPatchedRoundedCard && tpR._tvPatchedRoundedCard && slR._tvPatchedRoundedCard && mainArcs === 8 && tpOk && slOk;
                 } catch (_) {}
                 hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && roundedCardOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }

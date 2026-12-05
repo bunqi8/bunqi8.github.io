@@ -5714,9 +5714,10 @@
             return this._getOrderGroupTheme(ticket).color;
         }
 
-        _patchLineOrderIdCanvasRenderer(adapter, ticket, opacity = null) {
+        _patchLineOrderIdCanvasRenderer(adapter, ticket, opacity = null, role = null) {
             if (!adapter) return false;
             adapter._tvGroupTicket = ticket;
+            if (role) adapter._tvCardRole = role;
             if (opacity != null && Number.isFinite(Number(opacity))) {
                 adapter._tvGroupOpacity = Number(opacity);
             } else if (!Number.isFinite(adapter._tvGroupOpacity)) {
@@ -6517,7 +6518,7 @@
                         if (data.posLine) {
                             if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
                             this._stylePositionLine(data.posLine, isBuy, opacity);
-                            this._patchLineOrderIdCanvasRenderer(data.posLine, ticket, opacity);
+                            this._patchLineOrderIdCanvasRenderer(data.posLine, ticket, opacity, 'main');
                             this._forceLineRedraw(data.posLine);
                         }
                         if (data.line && !isDraft) {
@@ -6531,7 +6532,7 @@
                                     ? (isBuy ? 'rgba(30, 58, 138, 0.42)' : 'rgba(127, 29, 29, 0.42)')
                                     : (isBuy ? 'rgba(239, 246, 255, 0.96)' : 'rgba(254, 242, 242, 0.96)'));
                             if (typeof data.line.setBodyBackgroundColor === 'function') data.line.setBodyBackgroundColor(pendPillBg);
-                            this._patchLineOrderIdCanvasRenderer(data.line, ticket, opacity);
+                            this._patchLineOrderIdCanvasRenderer(data.line, ticket, opacity, 'main');
                             this._forceLineRedraw(data.line);
                         }
                         const tpOp = hiddenByHover ? 0 : (tpNear ? 1 : (tpNext ? 0.95 : opacity));
@@ -6540,14 +6541,14 @@
                             const tpW = tpNear ? 2 : width;
                             if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(tpW);
                             this._styleOrderTargetLine(data.tpLine, '#089981', tpOp);
-                            this._patchLineOrderIdCanvasRenderer(data.tpLine, ticket, tpOp);
+                            this._patchLineOrderIdCanvasRenderer(data.tpLine, ticket, tpOp, 'tp');
                             this._forceLineRedraw(data.tpLine);
                         }
                         if (data.slLine) {
                             const slW = slNear ? 2 : width;
                             if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(slW);
                             this._styleOrderTargetLine(data.slLine, '#f97316', slOp);
-                            this._patchLineOrderIdCanvasRenderer(data.slLine, ticket, slOp);
+                            this._patchLineOrderIdCanvasRenderer(data.slLine, ticket, slOp, 'sl');
                             this._forceLineRedraw(data.slLine);
                         }
                         if (data.dynSlLine) {
@@ -6555,14 +6556,14 @@
                             const dynOp = hiddenByHover ? 0 : (dynNear ? 1 : (dynNext ? 0.95 : opacity));
                             if (typeof data.dynSlLine.setLineWidth === 'function') data.dynSlLine.setLineWidth(dynW);
                             this._styleOrderTargetLine(data.dynSlLine, '#8b5cf6', dynOp);
-                            this._patchLineOrderIdCanvasRenderer(data.dynSlLine, ticket, dynOp);
+                            this._patchLineOrderIdCanvasRenderer(data.dynSlLine, ticket, dynOp, 'sl');
                             this._forceLineRedraw(data.dynSlLine);
                         }
                         if (data.projTpLine) {
                             const projOp = hiddenByHover ? 0 : Math.min(0.82, Math.max(0.32, opacity * 0.85));
                             if (typeof data.projTpLine.setLineWidth === 'function') data.projTpLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.projTpLine, '#0d9488', projOp);
-                            this._patchLineOrderIdCanvasRenderer(data.projTpLine, ticket, projOp);
+                            this._patchLineOrderIdCanvasRenderer(data.projTpLine, ticket, projOp, 'tp');
                             this._forceLineRedraw(data.projTpLine);
                         }
                         if (data.tpArmLine) {
@@ -6570,7 +6571,7 @@
                             const tpArmAccent = data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9';
                             if (typeof data.tpArmLine.setLineWidth === 'function') data.tpArmLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.tpArmLine, tpArmAccent, tpArmOp);
-                            this._patchLineOrderIdCanvasRenderer(data.tpArmLine, ticket, tpArmOp);
+                            this._patchLineOrderIdCanvasRenderer(data.tpArmLine, ticket, tpArmOp, 'tp');
                             this._forceLineRedraw(data.tpArmLine);
                         }
                         if (data.slArmLine) {
@@ -6578,7 +6579,7 @@
                             const slArmAccent = data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b';
                             if (typeof data.slArmLine.setLineWidth === 'function') data.slArmLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.slArmLine, slArmAccent, slArmOp);
-                            this._patchLineOrderIdCanvasRenderer(data.slArmLine, ticket, slArmOp);
+                            this._patchLineOrderIdCanvasRenderer(data.slArmLine, ticket, slArmOp, 'sl');
                             this._forceLineRedraw(data.slArmLine);
                         }
                     } catch (_) {}
@@ -7590,7 +7591,7 @@
                         .setEditable(false)
                         .setTooltip(isDyn ? 'Previous Dynamic SL level before edit' : 'Original level before edit');
                     this._styleOrderTargetLine(decoy, ghostColor, 0.72);
-                    this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.72);
+                    this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.72, isTp ? 'tp' : 'sl');
                     this._forceLineRedraw(decoy);
                 } catch (_) {}
             }).catch(() => {
@@ -11833,7 +11834,7 @@
                 this._stylePositionLine(posLine, isBuy, 1);
             }
             if (!posLine._tvOrderRendererPatched || String(posLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(posLine, pos.ticket);
+                this._patchLineOrderIdCanvasRenderer(posLine, pos.ticket, null, 'main');
             }
 
             if (data.lastPrice !== pos.open_price) {
@@ -11923,7 +11924,7 @@
                 this._styleOrderTargetLine(tpLine, desiredTpColor, 1);
             }
             if (!tpLine._tvOrderRendererPatched || String(tpLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(tpLine, pos.ticket);
+                this._patchLineOrderIdCanvasRenderer(tpLine, pos.ticket, null, 'tp');
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -12031,7 +12032,7 @@
                 this._styleOrderTargetLine(slLine, '#f97316', 1);
             }
             if (!slLine._tvOrderRendererPatched || String(slLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(slLine, pos.ticket);
+                this._patchLineOrderIdCanvasRenderer(slLine, pos.ticket, null, 'sl');
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -12110,7 +12111,7 @@
                 this._styleOrderTargetLine(dynLine, '#8b5cf6', 1);
             }
             if (!dynLine._tvOrderRendererPatched || String(dynLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(dynLine, pos.ticket);
+                this._patchLineOrderIdCanvasRenderer(dynLine, pos.ticket, null, 'sl');
             }
 
             if (this._isDraggingTargetLine && !this._posDragSession) return;
@@ -12172,7 +12173,7 @@
                 this._styleOrderTargetLine(projLine, '#0d9488', 0.82);
             }
             if (!projLine._tvOrderRendererPatched || String(projLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(projLine, pos.ticket, 0.82);
+                this._patchLineOrderIdCanvasRenderer(projLine, pos.ticket, 0.82, 'tp');
             }
 
             const roundedLastProj = data.lastProjTp != null ? this._roundTargetPrice(data.lastProjTp, pos.symbol) : null;
@@ -12435,7 +12436,7 @@
                 this._styleOrderTargetLine(armLine, accent, 0.85);
             }
             if (!armLine._tvOrderRendererPatched || String(armLine._tvGroupTicket) !== String(pos.ticket)) {
-                this._patchLineOrderIdCanvasRenderer(armLine, pos.ticket, 0.85);
+                this._patchLineOrderIdCanvasRenderer(armLine, pos.ticket, 0.85, isTp ? 'tp' : 'sl');
             }
             if (data[lastTipProp] !== tip) {
                 data[lastTipProp] = tip;
@@ -12807,6 +12808,9 @@
             if (data[lastThemeKey] !== themeKey) {
                 data[lastThemeKey] = themeKey;
                 this._styleOrderTargetLine(targetLine, desiredColor, 1);
+            }
+            if (!targetLine._tvOrderRendererPatched || String(targetLine._tvGroupTicket) !== String(ord.ticket)) {
+                this._patchLineOrderIdCanvasRenderer(targetLine, ord.ticket, null, isTp ? 'tp' : 'sl');
             }
             if (this._isDraggingTargetLine) return;
 
