@@ -664,10 +664,68 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 ui._dismissTargetConfirmBar({ revert: false });
                 ui._draftPendingOrder = null;
                 ui.nativeOrderLines.delete('__DRAFT__');
+
+                // Verify Last Close Discount Instant when already favored (BUY lastClose >= ask, SELL lastClose <= bid)
+                ui.currentBid = 43140;
+                ui.currentAsk = 43150;
+                const discBuyKind = ui._resolveDraftOrderKind('BUY', 43228.5, null, { isLastClose: true });
+                const limBuyKind = ui._resolveDraftOrderKind('BUY', 43100, null, { isLastClose: true });
+                const discSellKind = ui._resolveDraftOrderKind('SELL', 43100, null, { isLastClose: true });
+                const limSellKind = ui._resolveDraftOrderKind('SELL', 43228.5, null, { isLastClose: true });
+                const draftDiscOk = Boolean(
+                  discBuyKind?.isLastClose && discBuyKind?.isDiscountMarket && discBuyKind?.engineOrderType === 'market'
+                  && limBuyKind?.isLastClose && !limBuyKind?.isDiscountMarket && limBuyKind?.engineOrderType === 'exact_limit'
+                  && discSellKind?.isLastClose && discSellKind?.isDiscountMarket && discSellKind?.engineOrderType === 'market'
+                  && limSellKind?.isLastClose && !limSellKind?.isDiscountMarket && limSellKind?.engineOrderType === 'exact_limit'
+                );
+
+                // Verify Active Position Close at Last Close button next to trash bin & discount/limit routing
+                let activeCloseLcOk = false;
+                const te = window.TradingEngine;
+                const origModPos = te?.modifyPosition;
+                const origClosePos = te?.closePosition;
+                try {
+                  let modTpCalled = null;
+                  let closedInstCalled = false;
+                  if (te) {
+                    te.modifyPosition = async (args) => { modTpCalled = args; return { success: true, broker_tp: args.tp }; };
+                    te.closePosition = async () => { closedInstCalled = true; return { success: true }; };
+                  }
+                  const testPos = { ticket: 9191, symbol: 'DERIV:BTCUSD', type: 'BUY', lots: 0.1, open_price: 43000, current_price: 43100, tp: 0, sl: 0 };
+                  // Case A: unfavored (Bid 43100 < Last Close 43244) -> sets TP Limit 43244
+                  ui.currentBid = 43100;
+                  ui.currentAsk = 43110;
+                  ui._queueClosePositionConfirm({ pos: testPos }, testPos, null);
+                  await new Promise((r) => setTimeout(r, 20));
+                  const lcCloseBtnLimit = document.getElementById('tv-target-confirm-close-last-close');
+                  const hasCloseBtnsLimit = Boolean(lcCloseBtnLimit && document.getElementById('tv-target-confirm-apply'));
+                  if (lcCloseBtnLimit) lcCloseBtnLimit.click();
+                  await new Promise((r) => setTimeout(r, 30));
+                  const tpSetOk = Boolean(modTpCalled && Math.abs(Number(modTpCalled.tp) - 43244.0) < 0.01 && !closedInstCalled);
+                  ui._dismissTargetConfirmBar({ revert: false });
+
+                  // Case B: favored (Bid 43300 >= Last Close 43244) -> executes instant Market close
+                  ui.currentBid = 43300;
+                  ui.currentAsk = 43310;
+                  ui._queueClosePositionConfirm({ pos: testPos }, testPos, null);
+                  await new Promise((r) => setTimeout(r, 20));
+                  const lcCloseBtnFav = document.getElementById('tv-target-confirm-close-last-close');
+                  const favLabelOk = Boolean(lcCloseBtnFav && lcCloseBtnFav.textContent.includes('Last'));
+                  if (lcCloseBtnFav) lcCloseBtnFav.click();
+                  await new Promise((r) => setTimeout(r, 30));
+                  const favClosedOk = closedInstCalled === true;
+                  ui._dismissTargetConfirmBar({ revert: false });
+                  activeCloseLcOk = hasCloseBtnsLimit && tpSetOk && favLabelOk && favClosedOk;
+                } finally {
+                  if (te) {
+                    te.modifyPosition = origModPos;
+                    te.closePosition = origClosePos;
+                  }
+                }
                 ui.syncPricesWithChart();
 
-                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, hasFixedBtn, clickLastCloseOk, lcNewCandleOk, mktTracksOk, fixedStaysPinnedOk, dLen };
-                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && hasFixedBtn && clickLastCloseOk && lcNewCandleOk && mktTracksOk && fixedStaysPinnedOk;
+                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, hasFixedBtn, clickLastCloseOk, lcNewCandleOk, mktTracksOk, fixedStaysPinnedOk, draftDiscOk, activeCloseLcOk, dLen };
+                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && hasFixedBtn && clickLastCloseOk && lcNewCandleOk && mktTracksOk && fixedStaysPinnedOk && draftDiscOk && activeCloseLcOk;
               } finally {
                 window.tvWidget = prevWidget;
                 ui.currentBid = prevBid;
@@ -682,7 +740,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
-          const hasInlineConfirm = Boolean(document.querySelector('.tv-bp-pos-close-confirm'));
+          const hasInlineConfirm = Boolean(document.querySelector('.tv-bp-pos-close-confirm') && document.querySelector('.tv-bp-pos-close-last'));
           inlineUiWorks = Boolean(editRow) && rowCountSameLine && dblFocusedTp && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && tpShownAfterSave && escCanceled && hoverFocused && hasInlineConfirm && !confirmCalled;
         }
       } finally {

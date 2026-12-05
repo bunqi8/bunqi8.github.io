@@ -166,8 +166,9 @@
         } catch (_) {}
         const atAskNow = isBuy && ask > 0 && Math.abs(p - ask) <= mktTol;
         const atBidNow = !isBuy && bid > 0 && Math.abs(p - bid) <= mktTol;
-        const isMarketNow = Boolean(!opts.forcePending && (opts.forceMarket || lockedToMkt || atAskNow || atBidNow));
-        const isLastClose = Boolean(!isMarketNow && (opts.isLastClose !== undefined ? opts.isLastClose : (!opts.ignoreLock && ui._draftPendingOrder && ui._draftPendingOrder.draftPreset === 'last_close')));
+        const isLastClose = Boolean(!opts.forceMarket && (opts.isLastClose !== undefined ? opts.isLastClose : (!opts.ignoreLock && ui._draftPendingOrder && ui._draftPendingOrder.draftPreset === 'last_close')));
+        const isDiscountMarket = Boolean(isLastClose && !opts.forceMarket && p > 0 && ((isBuy && ask > 0 && p >= ask) || (!isBuy && bid > 0 && p <= bid)));
+        const isMarketNow = Boolean(opts.forceMarket || isDiscountMarket || (!opts.forcePending && !isLastClose && (lockedToMkt || atAskNow || atBidNow)));
         let isStop = false;
         if (!isMarketNow) {
             if (isBuy && ask > 0 && p > ask) isStop = true;
@@ -176,19 +177,22 @@
         const sideU = isBuy ? 'BUY' : 'SELL';
         const shortOrd = isStop ? 'STOP' : 'LIMIT';
         const kindLabel = isMarketNow ? `${sideU}_MARKET` : `${sideU}_${shortOrd}`;
-        const displayLabel = isMarketNow
-            ? `⚡ MARKET ${sideU} NOW`
-            : (isLastClose ? `🕯 LAST CLOSE · ${sideU} ${shortOrd}` : `📌 ${sideU} ${shortOrd}`);
+        const displayLabel = isDiscountMarket
+            ? `🕯 LAST CLOSE · ⚡ ${sideU} MKT (DISC)`
+            : (isMarketNow
+                ? `⚡ MARKET ${sideU} NOW`
+                : (isLastClose ? `🕯 LAST CLOSE · ${sideU} ${shortOrd}` : `📌 ${sideU} ${shortOrd}`));
         return {
             isBuy,
             side: sideU,
             isStop,
             isMarketNow,
             isLastClose,
+            isDiscountMarket,
             kindLabel,
             displayLabel,
             engineOrderType: isMarketNow ? 'market' : (isStop ? 'stop' : 'exact_limit'),
-            color: isMarketNow ? '#d97706' : (isLastClose ? '#0ea5e9' : (isBuy ? '#2962ff' : '#f23645'))
+            color: (isMarketNow || isDiscountMarket) ? '#d97706' : (isLastClose ? '#0ea5e9' : (isBuy ? '#2962ff' : '#f23645'))
         };
     }
 
@@ -226,10 +230,9 @@
                 nextPx = liveClosePx;
                 const dk = resolveDraftKind(ui, draft.type, nextPx, anchorLine, {
                     ignoreLock: true,
-                    forcePending: true,
                     isLastClose: true
                 });
-                nextType = dk.isStop ? 'stop' : 'limit';
+                nextType = dk.isMarketNow ? 'market' : (dk.isStop ? 'stop' : 'limit');
                 nextMt5 = dk.kindLabel;
             }
         } else if (nextPx > 0) {
@@ -267,14 +270,19 @@
         if (!line || !kindObj) return;
         const isDark = Boolean(ui.getTheme && ui.getTheme().isDark);
         const mktNow = Boolean(kindObj.isMarketNow);
-        const lastCloseNow = Boolean(!mktNow && kindObj.isLastClose);
-        const lineCol = mktNow ? '#d97706' : (lastCloseNow ? '#0ea5e9' : (kindObj.isBuy ? '#2962ff' : '#f23645'));
+        const lastCloseNow = Boolean(kindObj.isLastClose);
+        const discNow = Boolean(lastCloseNow && (mktNow || kindObj.isDiscountMarket));
+        const lineCol = (mktNow || discNow) ? '#d97706' : (lastCloseNow ? '#0ea5e9' : (kindObj.isBuy ? '#2962ff' : '#f23645'));
         try {
             line.setDirection(kindObj.isBuy ? 'buy' : 'sell');
-            line.setLineStyle(mktNow ? 0 : 2);
+            line.setLineStyle((mktNow || discNow) ? 0 : 2);
             line.setLineWidth(1);
             ui._styleOrderTargetLine(line, lineCol, 1);
-            if (mktNow) {
+            if (discNow) {
+                if (typeof line.setBodyBackgroundColor === 'function') line.setBodyBackgroundColor(isDark ? '#451a03' : '#fef3c7');
+                if (typeof line.setBodyTextColor === 'function') line.setBodyTextColor(isDark ? '#38bdf8' : '#b45309');
+                if (typeof line.setQuantityTextColor === 'function') line.setQuantityTextColor('#ffffff');
+            } else if (mktNow) {
                 if (typeof line.setBodyBackgroundColor === 'function') line.setBodyBackgroundColor(isDark ? '#451a03' : '#fef3c7');
                 if (typeof line.setBodyTextColor === 'function') line.setBodyTextColor(isDark ? '#fcd34d' : '#92400e');
                 if (typeof line.setQuantityTextColor === 'function') line.setQuantityTextColor('#ffffff');
@@ -288,39 +296,42 @@
     }
 
     function getDraftModeVisuals({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor, isErr }) {
-        const mktNow = Boolean(draftInfo && draftInfo.isMarketNow);
-        const isLastClose = Boolean(draftInfo && !mktNow && draftInfo.isLastClose);
-        const isFixed = Boolean(draftInfo && !mktNow && !isLastClose);
+        const isLastClose = Boolean(draftInfo && draftInfo.isLastClose);
+        const isDiscount = Boolean(isLastClose && (draftInfo.isMarketNow || draftInfo.isDiscountMarket));
+        const pureMkt = Boolean(draftInfo && draftInfo.isMarketNow && !isLastClose);
+        const isFixed = Boolean(draftInfo && !pureMkt && !isLastClose);
         const sideCol = isDraftBuy ? '#2962ff' : '#f23645';
-        const borderCol = isErr ? '#f23645' : (mktNow ? '#d97706' : (isLastClose ? '#0ea5e9' : sideCol));
-        const barBg = mktNow
+        const borderCol = isErr ? '#f23645' : ((pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0ea5e9' : sideCol));
+        const barBg = (pureMkt || isDiscount)
             ? (isDark ? '#2b1e08' : '#fffbeb')
             : (isLastClose ? (isDark ? '#0b2236' : '#f0f9ff') : (isDark ? '#1e222d' : '#ffffff'));
-        const glowShadow = mktNow
+        const glowShadow = (pureMkt || isDiscount)
             ? `0 0 0 1px ${borderCol}, 0 2px 10px rgba(217,119,6,0.35)`
             : (isLastClose ? `0 0 0 1px ${borderCol}, 0 2px 10px rgba(14,165,233,0.24)` : 'none');
-        const pxLblTxt = mktNow ? 'Mkt' : (isLastClose ? 'Close' : 'Px');
-        const pxLblCol = mktNow ? '#d97706' : (isLastClose ? (isDark ? '#38bdf8' : '#0284c7') : sideCol);
-        const pxBgCol = mktNow
+        const pxLblTxt = pureMkt ? 'Mkt' : (isLastClose ? 'Close' : 'Px');
+        const pxLblCol = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? (isDark ? '#38bdf8' : '#0284c7') : sideCol);
+        const pxBgCol = (pureMkt || isDiscount)
             ? (isDark ? '#3a2607' : '#fef3c7')
             : (isLastClose ? (isDark ? '#0c2d48' : '#e0f2fe') : (isDark ? '#131722' : '#fff'));
         const fixedLbl = isFixed ? (draftInfo.isStop ? '📌 STOP' : '📌 LIMIT') : 'Limit';
-        const badgeTxt = mktNow ? '⚡ LIVE' : (isLastClose ? (draftInfo.isStop ? 'STOP' : 'LIMIT') : 'FIXED');
-        const badgeTitle = mktNow
-            ? `Live Market tracking (${isDraftBuy ? 'Ask' : 'Bid'}) — updates continuously until placed`
-            : (isLastClose
-                ? `Tracks last closed candle close until placed (places ${draftInfo.isStop ? 'STOP' : 'LIMIT'})`
-                : 'Fixed specified price (pinned where clicked/dragged)');
-        const badgeBg = mktNow ? 'rgba(245,158,11,0.18)' : (isLastClose ? 'rgba(14,165,233,0.16)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.05)'));
-        const badgeBdr = mktNow ? '#d97706' : (isLastClose ? '#0ea5e9' : dividerColor);
-        const badgeCol = mktNow ? (isDark ? '#fbbf24' : '#b45309') : (isLastClose ? (isDark ? '#38bdf8' : '#0369a1') : mutedColor);
-        const confirmBg = mktNow ? '#d97706' : (isLastClose ? '#0284c7' : sideCol);
-        return { mktNow, isLastClose, isFixed, sideCol, borderCol, barBg, glowShadow, pxLblTxt, pxLblCol, pxBgCol, fixedLbl, badgeTxt, badgeTitle, badgeBg, badgeBdr, badgeCol, confirmBg };
+        const badgeTxt = isDiscount ? '⚡ DISCOUNT' : (pureMkt ? '⚡ LIVE' : (isLastClose ? 'LIMIT' : 'FIXED'));
+        const badgeTitle = isDiscount
+            ? `Favored Discount: live ${isDraftBuy ? 'Ask' : 'Bid'} is already better than Last Close — clicking Place executes instant at Market discount!`
+            : (pureMkt
+                ? `Live Market tracking (${isDraftBuy ? 'Ask' : 'Bid'}) — updates continuously until placed`
+                : (isLastClose
+                    ? 'Tracks last closed candle close until placed (places LIMIT)'
+                    : 'Fixed specified price (pinned where clicked/dragged)'));
+        const badgeBg = (pureMkt || isDiscount) ? 'rgba(245,158,11,0.18)' : (isLastClose ? 'rgba(14,165,233,0.16)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.05)'));
+        const badgeBdr = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0ea5e9' : dividerColor);
+        const badgeCol = (pureMkt || isDiscount) ? (isDark ? '#fbbf24' : '#b45309') : (isLastClose ? (isDark ? '#38bdf8' : '#0369a1') : mutedColor);
+        const confirmBg = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0284c7' : sideCol);
+        return { mktNow: pureMkt, isLastClose, isDiscount, isFixed, sideCol, borderCol, barBg, glowShadow, pxLblTxt, pxLblCol, pxBgCol, fixedLbl, badgeTxt, badgeTitle, badgeBg, badgeBdr, badgeCol, confirmBg };
     }
 
     function buildDraftModeBarHtml({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor }) {
         const v = getDraftModeVisuals({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor, isErr: false });
-        return `<span style="display:inline-flex;align-items:center;height:15px;margin-right:3px;border:1px solid ${dividerColor};border-radius:3px;overflow:hidden;"><button id="tv-pend-draft-snap-mkt" type="button" title="Market Mode: follows live ${isDraftBuy ? 'Ask' : 'Bid'} until placed" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.mktNow ? '#f59e0b' : 'transparent'};color:${v.mktNow ? '#111827' : mutedColor};font-size:9.5px;font-weight:${v.mktNow ? '900' : '700'};cursor:pointer;white-space:nowrap;">⚡ Mkt</button><button id="tv-pend-draft-last-close" type="button" title="Last Close Mode: tracks last closed candle close on active chart style until placed" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.isLastClose ? '#0284c7' : 'transparent'};color:${v.isLastClose ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isLastClose ? '900' : '700'};cursor:pointer;white-space:nowrap;">🕯 Last Close</button><button id="tv-pend-draft-to-pend" type="button" title="Fixed Price Mode: pinned to your clicked/typed price (Limit or Stop)" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;background:${v.isFixed ? v.sideCol : 'transparent'};color:${v.isFixed ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isFixed ? '900' : '700'};cursor:pointer;white-space:nowrap;">${v.fixedLbl}</button></span><button id="tv-pend-draft-exec-badge" type="button" title="${v.badgeTitle}" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;background:${v.badgeBg};border:1px solid ${v.badgeBdr};color:${v.badgeCol};font-size:9px;font-weight:800;letter-spacing:0.2px;cursor:pointer;white-space:nowrap;">${v.badgeTxt}</button>`;
+        return `<span style="display:inline-flex;align-items:center;height:15px;margin-right:3px;border:1px solid ${dividerColor};border-radius:3px;overflow:hidden;"><button id="tv-pend-draft-snap-mkt" type="button" title="Market Mode: follows live ${isDraftBuy ? 'Ask' : 'Bid'} until placed" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.mktNow ? '#f59e0b' : 'transparent'};color:${v.mktNow ? '#111827' : mutedColor};font-size:9.5px;font-weight:${v.mktNow ? '900' : '700'};cursor:pointer;white-space:nowrap;">⚡ Mkt</button><button id="tv-pend-draft-last-close" type="button" title="Last Close Mode: tracks last closed candle close on active chart style until placed (discount instant if already favored)" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.isLastClose ? '#0284c7' : 'transparent'};color:${v.isLastClose ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isLastClose ? '900' : '700'};cursor:pointer;white-space:nowrap;">🕯 Last Close</button><button id="tv-pend-draft-to-pend" type="button" title="Fixed Price Mode: pinned to your clicked/typed price (Limit or Stop)" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;background:${v.isFixed ? v.sideCol : 'transparent'};color:${v.isFixed ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isFixed ? '900' : '700'};cursor:pointer;white-space:nowrap;">${v.fixedLbl}</button></span><button id="tv-pend-draft-exec-badge" type="button" title="${v.badgeTitle}" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;background:${v.badgeBg};border:1px solid ${v.badgeBdr};color:${v.badgeCol};font-size:9px;font-weight:800;letter-spacing:0.2px;cursor:pointer;white-space:nowrap;">${v.badgeTxt}</button>`;
     }
 
     function updateDraftExecIndicator(ui, kindObj) {
@@ -328,9 +339,10 @@
         const isDark = Boolean(ui.getTheme && ui.getTheme().isDark);
         const isErr = Boolean(ui._pendingTargetConfirm && ui._pendingTargetConfirm.status === 'error');
         const mktNow = Boolean(kindObj.isMarketNow);
-        const isLastClose = Boolean(!mktNow && kindObj.isLastClose);
+        const isLastClose = Boolean(kindObj.isLastClose);
+        const isDiscount = Boolean(isLastClose && (mktNow || kindObj.isDiscountMarket));
         const barEl = document.getElementById('tv-target-confirm-bar');
-        const indKey = `${kindObj.side}:${mktNow ? 1 : 0}:${kindObj.isStop ? 1 : 0}:${isLastClose ? 1 : 0}:${isDark ? 1 : 0}:${isErr ? 1 : 0}`;
+        const indKey = `${kindObj.side}:${mktNow ? 1 : 0}:${kindObj.isStop ? 1 : 0}:${isLastClose ? 1 : 0}:${isDiscount ? 1 : 0}:${isDark ? 1 : 0}:${isErr ? 1 : 0}`;
         if (barEl && barEl.dataset && barEl.dataset.draftIndKey === indKey) return;
         if (barEl && barEl.dataset) barEl.dataset.draftIndKey = indKey;
 
@@ -392,15 +404,44 @@
         if (applyBtn && !isErr) {
             const iconCheckSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
             applyBtn.style.background = v.confirmBg;
-            applyBtn.title = v.mktNow
-                ? '⚡ EXECUTES IMMEDIATELY AT MARKET (Enter)'
-                : `Place ${v.isLastClose ? 'Last Close ' : ''}${kindObj.isStop ? 'STOP' : 'LIMIT'} order on MT5 (Enter)`;
-            applyBtn.innerHTML = v.mktNow
-                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${kindObj.side} MKT ${iconCheckSvg}</span>`
-                : (v.isLastClose
-                    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">🕯 PLACE ${kindObj.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`
-                    : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">PLACE ${kindObj.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`);
+            applyBtn.title = v.isDiscount
+                ? `⚡ Favored Discount: executes instant ${kindObj.side} MARKET now (Enter)`
+                : (v.mktNow
+                    ? '⚡ EXECUTES IMMEDIATELY AT MARKET (Enter)'
+                    : `Place ${v.isLastClose ? 'Last Close ' : ''}${kindObj.isStop ? 'STOP' : 'LIMIT'} order on MT5 (Enter)`);
+            applyBtn.innerHTML = v.isDiscount
+                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">🕯 ⚡ ${kindObj.side} DISC ${iconCheckSvg}</span>`
+                : (v.mktNow
+                    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${kindObj.side} MKT ${iconCheckSvg}</span>`
+                    : (v.isLastClose
+                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">🕯 PLACE LIMIT ${iconCheckSvg}</span>`
+                        : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">PLACE ${kindObj.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`));
         }
+    }
+
+    function evaluateActiveCloseLastClose(ui, pos) {
+        if (!ui || !pos) return { lastClosePx: 0, isBuy: true, exitRef: 0, isFavored: false };
+        const lastClosePx = getLastClosedClose(ui, pos.symbol);
+        const isBuy = String(pos.type || 'BUY').toUpperCase().includes('BUY');
+        ui.syncPricesWithChart();
+        const exitRef = isBuy
+            ? (Number(ui.currentBid || 0) || Number(ui.currentAsk || 0) || Number(pos.current_price || 0))
+            : (Number(ui.currentAsk || 0) || Number(ui.currentBid || 0) || Number(pos.current_price || 0));
+        const isFavored = Boolean(lastClosePx > 0 && exitRef > 0 && (isBuy ? exitRef >= lastClosePx : exitRef <= lastClosePx));
+        return { lastClosePx, isBuy, exitRef, isFavored };
+    }
+
+    function buildClosePosLastCloseActionHtml(ui, pos, dividerColor) {
+        const info = evaluateActiveCloseLastClose(ui, pos);
+        if (!(info.lastClosePx > 0)) return '';
+        const dec = ui._getSymbolDecimals(pos.symbol);
+        const pxStr = info.lastClosePx.toFixed(dec);
+        const bg = info.isFavored ? '#d97706' : '#0284c7';
+        const label = info.isFavored ? '⚡ 🕯 Last' : '🕯 Last Close';
+        const title = info.isFavored
+            ? `Favored Market (${info.exitRef.toFixed(dec)} vs Last Close ${pxStr}): click to close instantly at discount/favored Market`
+            : `Exit via Limit TP at Last Close (${pxStr})`;
+        return `<button id="tv-target-confirm-close-last-close" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 7px;background:${bg};color:#fff;font-size:10px;font-weight:900;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">${label}</button>`;
     }
 
     window.TVDraftOrderModes = {
@@ -413,5 +454,7 @@
         getDraftModeVisuals,
         buildDraftModeBarHtml,
         updateDraftExecIndicator,
+        evaluateActiveCloseLastClose,
+        buildClosePosLastCloseActionHtml,
     };
 })();

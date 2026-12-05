@@ -8447,12 +8447,21 @@
                 return;
             }
             const isBuy = String(curOrd.type || '').toUpperCase().includes('BUY');
-            if (nextTp > 0 && (isBuy ? nextTp <= nextPrice : nextTp >= nextPrice)) {
+            const isDraftOrd = Boolean(curOrd.isDraft || String(curOrd.ticket) === '__DRAFT__');
+            const draftKindPreview = isDraftOrd ? this._resolveDraftOrderKind(curOrd.type, nextPrice, pending.lineObj || (pending.data && pending.data.line), {
+                forcePending: Boolean(curOrd.draftPendingLock && curOrd.draftPreset !== 'last_close'),
+                isLastClose: curOrd.draftPreset === 'last_close',
+                ignoreLock: curOrd.draftPreset === 'last_close'
+            }) : null;
+            const liveBoundRef = (draftKindPreview && draftKindPreview.isMarketNow)
+                ? (isBuy ? (Number(this.currentAsk || 0) || Number(this.currentBid || 0) || nextPrice) : (Number(this.currentBid || 0) || Number(this.currentAsk || 0) || nextPrice))
+                : nextPrice;
+            if (nextTp > 0 && (isBuy ? nextTp <= liveBoundRef : nextTp >= liveBoundRef)) {
                 pending.statusText = isBuy ? 'BUY TP must be > Entry' : 'SELL TP must be < Entry';
                 this._renderTargetConfirmBar();
                 return;
             }
-            if (nextSl > 0 && (isBuy ? nextSl >= nextPrice : nextSl <= nextPrice)) {
+            if (nextSl > 0 && (isBuy ? nextSl >= liveBoundRef : nextSl <= liveBoundRef)) {
                 pending.statusText = isBuy ? 'BUY SL must be < Entry' : 'SELL SL must be > Entry';
                 this._renderTargetConfirmBar();
                 return;
@@ -8463,7 +8472,6 @@
             pending.nextTp = nextTp;
             pending.nextSl = nextSl;
             pending.status = 'sending';
-            const isDraftOrd = Boolean(curOrd.isDraft || String(curOrd.ticket) === '__DRAFT__');
             pending.statusText = isDraftOrd
                 ? 'Placing order…'
                 : (Math.abs(nextLots - Number(curOrd.lots || 0)) > 1e-9
@@ -8477,7 +8485,11 @@
                 try {
                     const t0 = Date.now();
                     if (isDraftOrd) {
-                        const kind = this._resolveDraftOrderKind(curOrd.type, nextPrice, pending.lineObj || (pending.data && pending.data.line));
+                        const kind = draftKindPreview || this._resolveDraftOrderKind(curOrd.type, nextPrice, pending.lineObj || (pending.data && pending.data.line), {
+                            forcePending: Boolean(curOrd.draftPendingLock && curOrd.draftPreset !== 'last_close'),
+                            isLastClose: curOrd.draftPreset === 'last_close',
+                            ignoreLock: curOrd.draftPreset === 'last_close'
+                        });
                         const stagedDyn = this._draftPendingOrder ? this._draftPendingOrder.dynSlRule : null;
                         const copiedFrom = this._draftPendingOrder ? this._draftPendingOrder.copiedFrom : null;
                         const isLiveMarket = Boolean(kind.isMarketNow || kind.engineOrderType === 'market');
@@ -8850,6 +8862,32 @@
                     window.FyersAPI.showToast(`Close position failed: ${msg}`, 'error');
                 }
             }
+        }
+
+        async _executeClosePositionAtLastClose(pending) {
+            const curPos = pending ? ((pending.data && pending.data.pos) ? pending.data.pos : pending.fallbackPos) : null;
+            if (!curPos || !window.TradingEngine) return;
+            const info = window.TVDraftOrderModes
+                ? window.TVDraftOrderModes.evaluateActiveCloseLastClose(this, curPos)
+                : { lastClosePx: 0, isFavored: false, exitRef: 0 };
+            if (!(info.lastClosePx > 0)) {
+                pending.status = 'error';
+                pending.statusText = 'No closed candle found';
+                this._renderTargetConfirmBar();
+                return;
+            }
+            if (info.isFavored) {
+                return this._executeClosePosition(pending);
+            }
+            const effData = (pending.data && !pending.data.destroyed)
+                ? pending.data
+                : ((this.nativeLines && this.nativeLines.get(curPos.ticket)) || { pos: curPos });
+            pending.isTpEdit = true;
+            pending.nextPrice = info.lastClosePx;
+            pending.status = 'sending';
+            pending.statusText = 'Setting Last Close TP…';
+            this._renderTargetConfirmBar();
+            return this._modifyPositionTarget(effData, curPos, { tp: info.lastClosePx }, effData.tpLine || null, pending);
         }
 
         async _executeCancelOrder(pending) {
@@ -9957,7 +9995,7 @@
             const inlineErrBadge = isErr
                 ? `<span title="${errTitleSafe}" style="display:inline-flex;align-items:center;padding:0 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;color:#f23645;font-size:10px;font-weight:700;">! ${pending.statusText || 'Failed'}</span>`
                 : '';
-            const renderActionPair = ({ confirmBg, confirmSvg, confirmHtml = null, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price` }) => {
+            const renderActionPair = ({ confirmBg, confirmSvg, confirmHtml = null, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price`, extraActionHtml = '' }) => {
                 const editBtnHtml = showEdit
                     ? `<button id="tv-target-confirm-edit" type="button" title="${editTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>`
                     : '';
@@ -9972,7 +10010,7 @@
                     : '';
                 actionsEl.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
-                    ${rejectLinkBtnHtml}${editBtnHtml}
+                    ${rejectLinkBtnHtml}${editBtnHtml}${extraActionHtml}
                     <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
                 `;
                 const btnRejectUnlink = actionsEl.querySelector('#tv-target-confirm-reject-unlink');
@@ -10198,9 +10236,11 @@
                 const pxBgCol = dv.pxBgCol;
                 const pxLblTxt = dv.pxLblTxt;
                 const confirmDraftHtml = isDraftMode
-                    ? (draftIsMkt
-                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${isDraftBuy ? 'BUY' : 'SELL'} MKT ${iconCheckSvg}</span>`
-                        : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">${draftIsLastClose ? '🕯 ' : ''}PLACE ${draftInfo.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`)
+                    ? (dv.isDiscount
+                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">🕯 ⚡ ${isDraftBuy ? 'BUY' : 'SELL'} DISC ${iconCheckSvg}</span>`
+                        : (draftIsMkt
+                            ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${isDraftBuy ? 'BUY' : 'SELL'} MKT ${iconCheckSvg}</span>`
+                            : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">${draftIsLastClose ? '🕯 ' : ''}PLACE ${draftInfo.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`))
                     : null;
                 bar.innerHTML = `
                     ${draftFlipBtnHtml}
@@ -10295,9 +10335,9 @@
                         }
                         targetPx = lastClosePx;
                         this._draftPendingOrder.draftMarketLock = false;
-                        this._draftPendingOrder.draftPendingLock = true;
+                        this._draftPendingOrder.draftPendingLock = false;
                         this._draftPendingOrder.draftPreset = 'last_close';
-                        kindOpts = { ignoreLock: true, forcePending: true, isLastClose: true };
+                        kindOpts = { ignoreLock: true, isLastClose: true };
                     } else {
                         this._draftPendingOrder.draftMarketLock = false;
                         this._draftPendingOrder.draftPendingLock = true;
@@ -10911,22 +10951,34 @@
             }
 
             if (isClosePos || isCancelOrder) {
+                const lcCloseInfo = (isClosePos && curPos && window.TVDraftOrderModes)
+                    ? window.TVDraftOrderModes.evaluateActiveCloseLastClose(this, curPos)
+                    : null;
+                const lcActionHtml = (isClosePos && curPos && window.TVDraftOrderModes)
+                    ? window.TVDraftOrderModes.buildClosePosLastCloseActionHtml(this, curPos, dividerColor)
+                    : '';
+                const lcHintHtml = (lcCloseInfo && lcCloseInfo.lastClosePx > 0)
+                    ? `<span style="color:${lcCloseInfo.isFavored ? '#d97706' : '#0ea5e9'};font-size:10px;font-weight:800;">${lcCloseInfo.isFavored ? '⚡ Close @Mkt' : `🕯 TP ${lcCloseInfo.lastClosePx.toFixed(pending.decimals)}`}</span>`
+                    : '';
                 bar.innerHTML = `
-                    <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${textColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span></span>
+                    <span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:${textColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span>${lcHintHtml}</span>
                     ${inlineErrBadge}
                 `;
                 renderActionPair({
                     confirmBg: '#f23645',
                     confirmSvg: iconTrashSvg,
-                    confirmTitle: isClosePos ? 'Confirm Close Position' : 'Confirm Cancel Order',
-                    undoTitle: 'Keep position / Dismiss'
+                    confirmTitle: isClosePos ? 'Confirm Close Position at Market' : 'Confirm Cancel Order',
+                    undoTitle: 'Keep position / Dismiss',
+                    extraActionHtml: lcActionHtml
                 });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
                 const btnApply = queryBoth('#tv-target-confirm-apply');
                 const btnCancel = queryBoth('#tv-target-confirm-cancel');
+                const btnCloseLastClose = queryBoth('#tv-target-confirm-close-last-close');
                 if (btnApply) btnApply.onclick = () => this._confirmPendingTarget();
                 if (btnCancel) btnCancel.onclick = () => this._dismissTargetConfirmBar({ revert: false });
+                if (btnCloseLastClose) btnCloseLastClose.onclick = () => this._executeClosePositionAtLastClose(pending);
                 return;
             }
 
@@ -13047,7 +13099,7 @@
             const rawLots = (Number(ov.lots) > 0) ? Number(ov.lots) : (this.lots || spec.min_lot);
             const lots = this._snapLotsToSpec(rawLots, this.currentSymbol);
             const sideU = String(side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
-            const forcePending = Boolean(ov.forcePending || ov.draftPreset === 'last_close');
+            const forcePending = Boolean(ov.forcePending && ov.draftPreset !== 'last_close');
             const kind = this._resolveDraftOrderKind(sideU, px, null, { forceMarket: Boolean(ov.forceMarket), forcePending, isLastClose: ov.draftPreset === 'last_close' });
             const activeAcc = (window.TradingEngine && typeof window.TradingEngine.getActiveAccount === 'function')
                 ? window.TradingEngine.getActiveAccount(this.currentSymbol)
@@ -13077,7 +13129,7 @@
                 isDraft: true,
                 symbol: this.currentSymbol,
                 type: sideU,
-                draftMarketLock: Boolean(kind.isMarketNow),
+                draftMarketLock: Boolean(kind.isMarketNow && ov.draftPreset !== 'last_close'),
                 draftPendingLock: Boolean(!kind.isMarketNow && forcePending),
                 draftPreset: ov.draftPreset || null,
                 specifiedPrice: (!kind.isMarketNow && ov.draftPreset !== 'last_close') ? px : 0,

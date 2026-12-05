@@ -886,10 +886,10 @@ window.onload = function() {
     window.TVOnChartReady(() => {
         window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock21')
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
-        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261205dock22')
+        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261205dock23')
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock16'),
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock23'),
             window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock16')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {

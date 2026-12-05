@@ -1253,6 +1253,7 @@
                                        </span>`
                                     : (isConfirmDel
                                         ? `<button type="button" class="tv-bp-btn tv-bp-pos-close-confirm" data-ticket="${escHtml(p.ticket)}" data-lots="${escHtml(p.lots || '')}" data-account="${escHtml(accId)}" style="background:#f23645;color:#fff;height:22px;padding:0 7px;">Confirm Close</button>
+                                           <button type="button" class="tv-bp-btn tv-bp-pos-close-last" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Exit at Last Close Limit (or instant Market if already favored)" style="background:#0284c7;color:#fff;height:22px;padding:0 6px;">🕯 Last Close</button>
                                            <button type="button" class="tv-bp-btn tv-bp-confirm-cancel" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};height:22px;padding:0 6px;">Cancel</button>`
                                         : `${fleetQuickHtml}<button type="button" class="tv-bp-icon-btn tv-bp-pos-edit" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" title="Edit TP / SL / Dyn SL inline" style="color:${theme.text};">✎</button>
                                            <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Close Position" style="color:#f23645;">✕</button>`);
@@ -2236,6 +2237,26 @@
                     }
                     const pos = snap.positions.find((p) => Number(p.ticket) === ticket);
                     if (pos) this.openInlineEditor(brokerKey, 'pos', pos, accId);
+                };
+            });
+
+            slot.querySelectorAll('.tv-bp-pos-close-last').forEach((btn) => {
+                btn.onclick = async (e) => {
+                    e.stopPropagation();
+                    const ticket = Number(btn.getAttribute('data-ticket'));
+                    const accId = btn.getAttribute('data-account') || null;
+                    const pos = snap.positions.find((p) => Number(p.ticket) === ticket);
+                    this.confirmActionKey = null;
+                    btn.disabled = true;
+                    try {
+                        if (ui && pos && typeof ui._executeClosePositionAtLastClose === 'function') {
+                            const d = ui.nativeLines ? ui.nativeLines.get(ticket) : null;
+                            await ui._executeClosePositionAtLastClose({ actionType: 'close_position', ticket, data: d, fallbackPos: { ...pos, account_id: accId || pos.account_id }, decimals: ui._getSymbolDecimals(pos.symbol) });
+                        }
+                    } finally {
+                        this.scheduleRefresh(brokerKey);
+                        this.syncBadgesToDock();
+                    }
                 };
             });
 
