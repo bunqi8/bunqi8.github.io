@@ -5133,42 +5133,31 @@
             const openPrice = Number(pos.open_price || 0);
             const lots = Number(pos.lots || 0);
             const diff = isBuy ? (Number(targetPrice) - openPrice) : (openPrice - Number(targetPrice));
-
             const cleanSym = this._normalizeCleanSymbol(pos.symbol);
-            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function')
-                ? window.MT5API.getSymbolInfo(cleanSym)
-                : null;
-
-            // 1. Live broker profit calibration (require meaningful delta when contract_size exists to avoid rounding skew)
-            const curPrice = Number(pos.current_price || 0)
-                || (isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0))
-                || 0;
-            const decimals = this._getSymbolDecimals(pos.symbol);
-            const minDelta = Math.pow(10, -decimals) * 5;
+            const info = (window.MT5API && typeof window.MT5API.getSymbolInfo === 'function') ? window.MT5API.getSymbolInfo(cleanSym) : null;
             const hasCs = Boolean(info && Number(info.contract_size) > 0 && lots > 0);
-            const calMinDelta = hasCs ? minDelta * 10 : minDelta;
-            const calMinProfit = hasCs ? 1.00 : 0.05;
-            if (curPrice > 0 && openPrice > 0 && Math.abs(curPrice - openPrice) >= calMinDelta && Math.abs(Number(pos.profit || 0)) >= calMinProfit) {
-                const usdPerPrice = Math.abs(Number(pos.profit)) / Math.abs(curPrice - openPrice);
-                if (Number.isFinite(usdPerPrice) && usdPerPrice > 0) {
-                    return diff * usdPerPrice;
-                }
-            }
-
-            // 2. Bridge symbol contract_size lookup
-            if (hasCs) {
-                const cs = Number(info.contract_size);
-                if (/^USD[A-Z]{3}$/.test(cleanSym)) {
-                    const div = Number(targetPrice) || openPrice || 1;
-                    return diff * ((cs * lots) / div);
-                }
+            const cs = hasCs ? Number(info.contract_size) : 0;
+            if (hasCs && (/USD$/.test(cleanSym) || /^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|WTI|USOIL|BRENT|BTC|ETH)/.test(cleanSym))) {
                 return diff * cs * lots;
             }
-
-            // 3. Heuristic fallback matching symbol class
-            const isMetalIdxCrypto = /^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT)/.test(cleanSym);
-            const fallbackMult = isMetalIdxCrypto ? 100 : (cleanSym.includes('JPY') ? (100000 / (openPrice || 100)) : (cleanSym.length === 6 ? 100000 : 100));
-            return diff * lots * fallbackMult;
+            if (hasCs && /^USD[A-Z]{3}$/.test(cleanSym)) {
+                return diff * ((cs * lots) / (Number(targetPrice) || openPrice || 1));
+            }
+            if (!this._stableUsdPerLotCache) this._stableUsdPerLotCache = new Map();
+            const curPrice = Number(pos.current_price || 0) || (isBuy ? Number(this.currentBid || 0) : Number(this.currentAsk || 0)) || 0;
+            const minDelta = Math.pow(10, -this._getSymbolDecimals(pos.symbol)) * (hasCs ? 50 : 5);
+            const absDelta = (curPrice > 0 && openPrice > 0) ? Math.abs(curPrice - openPrice) : 0;
+            const absProf = Math.abs(Number(pos.profit || 0));
+            const cachedRate = this._stableUsdPerLotCache.get(cleanSym);
+            if (absDelta >= minDelta && lots > 0 && absProf >= (cachedRate ? 25 : 2)) {
+                const r = absProf / (absDelta * lots);
+                if (Number.isFinite(r) && r > 0 && (!cachedRate || absProf >= 25)) this._stableUsdPerLotCache.set(cleanSym, r);
+            }
+            const stableRate = this._stableUsdPerLotCache.get(cleanSym);
+            if (stableRate && lots > 0) return diff * stableRate * lots;
+            if (hasCs) return diff * cs * lots;
+            const isM = /^(XAU|XAG|GOLD|SILVER|US30|USTEC|US500|SPX|NAS|DJ30|DE40|UK100|BTC|ETH|OIL|WTI|BRENT)/.test(cleanSym);
+            return diff * lots * (isM ? 100 : (cleanSym.includes('JPY') ? (100000 / (openPrice || 100)) : (cleanSym.length === 6 ? 100000 : 100)));
         }
 
         _formatMoneySigned(val, currencySym = '$') {
@@ -5711,6 +5700,14 @@
                     for (const { r, isOrder } of targets) {
                         r._tvGroupMgr = this;
                         r._tvLineAdapter = adapter;
+                        if (typeof r._height === 'function' && !r._tvPatchedCompactSize) {
+                            const oH = r._height, oB = r._bodyWidth, oQ = r._quantityWidth;
+                            const measure = (ctx, f, t) => { ctx.save(); ctx.font = f; const w = ctx.measureText(t).width; ctx.restore(); return w; };
+                            r._tvPatchedCompactSize = true;
+                            r._height = function () { return this._tvLineAdapter?._tvCompactTarget ? 16 : oH.apply(this, arguments); };
+                            if (oB) r._bodyWidth = function (c) { const t = this._adapter?.getText?.() || ''; return (!this._tvLineAdapter?._tvCompactTarget || !t) ? oB.apply(this, arguments) : Math.round(16 + measure(c, this._adapter.getBodyFont(), t)); };
+                            if (oQ) r._quantityWidth = function (c) { const q = this._getQuantity?.() || ''; return (!this._tvLineAdapter?._tvCompactTarget || !q) ? oQ.apply(this, arguments) : Math.round(Math.max(this._height(), 8 + measure(c, this._adapter.getQuantityFont(), q))); };
+                        }
                         if (typeof r.draw === 'function' && !r._tvPatchedDraw) {
                             const origDraw = r.draw;
                             r._tvPatchedDraw = true;
@@ -5810,33 +5807,30 @@
             } catch (_) {}
         }
 
+        _resolvePillPalette(opacity = 1) {
+            const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+            const isHidden = Number(opacity) <= 0.01;
+            const pillBg = isHidden ? 'rgba(0, 0, 0, 0)' : (opacity < 1 ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)') : (isDark ? '#1e222d' : '#ffffff'));
+            const qtyTxt = isHidden ? 'rgba(0, 0, 0, 0)' : (opacity < 1 ? 'rgba(255, 255, 255, 0.90)' : '#ffffff');
+            return { isHidden, pillBg, qtyTxt };
+        }
+
         _styleOrderTargetLine(lineObj, accentColor, opacity = 1) {
             if (!lineObj) return;
-            const theme = this.getTheme ? this.getTheme() : { isDark: false };
-            const isDark = Boolean(theme && theme.isDark);
-            const isHidden = Number(opacity) <= 0.01;
-            const pillBg = isHidden
-                ? 'rgba(0, 0, 0, 0)'
-                : (opacity < 1
-                    ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
-                    : (isDark ? '#1e222d' : '#ffffff'));
+            const { isHidden, pillBg, qtyTxt } = this._resolvePillPalette(opacity);
             const fgColor = this._hexWithAlpha(accentColor, opacity);
-            const txtColor = isHidden
-                ? 'rgba(0, 0, 0, 0)'
-                : (opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.50, opacity)) : accentColor);
-            const qtyTxt = isHidden
-                ? 'rgba(0, 0, 0, 0)'
-                : (opacity < 1 ? 'rgba(255, 255, 255, 0.88)' : '#ffffff');
-            const call = (fn, arg) => {
-                if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
-            };
+            const txtColor = isHidden ? 'rgba(0, 0, 0, 0)' : (opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.50, opacity)) : accentColor);
+            const call = (fn, arg) => { if (typeof lineObj[fn] === 'function') lineObj[fn](arg); };
             const setAllModes = (prefix, color) => {
                 call(`${prefix}Color`, color);
-                for (const state of ['ActiveBuy', 'InactiveBuy', 'ActiveSell', 'InactiveSell']) {
-                    call(`${prefix}${state}Color`, color);
-                }
+                for (const s of ['ActiveBuy', 'InactiveBuy', 'ActiveSell', 'InactiveSell']) call(`${prefix}${s}Color`, color);
             };
             try {
+                if (!lineObj._tvIsEntryLine) {
+                    lineObj._tvCompactTarget = true;
+                    call('setBodyFont', 'bold 9px Verdana');
+                    call('setQuantityFont', 'bold 9px Verdana');
+                }
                 setAllModes('setLine', fgColor);
                 setAllModes('setBodyBorder', fgColor);
                 setAllModes('setBodyText', txtColor);
@@ -5852,39 +5846,24 @@
 
         _stylePositionLine(posLine, isBuy, opacity = 1) {
             if (!posLine) return;
-            const theme = this.getTheme ? this.getTheme() : { isDark: false };
-            const isDark = Boolean(theme && theme.isDark);
-            const isHidden = Number(opacity) <= 0.01;
-            const pillBg = isHidden
-                ? 'rgba(0, 0, 0, 0)'
-                : (opacity < 1
-                    ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
-                    : (isDark ? '#1e222d' : '#ffffff'));
+            const { isHidden, pillBg, qtyTxt } = this._resolvePillPalette(opacity);
             const baseHex = isBuy ? '#2962ff' : '#f23645';
             const fgColor = this._hexWithAlpha(baseHex, opacity);
             const textAlpha = isHidden ? 0 : (opacity < 1 ? Math.max(0.55, opacity) : 1);
-            const posText = this._hexWithAlpha('#089981', textAlpha);
-            const negText = this._hexWithAlpha('#f23645', textAlpha);
-            const neuText = this._hexWithAlpha('#787b86', textAlpha);
-            const qtyTxt = isHidden
-                ? 'rgba(0, 0, 0, 0)'
-                : (opacity < 1 ? 'rgba(255, 255, 255, 0.90)' : '#ffffff');
             const side = isBuy ? 'Buy' : 'Sell';
-            const call = (fn, arg) => {
-                if (typeof posLine[fn] === 'function') posLine[fn](arg);
-            };
+            const call = (fn, arg) => { if (typeof posLine[fn] === 'function') posLine[fn](arg); };
             try {
                 call(`setLine${side}Color`, fgColor);
                 call(`setBodyBorder${side}Color`, fgColor);
                 call('setBodyBackgroundColor', pillBg);
-                call('setBodyTextPositiveColor', posText);
-                call('setBodyTextNegativeColor', negText);
-                call('setBodyTextNeutralColor', neuText);
+                call('setBodyTextPositiveColor', this._hexWithAlpha('#089981', textAlpha));
+                call('setBodyTextNegativeColor', this._hexWithAlpha('#f23645', textAlpha));
+                call('setBodyTextNeutralColor', this._hexWithAlpha('#787b86', textAlpha));
                 call(`setQuantityBackground${side}Color`, fgColor);
                 call(`setQuantityBorder${side}Color`, fgColor);
                 call('setQuantityTextColor', qtyTxt);
                 call(`setCloseButtonBorder${side}Color`, fgColor);
-                call(`setCloseButtonBackgroundColor`, pillBg);
+                call('setCloseButtonBackgroundColor', pillBg);
                 call(`setCloseButtonIcon${side}Color`, fgColor);
             } catch (_) {}
         }
@@ -6582,6 +6561,7 @@
                             this._forceLineRedraw(data.posLine);
                         }
                         if (data.line && !isDraft) {
+                            data.line._tvIsEntryLine = true;
                             if (typeof data.line.setLineWidth === 'function') data.line.setLineWidth(width);
                             this._styleOrderTargetLine(data.line, isBuy ? '#2962ff' : '#f23645', opacity);
                             // Soft tinted body distinguishes Pending Entry lines from plain white Target (TP/SL) lines
@@ -11881,8 +11861,8 @@
             const effLiveTp = this._getEffectiveTargetPrice(pos, 'tp');
             const sRule = this._getStealthRuleForPos(pos);
             const tpMode = this._getTargetStealthMode(pos, 'tp');
-            // 0 = Solid (MT5 broker TP), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
-            const desiredTpStyle = tpMode === 'hidden' ? 1 : (tpMode === 'armed' ? 2 : 0);
+            // 1 = Dotted (matching TP/SL/DynSL target lines), 2 = Dashed (Stealth Armed on MT5)
+            const desiredTpStyle = tpMode === 'armed' ? 2 : 1;
             const desiredTpColor = '#089981';
             const volSrcHint = (sRule && sRule.vol_source) ? ` · ${sRule.vol_source}` : '';
             const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist}${volSrcHint})` : '';
@@ -11979,8 +11959,8 @@
             const effLiveSl = this._getEffectiveTargetPrice(pos, 'sl');
             const sRule = this._getStealthRuleForPos(pos);
             const slMode = this._getTargetStealthMode(pos, 'sl');
-            // 0 = Solid (MT5 broker SL or Gapped), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
-            const desiredSlStyle = slMode === 'hidden' ? 1 : (slMode === 'armed' ? 2 : 0);
+            // 1 = Dotted (matching TP/SL/DynSL target lines), 2 = Dashed (Stealth Armed on MT5)
+            const desiredSlStyle = slMode === 'armed' ? 2 : 1;
             const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist})` : '';
             const slTip = slMode === 'gapped'
                 ? `⚠️ ${(sRule && sRule.sl_gap_reason) || 'Stealth SL gapped inside broker stops zone — tightest protective SL active'}`
@@ -12478,6 +12458,7 @@
 
         applyPendingOrderLineProperties(line, ord, data) {
             if (!line) return;
+            line._tvIsEntryLine = true;
             data.ord = ord;
             const isBuy = (ord.type || '').toUpperCase().includes('BUY');
             const ordPrice = Number(ord.price);
@@ -12803,7 +12784,7 @@
             const isBuy = String(ord.type || '').toUpperCase().includes('BUY');
             const effLiveTarget = isTp ? Number(ord.tp || 0) : Number(ord.sl || 0);
             const targetMode = this._getPendingOrderTargetMode(ord, field);
-            const desiredStyle = targetMode === 'hidden' ? 1 : 0;
+            const desiredStyle = 1;
             const desiredColor = isTp ? '#089981' : '#f97316';
             const tip = targetMode === 'hidden'
                 ? `🥷 Stealth Hidden ${isTp ? 'TP' : 'SL'} — Held until pending fills · Drag to move · Double-click to edit`

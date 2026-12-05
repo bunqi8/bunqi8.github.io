@@ -842,10 +842,10 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock12')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock13')
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
-        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock12')
-            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock12'))
+        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock13')
+            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock13'))
             .catch((err) => console.error('[BottomDock] Lazy load failed:', err));
     });
 

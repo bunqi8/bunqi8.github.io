@@ -310,6 +310,13 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: farSl, tp: farTp });
                   ui.syncNativeChartLines();
                   await new Promise((r) => setTimeout(r, 40));
+                  const slLine = ui.nativeLines?.get(paperPos.ticket)?.slLine;
+                  const tpLine = ui.nativeLines?.get(paperPos.ticket)?.tpLine;
+                  const targetDottedOk = (!slLine || slLine.getLineStyle?.() === 1) && (!tpLine || tpLine.getLineStyle?.() === 1);
+                  const targetCompactOk = (!slLine || (slLine._tvCompactTarget === true && String(slLine.getBodyFont?.()).includes('9px'))) && (!tpLine || (tpLine._tvCompactTarget === true && String(tpLine.getBodyFont?.()).includes('9px')));
+                  const estA = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43000, profit: 3.10 }, 45231.467);
+                  const estB = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43001, profit: 3.25 }, 45231.467);
+                  const estStableOk = Math.abs(estA - estB) < 0.0001;
                   const row2 = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`);
                   if (row2) {
                     row2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
@@ -325,10 +332,20 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const initSpan = Math.max(1, initVr.to - initVr.from);
                     const rstSpan = rstVr ? (rstVr.to - rstVr.from) : 0;
                     const restoredOk = rstSpan > 0 && Math.abs(rstSpan - initSpan) / initSpan < 0.08;
-                    liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && restoredOk);
+                    liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && restoredOk && targetDottedOk && targetCompactOk && estStableOk);
                   }
                 }
-                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk;
+                const estOfflineA = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43000, profit: 3.10 }, 45231.467);
+                const estOfflineB = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43001, profit: 3.25 }, 45231.467);
+                window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: 85000, tp: 95000 });
+                ui.syncNativeChartLines();
+                await new Promise((r) => setTimeout(r, 40));
+                const slLineChk = ui.nativeLines?.get(paperPos.ticket)?.slLine;
+                const tpLineChk = ui.nativeLines?.get(paperPos.ticket)?.tpLine;
+                const tgtStyleOk = (!slLineChk || slLineChk.getLineStyle?.() === 1) && (!tpLineChk || tpLineChk.getLineStyle?.() === 1);
+                const tgtCompactOk = (!slLineChk || (slLineChk._tvCompactTarget === true && String(slLineChk.getBodyFont?.()).includes('9px'))) && (!tpLineChk || (tpLineChk._tvCompactTarget === true && String(tpLineChk.getBodyFont?.()).includes('9px')));
+                const posNotCompactOk = !posEntry || !posEntry._tvCompactTarget;
+                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
             } catch (_) {}
             hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
