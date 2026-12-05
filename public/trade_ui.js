@@ -16847,6 +16847,11 @@
 
         openBottomPanel(tab = 'positions') {
             this.bottomActiveTab = tab;
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.openTab('trading');
+                window.TVBottomDock.syncTradingControls();
+                return;
+            }
             this.isBottomPanelOpen = true;
             this.renderBottomTradingPanel();
             this.updateChartContainerLayout();
@@ -16855,6 +16860,10 @@
 
         closeBottomPanel() {
             this.isBottomPanelOpen = false;
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.collapse();
+                return;
+            }
             const panel = document.getElementById(this.bottomPanelId);
             if (panel) panel.style.display = 'none';
             this.updateChartContainerLayout();
@@ -16862,6 +16871,14 @@
         }
 
         toggleBottomPanel() {
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                if (window.TVBottomDock.isOpen && window.TVBottomDock.activeTabId === 'trading') {
+                    window.TVBottomDock.collapse();
+                } else {
+                    window.TVBottomDock.openTab('trading');
+                }
+                return;
+            }
             if (this.isBottomPanelOpen) {
                 this.closeBottomPanel();
             } else {
@@ -16873,6 +16890,12 @@
         // 7. PERSISTENT BOTTOM BAR LAUNCHER TAB
         // ==========================================
         renderBottomLauncherBar() {
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                const existing = document.getElementById(this.bottomLauncherId);
+                if (existing) existing.style.display = 'none';
+                window.TVBottomDock.syncTradingControls();
+                return;
+            }
             let bar = document.getElementById(this.bottomLauncherId);
             if (!bar) {
                 bar = document.createElement('div');
@@ -17058,6 +17081,10 @@
         // 8. DYNAMIC DUAL-PANEL CHART LAYOUT COORDINATOR
         // ==========================================
         updateChartContainerLayout() {
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.syncLayout();
+                return;
+            }
             const chartCont = document.getElementById('tv_chart_container');
             if (!chartCont) return;
 

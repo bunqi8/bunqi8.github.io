@@ -841,5 +841,9 @@ window.onload = function() {
         bootWidget();
     };
     
+    window.TVOnChartReady(() => {
+        window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock1');
+    });
+
     bootWhenReady();
 };

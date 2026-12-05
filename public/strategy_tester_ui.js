@@ -1613,6 +1613,15 @@
                     this.isFullscreen = false;
                 }
                 // Minimize/collapse to bottom bar
+                if (window.__tvBottomDockActive && window.TVBottomDock) {
+                    this.isCollapsed = false;
+                    this.container.classList.remove('collapsed');
+                    this.updateHeaderActionButtons();
+                    window.TVBottomDock.syncStrategyTab({ visible: true, detached: false });
+                    window.TVBottomDock.collapse();
+                    this.saveState();
+                    return;
+                }
                 this.isCollapsed = true;
                 this.container.classList.add('collapsed');
                 this.updateHeaderActionButtons();
@@ -1623,6 +1632,10 @@
         }
 
         updateChartLayout(overrideHeight = null) {
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.syncLayout();
+                return;
+            }
             const chartContainer = document.getElementById('tv_chart_container');
             if (!chartContainer) return;
 
@@ -1696,6 +1709,15 @@
                 this.container.style.transform = '';
             }
             this.updateHeaderActionButtons();
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.syncStrategyTab({
+                    visible: true,
+                    detached: this.isDetached
+                });
+                if (!this.isDetached) {
+                    window.TVBottomDock.openTab('strategy');
+                }
+            }
             this.updateChartLayout();
             setTimeout(() => window.dispatchEvent(new Event('resize')), 220);
         }
@@ -2117,9 +2139,25 @@
                 window.StrategyEngine.lastResults = null;
                 window.StrategyEngine.emitStrategyListUpdate();
             }
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                window.TVBottomDock.syncStrategyTab({ visible: false });
+            }
         }
 
         show() {
+            if (window.__tvBottomDockActive && window.TVBottomDock && !this.isDetached) {
+                this.launcherPill.style.display = 'none';
+                this.isCollapsed = false;
+                this.container.classList.remove('collapsed');
+                window.TVBottomDock.syncStrategyTab({
+                    visible: true,
+                    name: this.currentData && this.currentData.strategyName,
+                    activate: true,
+                    detached: false
+                });
+                if (this.currentData) this.renderActiveTab();
+                return;
+            }
             this.container.style.display = 'flex';
             this.launcherPill.style.display = 'none';
             this.updateHeaderActionButtons();
@@ -2129,6 +2167,15 @@
         }
 
         hide() {
+            if (window.__tvBottomDockActive && window.TVBottomDock) {
+                if (this.isDetached) {
+                    this.container.style.display = 'none';
+                    window.TVBottomDock.syncStrategyTab({ visible: true, detached: true });
+                } else {
+                    window.TVBottomDock.collapse();
+                }
+                return;
+            }
             this.container.style.display = 'none';
             this.launcherPill.style.display = 'flex';
             this.updateChartLayout();

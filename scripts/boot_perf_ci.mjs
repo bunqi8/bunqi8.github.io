@@ -165,6 +165,39 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
   await page.waitForFunction(() => window.__tvChartReady === true, null, { timeout: 15000 });
   const chartReadyWallMs = Date.now() - t0;
 
+  if (!adverseMode) {
+    // Verify post-chart lazy BottomDock mounts, switches tabs, resizes chart, and supports strategy detach/redock
+    await page.waitForFunction(() => Boolean(window.TVBottomDock && window.__tvBottomDockActive), null, { timeout: 8000 });
+    const dockCheck = await page.evaluate(() => {
+      const dock = window.TVBottomDock;
+      const rootEl = document.getElementById('tv-bottom-dock');
+      dock.openTab('trading');
+      const openH = parseInt(rootEl?.style.height || '0', 10);
+      const chartBottomOpen = document.getElementById('tv_chart_container')?.style.bottom || '';
+      dock.registerTab({ id: 'ci_orders', title: 'Orders Probe', order: 30, visible: true });
+      dock.openTab('ci_orders');
+      const activeCustom = dock.activeTabId;
+      let strategyWorks = false;
+      if (window.StrategyTesterUI) {
+        window.StrategyTesterUI.show();
+        const dockedInTab = dock.activeTabId === 'strategy' && dock.isOpen;
+        dock.detachActiveTab();
+        const detached = Boolean(window.StrategyTesterUI.isDetached);
+        dock.openTab('strategy');
+        const redocked = !window.StrategyTesterUI.isDetached && dock.activeTabId === 'strategy';
+        window.StrategyTesterUI.destroyAll();
+        strategyWorks = dockedInTab && detached && redocked;
+      }
+      dock.collapse();
+      const closedH = parseInt(rootEl?.style.height || '0', 10);
+      return { openH, isOpenAfterOpen: chartBottomOpen, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
+    });
+    if (dockCheck.openH < 150 || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
+      throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
+    }
+    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px closedH=${dockCheck.closedH}px strategyDetachRedock=${dockCheck.strategyWorks}`);
+  }
+
   const metrics = await page.evaluate(async () => {
     const marks = (window.FlightRecorder && window.FlightRecorder._bootState) ? window.FlightRecorder._bootState : null;
     const maxLongTaskMs = (window.__ciLongTasks || []).reduce((m, v) => Math.max(m, v), 0);
