@@ -78,8 +78,18 @@
             this.pingListeners = new Set();
             this.dynamicSlRules = new Map();
             this.stealthTargets = new Map();
+            this.copierGroups = new Map();
             this.copierLinks = new Map();
             try {
+                const rawGroups = localStorage.getItem('tv_copier_groups_backup_v2');
+                if (rawGroups) {
+                    const parsedG = JSON.parse(rawGroups);
+                    if (parsedG && typeof parsedG === 'object') {
+                        Object.entries(parsedG).forEach(([gid, g]) => {
+                            if (g && g.members) this.copierGroups.set(String(gid), g);
+                        });
+                    }
+                }
                 const rawLinks = localStorage.getItem('tv_copier_links_backup_v1');
                 if (rawLinks) {
                     const parsedLinks = JSON.parse(rawLinks);
@@ -7099,15 +7109,28 @@
                 const obj = {};
                 (this.copierLinks || new Map()).forEach((v, k) => { obj[String(k)] = v; });
                 localStorage.setItem('tv_copier_links_backup_v1', JSON.stringify(obj));
+                const gObj = {};
+                (this.copierGroups || new Map()).forEach((v, k) => { gObj[String(k)] = v; });
+                localStorage.setItem('tv_copier_groups_backup_v2', JSON.stringify(gObj));
             } catch (_) {}
         }
 
         _handleCopierLinksSnapshot(msg) {
             if (!msg) return;
             if (!this.copierLinks) this.copierLinks = new Map();
+            if (!this.copierGroups) this.copierGroups = new Map();
+            const groupsObj = (msg.copier_groups && typeof msg.copier_groups === 'object')
+                ? msg.copier_groups
+                : ((msg.groups && typeof msg.groups === 'object') ? msg.groups : null);
             const linksObj = (msg.copier_links && typeof msg.copier_links === 'object')
                 ? msg.copier_links
                 : ((msg.links && typeof msg.links === 'object') ? msg.links : null);
+            if (groupsObj) {
+                this.copierGroups.clear();
+                Object.entries(groupsObj).forEach(([gid, g]) => {
+                    if (g && g.members) this.copierGroups.set(String(gid), g);
+                });
+            }
             if (linksObj) {
                 this.copierLinks.clear();
                 Object.entries(linksObj).forEach(([k, v]) => {
@@ -7118,6 +7141,19 @@
                 this._persistCopierLinksBackup();
                 this.notifyCopierLinkListeners();
             }
+        }
+
+        getCopierGroupForTrade(accountId, ticket) {
+            const link = this.getCopierLink(accountId, ticket);
+            if (!link) return null;
+            if (link.group_id && this.copierGroups && this.copierGroups.has(String(link.group_id))) {
+                return this.copierGroups.get(String(link.group_id));
+            }
+            return null;
+        }
+
+        getAllCopierGroups() {
+            return Array.from((this.copierGroups || new Map()).values());
         }
 
         getCopierLink(targetAccountId, targetTicket) {

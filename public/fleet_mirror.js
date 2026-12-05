@@ -16,6 +16,9 @@
             this._lastPopHtmlKey = '';
             this.plottedGhosts = new Map(); // key: `${accId}:${ticket}` -> { accId, ticket }
             this.ghostChartLines = new Map(); // key: `${accId}:${ticket}` -> { entryLine, tpLine, slLine, dynLine, creating* }
+            this._autoPreviewGhostKeys = new Set(); // ghost keys opened automatically by Draft Sync / Paste
+            this._lastObservedTradeSigs = new Map(); // key -> last full target sig seen on active account
+            this._selfEditedSigs = new Map(); // key -> target sig initiated on active chart
             this._dismissedDiffSigs = new Set();
             this._lastDiscovery = null;
             this._ghostEpoch = 0;
@@ -194,6 +197,48 @@
             return diffs;
         }
 
+        _tradeFullSig(t, dec = 2) {
+            if (!t) return '';
+            return [
+                t.kind || '',
+                Number(t.entry || 0).toFixed(dec),
+                Number(t.lots || 0).toFixed(4),
+                Number(t.sl || 0).toFixed(dec),
+                Number(t.tp || 0).toFixed(dec),
+                t.hideSl ? '1' : '0',
+                t.hideTp ? '1' : '0',
+                this._dynRuleSig(t.dynRule)
+            ].join('|');
+        }
+
+        _targetsFromSnapshot(snap, sideFallback = 'BUY') {
+            if (!snap || typeof snap !== 'object') return null;
+            const entry = Number(snap.price || 0);
+            const sl = Number(snap.sl || 0);
+            const tp = Number(snap.tp || 0);
+            const lots = Number(snap.lots || 0);
+            if (!(entry > 0 || sl > 0 || tp > 0 || lots > 0)) return null;
+            return {
+                kind: String(snap.kind || 'position'),
+                orderType: String(snap.order_type || sideFallback),
+                side: String(sideFallback || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY',
+                entry,
+                lots,
+                sl,
+                tp,
+                hideSl: Boolean(snap.hide_sl),
+                hideTp: Boolean(snap.hide_tp),
+                dynRule: snap.dyn_sl_rule || null
+            };
+        }
+
+        markSelfEdited(accountId, ticket) {
+            const key = `${String(accountId || '')}:${String(ticket || '')}`;
+            const cur = this._lastObservedTradeSigs.get(key);
+            if (cur) this._selfEditedSigs.set(key, cur);
+            this._selfEditedSigs.set(`${key}::pending`, String(Date.now()));
+        }
+
         _computeScaledLots(srcLots, targetAcc, sym, key = null) {
             const ui = this._getTradeUI();
             if (key && this.qtyOverrides && this.qtyOverrides.has(key)) {
@@ -350,82 +395,197 @@
                 }
             }
 
-            // Linked Trades & Change Warnings for current active account + current symbol
+            // Linked Groups (N-account bi-directional) & Change Warnings for current active account + current symbol
             const linkedDiffs = [];
-            for (const link of allLinks) {
-                if (!link || String(link.target_account_id) !== activeAccId) continue;
-                const tgtPos = activePosList.find(p => String(p.ticket) === String(link.target_ticket));
-                const tgtOrd = activeOrdList.find(o => String(o.ticket) === String(link.target_ticket));
-                const tgtTrade = tgtPos || tgtOrd;
-                if (!tgtTrade) continue;
-                const tgtIsPending = Boolean(tgtOrd && !tgtPos);
+            const linkedGroups = [];
+            const allGroups = typeof api.getAllCopierGroups === 'function' ? api.getAllCopierGroups() : [];
+            const activeTradeMap = new Map();
+            for (const p of activePosList) activeTradeMap.set(String(p.ticket), { trade: p, isPending: false });
+            for (const o of activeOrdList) activeTradeMap.set(String(o.ticket), { trade: o, isPending: true });
 
-                const srcAccId = String(link.source_account_id);
-                const srcAcc = (api.accounts || []).find(a => String(a.id) === srcAccId);
-                if (!srcAcc) continue;
+            // Record local changes observed on the active chart to avoid nagging the editor's own chart
+            for (const [tkt, entry] of activeTradeMap.entries()) {
+                const k = `${activeAccId}:${tkt}`;
+                const tTargets = this._extractTradeTargets(activeAccId, entry.trade, entry.isPending);
+                const fullSig = this._tradeFullSig(tTargets, dec);
+                const prevSig = this._lastObservedTradeSigs.get(k);
+                if (this._selfEditedSigs.has(`${k}::pending`)) {
+                    this._selfEditedSigs.delete(`${k}::pending`);
+                    this._selfEditedSigs.set(k, fullSig);
+                } else if (prevSig && prevSig !== fullSig) {
+                    this._selfEditedSigs.set(k, fullSig);
+                }
+                this._lastObservedTradeSigs.set(k, fullSig);
+            }
 
-                const srcPos = (Array.isArray(srcAcc.positions) ? srcAcc.positions : []).find(p => String(p.ticket) === String(link.source_ticket));
-                const srcOrd = (Array.isArray(srcAcc.orders) ? srcAcc.orders : []).find(o => String(o.ticket) === String(link.source_ticket));
-                const srcTrade = srcPos || srcOrd;
+            const seenDiffPairs = new Set();
+            for (const grp of allGroups) {
+                if (!grp || !Array.isArray(grp.members) || grp.members.length < 2) continue;
+                const curMember = grp.members.find(m => String(m.account_id) === activeAccId && activeTradeMap.has(String(m.ticket)));
+                if (!curMember) continue;
 
-                if (!srcTrade) {
-                    if (srcAcc.is_connected) {
-                        const sig = `${link.target_account_id}:${link.target_ticket}:closed:${link.source_ticket}`;
+                const activeEntry = activeTradeMap.get(String(curMember.ticket));
+                const curTrade = activeEntry.trade;
+                const curIsPending = activeEntry.isPending;
+                const curKey = `${activeAccId}:${curTrade.ticket}`;
+                const curTargets = this._extractTradeTargets(activeAccId, curTrade, curIsPending);
+                const curFullSig = this._tradeFullSig(curTargets, dec);
+                const snapTargets = this._targetsFromSnapshot(grp.shared_snapshot, curTargets.side);
+                const curBaselineLots = Number(curMember.baseline_lots || curTargets.lots || 0);
+                const curQtyChanged = curBaselineLots > 0 && Math.abs(curTargets.lots - curBaselineLots) > 1e-6;
+                const curChangedVsSnap = snapTargets
+                    ? (this._computeSnapshotDiff(curTargets, snapTargets, dec).length > 0 || curQtyChanged)
+                    : false;
+                if (!curChangedVsSnap && this._selfEditedSigs.get(curKey) === curFullSig) {
+                    this._selfEditedSigs.delete(curKey);
+                }
+                const isSelfEdited = curChangedVsSnap && this._selfEditedSigs.get(curKey) === curFullSig;
+
+                const groupPeerRows = [];
+                for (const peerMember of grp.members) {
+                    if (!peerMember) continue;
+                    const peerAccId = String(peerMember.account_id || '');
+                    const peerTicket = peerMember.ticket;
+                    if (peerAccId === activeAccId && String(peerTicket) === String(curTrade.ticket)) continue;
+
+                    const peerAcc = (api.accounts || []).find(a => String(a.id) === peerAccId);
+                    if (!peerAcc) continue;
+                    const peerLabel = this._getAccLabel(peerAcc);
+                    const peerKey = `${peerAccId}:${peerTicket}`;
+                    const pairDedupKey = `${curKey}->${peerKey}`;
+                    if (seenDiffPairs.has(pairDedupKey)) continue;
+                    seenDiffPairs.add(pairDedupKey);
+
+                    const peerPos = (Array.isArray(peerAcc.positions) ? peerAcc.positions : []).find(p => String(p.ticket) === String(peerTicket));
+                    const peerOrd = (Array.isArray(peerAcc.orders) ? peerAcc.orders : []).find(o => String(o.ticket) === String(peerTicket));
+                    const peerTrade = peerPos || peerOrd;
+
+                    if (!peerTrade) {
+                        groupPeerRows.push({
+                            peerKey,
+                            accountId: peerAccId,
+                            accountLabel: peerLabel,
+                            ticket: peerTicket,
+                            isClosed: Boolean(peerAcc.is_connected),
+                            qtyText: peerAcc.is_connected ? 'Closed/Exited' : 'Offline',
+                            diffs: peerAcc.is_connected ? [`${peerLabel} #${peerTicket} closed / exited`] : []
+                        });
+                        if (peerAcc.is_connected) {
+                            const sig = `${activeAccId}:${curTrade.ticket}:closed:${peerKey}`;
+                            linkedDiffs.push({
+                                groupId: grp.group_id,
+                                link: { target_account_id: activeAccId, target_ticket: curTrade.ticket, source_account_id: peerAccId, source_ticket: peerTicket, source_symbol: peerMember.symbol || curTrade.symbol, link_type: 'copied' },
+                                sig,
+                                isClosed: true,
+                                sourceAccountId: peerAccId,
+                                sourceAccountLabel: peerLabel,
+                                sourceTicket: peerTicket,
+                                targetAccountId: activeAccId,
+                                targetTicket: curTrade.ticket,
+                                targetIsPending: curIsPending,
+                                targetTrade: curTrade,
+                                targetTargets: curTargets,
+                                decimals: dec,
+                                diffs: [`${peerLabel} #${peerTicket} closed / exited`]
+                            });
+                        }
+                        continue;
+                    }
+
+                    const peerIsPending = Boolean(peerOrd && !peerPos);
+                    const peerTargets = this._extractTradeTargets(peerAccId, peerTrade, peerIsPending);
+                    allByKey.set(peerKey, {
+                        itemType: peerIsPending ? 'pending' : 'position',
+                        key: peerKey,
+                        accountId: peerAccId,
+                        accountLabel: peerLabel,
+                        account: peerAcc,
+                        ticket: peerTrade.ticket,
+                        rawTrade: peerTrade,
+                        symbol: peerTrade.symbol,
+                        canonSym: curCanon,
+                        decimals: dec,
+                        targets: peerTargets
+                    });
+
+                    const pairDiffs = this._computeSnapshotDiff(peerTargets, curTargets, dec);
+                    const peerBaselineLots = Number(peerMember.baseline_lots || peerTargets.lots || 0);
+                    const peerQtyChanged = peerBaselineLots > 0 && Math.abs(peerTargets.lots - peerBaselineLots) > 1e-6;
+                    const peerChangedVsSnap = snapTargets
+                        ? (this._computeSnapshotDiff(peerTargets, snapTargets, dec).length > 0 || peerQtyChanged)
+                        : false;
+
+                    let qtyNote = '';
+                    let qtyStatus = 'same';
+                    if (peerQtyChanged) {
+                        qtyStatus = 'changed';
+                        qtyNote = curIsPending
+                            ? `⚠ Qty changed on ${peerLabel}: ${peerBaselineLots} → ${peerTargets.lots}`
+                            : `⚠ ${peerLabel} Qty changed: ${peerBaselineLots} → ${peerTargets.lots}`;
+                        pairDiffs.push(`⚠ Qty: ${peerBaselineLots} → ${peerTargets.lots}`);
+                    } else if (Math.abs(peerTargets.lots - curTargets.lots) > 1e-6) {
+                        qtyStatus = 'custom';
+                        qtyNote = `ℹ Qty custom: My ${curTargets.lots} vs ${peerLabel} ${peerTargets.lots}`;
+                    }
+
+                    const shouldWarn = pairDiffs.length > 0 && (peerChangedVsSnap || !curChangedVsSnap || !isSelfEdited || peerQtyChanged);
+                    groupPeerRows.push({
+                        peerKey,
+                        accountId: peerAccId,
+                        accountLabel: peerLabel,
+                        ticket: peerTrade.ticket,
+                        isClosed: false,
+                        targets: peerTargets,
+                        peerQtyChanged,
+                        qtyStatus,
+                        qtyNote,
+                        diffs: pairDiffs
+                    });
+
+                    if (shouldWarn) {
+                        const sig = `${grp.group_id}:${activeAccId}:${curTrade.ticket}:${peerAccId}:${peerTrade.ticket}:${pairDiffs.join(';')}:${qtyNote}`;
                         linkedDiffs.push({
-                            link,
+                            groupId: grp.group_id,
+                            link: {
+                                target_account_id: activeAccId,
+                                target_ticket: curTrade.ticket,
+                                source_account_id: peerAccId,
+                                source_ticket: peerTrade.ticket,
+                                source_symbol: peerTrade.symbol || curTrade.symbol,
+                                link_type: 'copied'
+                            },
                             sig,
-                            isClosed: true,
-                            sourceAccountId: srcAccId,
-                            sourceAccountLabel: this._getAccLabel(srcAcc),
-                            sourceTicket: link.source_ticket,
+                            isClosed: false,
+                            sourceAccountId: peerAccId,
+                            sourceAccountLabel: peerLabel,
+                            sourceTicket: peerTrade.ticket,
+                            sourceTrade: peerTrade,
+                            sourceTargets: peerTargets,
+                            peerQtyChanged,
+                            qtyStatus,
+                            qtyNote,
                             targetAccountId: activeAccId,
-                            targetTicket: tgtTrade.ticket,
-                            targetIsPending: tgtIsPending,
-                            targetTrade: tgtTrade,
+                            targetTicket: curTrade.ticket,
+                            targetIsPending: curIsPending,
+                            targetTrade: curTrade,
+                            targetTargets: curTargets,
                             decimals: dec,
-                            diffs: [`Source ${this._getAccLabel(srcAcc)} #${link.source_ticket} closed / exited`]
+                            diffs: pairDiffs
                         });
                     }
-                    continue;
                 }
 
-                const srcIsPending = Boolean(srcOrd && !srcPos);
-                const srcTargets = this._extractTradeTargets(srcAccId, srcTrade, srcIsPending);
-                const tgtTargets = this._extractTradeTargets(activeAccId, tgtTrade, tgtIsPending);
-                // Keep allByKey updated so plotted ghost on linked trade stays live
-                allByKey.set(`${srcAccId}:${srcTrade.ticket}`, {
-                    itemType: srcIsPending ? 'pending' : 'position',
-                    key: `${srcAccId}:${srcTrade.ticket}`,
-                    accountId: srcAccId,
-                    accountLabel: this._getAccLabel(srcAcc),
-                    account: srcAcc,
-                    ticket: srcTrade.ticket,
-                    rawTrade: srcTrade,
-                    symbol: srcTrade.symbol,
-                    canonSym: curCanon,
-                    decimals: dec,
-                    targets: srcTargets
-                });
-
-                const diffs = this._computeSnapshotDiff(srcTargets, tgtTargets, dec);
-                if (diffs.length > 0) {
-                    const sig = `${link.target_account_id}:${link.target_ticket}:${srcTrade.ticket}:${diffs.join(';')}`;
-                    linkedDiffs.push({
-                        link,
-                        sig,
-                        isClosed: false,
-                        sourceAccountId: srcAccId,
-                        sourceAccountLabel: this._getAccLabel(srcAcc),
-                        sourceTicket: srcTrade.ticket,
-                        sourceTrade: srcTrade,
-                        sourceTargets: srcTargets,
-                        targetAccountId: activeAccId,
-                        targetTicket: tgtTrade.ticket,
-                        targetIsPending: tgtIsPending,
-                        targetTrade: tgtTrade,
-                        targetTargets: tgtTargets,
-                        decimals: dec,
-                        diffs
+                if (groupPeerRows.length > 0) {
+                    linkedGroups.push({
+                        groupId: grp.group_id,
+                        memberCount: grp.members.length,
+                        curTicket: curTrade.ticket,
+                        curAccountId: activeAccId,
+                        curIsPending,
+                        curTrade,
+                        curTargets,
+                        curSelfEdited: isSelfEdited,
+                        peers: groupPeerRows
                     });
                 }
             }
@@ -438,11 +598,13 @@
                 pendingGroups,
                 matchGroups,
                 linkedDiffs,
+                linkedGroups,
                 allByKey,
                 counts: {
                     pending: pendingTotal,
                     match: matchTotal,
-                    diff: linkedDiffs.length
+                    diff: linkedDiffs.length,
+                    groups: linkedGroups.length
                 }
             };
             this._lastDiscovery = state;
@@ -633,6 +795,7 @@
                 ghost: ghostStateStr,
                 ov: ovStr,
                 diffs: st.linkedDiffs.map(d => d.sig),
+                groups: (st.linkedGroups || []).map(g => `${g.groupId}:${g.curTicket}:${g.peers.map(p => `${p.peerKey}:${p.diffs.join(',')}:${p.qtyStatus || ''}`).join(';')}`),
                 matches: st.matchGroups.map(g => g.items.map(i => `${i.key}:${i.diffs.join(',')}`)),
                 pend: st.pendingGroups.map(g => g.items.map(i => `${i.key}:${i.targets.entry}:${i.targets.lots}:${i.scaledLots}:${i.targets.sl}:${i.targets.tp}:${i.targets.hideSl}:${i.targets.hideTp}:${i.targets.dynRule ? i.targets.dynRule.trigger_price : 0}`))
             });
@@ -648,23 +811,51 @@
 
             let sectionsHtml = '';
 
-            // 1. Linked Diffs
+            // 1. Linked Diffs (Bi-directional peer alerts with Draft Visualize -> Approve/Reject)
             if (st.linkedDiffs.length > 0) {
                 sectionsHtml += `<div style="margin-bottom:10px;">
                     <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#f59e0b;letter-spacing:0.4px;margin-bottom:5px;">⚠ Linked Trade Updates (${st.linkedDiffs.length})</div>
                     ${st.linkedDiffs.map(d => `
                         <div style="background:${isDark ? 'rgba(245,158,11,0.10)' : '#fffbeb'};border:1px solid rgba(245,158,11,0.45);border-radius:7px;padding:7px 9px;margin-bottom:6px;">
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-                                <span style="font-weight:800;font-size:11px;">#${d.targetTicket} ⇐ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
+                                <span style="font-weight:800;font-size:11px;">#${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
                                 <div style="display:flex;gap:4px;">
                                     ${!d.isClosed ? renderGhostBtn(`${d.sourceAccountId}:${d.sourceTicket}`) : ''}
                                     ${d.isClosed
                                         ? `<button type="button" class="tv-fm-mirror-close-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#f23645;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
-                                        : `<button type="button" class="tv-fm-sync-diff-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#d97706;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft Sync</button>`}
+                                        : `<button type="button" class="tv-fm-sync-diff-btn" data-sig="${this._esc(d.sig)}" title="Click 1: Plot Ghost + Draft change on chart for visual check; Click 2: Approve ✓ or Reject ↩" style="padding:2px 7px;border-radius:4px;border:none;background:#d97706;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft on Chart</button>`}
                                     <button type="button" class="tv-fm-unlink-btn" data-tacc="${this._esc(d.targetAccountId)}" data-ttkt="${d.targetTicket}" style="padding:2px 6px;border-radius:4px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;cursor:pointer;">Unlink</button>
                                 </div>
                             </div>
                             <div style="font-size:10.5px;color:${isDark ? '#fde68a' : '#92400e'};line-height:1.35;">${d.diffs.map(x => this._esc(x)).join(' · ')}</div>
+                            ${d.qtyNote ? `<div style="font-size:10px;color:${d.peerQtyChanged ? '#fbbf24' : muted};margin-top:2px;">${this._esc(d.qtyNote)}</div>` : ''}
+                        </div>
+                    `).join('')}
+                </div>`;
+            }
+
+            // 1b. Active Linked Groups (N-account membership visibility & Ghost/Draft inspection)
+            if (st.linkedGroups && st.linkedGroups.length > 0) {
+                sectionsHtml += `<div style="margin-bottom:10px;">
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#10b981;letter-spacing:0.4px;margin-bottom:5px;">🔗 Linked Trade Groups (${st.linkedGroups.length})</div>
+                    ${st.linkedGroups.map(g => `
+                        <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:7px 9px;margin-bottom:6px;">
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                                <span style="font-weight:800;font-size:11px;">My #${g.curTicket} · <span style="color:#10b981;">${g.memberCount} accounts linked</span> · Lots ${g.curTargets.lots}</span>
+                                <button type="button" class="tv-fm-unlink-btn" data-tacc="${this._esc(g.curAccountId)}" data-ttkt="${g.curTicket}" title="Remove this trade from the linked group (does not close trade)" style="padding:2px 6px;border-radius:4px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;cursor:pointer;">Unlink</button>
+                            </div>
+                            ${g.peers.map(p => `
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
+                                    <div style="min-width:0;">
+                                        <div style="font-size:10.5px;font-weight:700;">${this._esc(p.accountLabel)} #${p.ticket} <span style="color:${muted};font-weight:500;">${p.isClosed ? '(Closed/Exited)' : `· ${p.targets ? p.targets.lots : ''} lots`}</span></div>
+                                        <div style="font-size:10px;color:${p.diffs && p.diffs.length > 0 ? '#f59e0b' : '#10b981'};">${p.diffs && p.diffs.length > 0 ? this._esc(p.diffs.join(' · ')) : 'In sync'}${p.qtyNote ? ` · ${this._esc(p.qtyNote)}` : ''}</div>
+                                    </div>
+                                    ${!p.isClosed ? `<div style="display:flex;gap:4px;flex-shrink:0;">
+                                        ${renderGhostBtn(p.peerKey)}
+                                        ${p.diffs && p.diffs.length > 0 ? `<button type="button" class="tv-fm-group-stage-btn" data-grp="${this._esc(g.groupId)}" data-curtkt="${g.curTicket}" data-pkey="${this._esc(p.peerKey)}" style="padding:2px 6px;border-radius:4px;border:none;background:#2962ff;color:#fff;font-size:10px;font-weight:700;cursor:pointer;">📝 Draft</button>` : ''}
+                                    </div>` : ''}
+                                </div>
+                            `).join('')}
                         </div>
                     `).join('')}
                 </div>`;
@@ -842,6 +1033,32 @@
                     if (d) this.syncLinkedDiff(d);
                 };
             });
+            pop.querySelectorAll('.tv-fm-group-stage-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const grpId = btn.getAttribute('data-grp');
+                    const curTkt = btn.getAttribute('data-curtkt');
+                    const pKey = btn.getAttribute('data-pkey');
+                    const g = (st.linkedGroups || []).find(x => String(x.groupId) === String(grpId) && String(x.curTicket) === String(curTkt));
+                    const peer = g && g.peers.find(p => p.peerKey === pKey);
+                    if (g && peer && peer.targets) {
+                        this._stageTargetsOnChart(
+                            g.curAccountId,
+                            g.curTicket,
+                            g.curTrade.symbol,
+                            g.curIsPending,
+                            peer.targets,
+                            'copied',
+                            {
+                                sourceAccountId: peer.accountId,
+                                sourceTicket: peer.ticket,
+                                sourceSymbol: g.curTrade.symbol,
+                                peerQtyChanged: Boolean(peer.peerQtyChanged),
+                                qtyNote: peer.qtyNote || ''
+                            }
+                        );
+                    }
+                };
+            });
             pop.querySelectorAll('.tv-fm-mirror-close-btn').forEach(btn => {
                 btn.onclick = () => {
                     const sig = btn.getAttribute('data-sig');
@@ -897,12 +1114,13 @@
             ].join(';');
 
             banner.innerHTML = `
-                <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ⇐ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
+                <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
                 <span style="color:#fde68a;font-weight:600;">${this._esc(d.diffs.join(' · '))}${extraCount > 0 ? ` (+${extraCount} more)` : ''}</span>
+                ${d.qtyNote && !d.peerQtyChanged ? `<span style="color:#e5e7eb;font-size:10.5px;">(${this._esc(d.qtyNote)})</span>` : ''}
                 ${!d.isClosed ? `<button id="tv-fdiff-ghost" type="button" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
                 ${d.isClosed
                     ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
-                    : `<button id="tv-fdiff-sync" type="button" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">📝 Draft Sync</button>`}
+                    : `<button id="tv-fdiff-sync" type="button" title="Click 1: Draft + Ghost preview on chart; Click 2: Approve ✓ or Reject ↩" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">📝 Draft on Chart</button>`}
                 <button id="tv-fdiff-unlink" type="button" style="background:rgba(255,255,255,0.12);color:#e5e7eb;border:none;border-radius:4px;padding:3px 7px;font-size:10.5px;cursor:pointer;">Unlink</button>
                 <button id="tv-fdiff-dismiss" type="button" title="Dismiss until value changes" style="background:none;border:none;color:rgba(255,255,255,0.8);font-size:12px;cursor:pointer;">✕</button>
             `;
@@ -1050,9 +1268,24 @@
             }
         }
 
+        clearAutoPreviewGhost(key) {
+            if (!key) return;
+            if (this._autoPreviewGhostKeys && this._autoPreviewGhostKeys.has(key)) {
+                this._autoPreviewGhostKeys.delete(key);
+                this.plottedGhosts.delete(key);
+                const grp = this.ghostChartLines.get(key);
+                if (grp) {
+                    this._removeGhostGroup(grp);
+                    this.ghostChartLines.delete(key);
+                }
+                this.refreshUI();
+            }
+        }
+
         clearAllGhosts() {
             this._ghostEpoch++;
             this.plottedGhosts.clear();
+            if (this._autoPreviewGhostKeys) this._autoPreviewGhostKeys.clear();
             for (const grp of this.ghostChartLines.values()) {
                 this._removeGhostGroup(grp);
             }
@@ -1083,24 +1316,33 @@
                 ui._draftPendingOrder.hide_sl = Boolean(t.hideSl);
                 ui._draftPendingOrder.hide_tp = Boolean(t.hideTp);
                 ui._draftPendingOrder.dynSlRule = t.dynRule ? { ...t.dynRule, state: 'pending_order' } : null;
+                const srcLots = Number(t.lots || 0);
+                const qtyCustom = Math.abs(Number(chosenLots) - srcLots) > 1e-6;
                 ui._draftPendingOrder.copiedFrom = {
                     source_account_id: String(item.accountId),
                     source_ticket: Number(item.ticket),
                     source_symbol: String(item.symbol || ''),
+                    source_lots: srcLots,
+                    target_lots: Number(chosenLots),
+                    qty_custom: qtyCustom,
                     link_type: 'copied'
                 };
                 const existingData = ui.nativeOrderLines ? ui.nativeOrderLines.get('__DRAFT__') : null;
                 if (existingData) {
                     existingData.ord = ui._draftPendingOrder;
-                    ui.openPendingOrderInlineEditor(ui._draftPendingOrder, existingData, existingData.line);
+                    ui.openPendingOrderInlineEditor(ui._draftPendingOrder, existingData, existingData.line, {
+                        stagedQtyNote: qtyCustom ? `ℹ Qty custom: ${chosenLots} (Peer ${item.accountLabel}: ${srcLots})` : `Same Qty (${chosenLots})`
+                    });
                 }
                 ui.syncNativeChartLines();
             }
         }
 
-        async recordClonedLink({ targetAccountId, targetTicket, sourceAccountId, sourceTicket, symbol, sourceSymbol, side, kind, orderType, price, lots, sl, tp, hideSl, hideTp, dynSlRule, linkType = 'copied' }) {
+        async recordClonedLink({ targetAccountId, targetTicket, sourceAccountId, sourceTicket, symbol, sourceSymbol, side, kind, orderType, price, lots, sourceLots, targetLots, qtyCustom, sl, tp, hideSl, hideTp, dynSlRule, linkType = 'copied' }) {
             const api = window.MT5API;
             if (!api || !targetAccountId || !targetTicket || !sourceAccountId || !sourceTicket) return;
+            const tLots = Number(targetLots !== undefined ? targetLots : (lots || 0));
+            const sLots = Number(sourceLots !== undefined ? sourceLots : (lots || 0));
             return await api.upsertCopierLink({
                 target_account_id: String(targetAccountId),
                 target_ticket: Number(targetTicket),
@@ -1111,11 +1353,14 @@
                 target_symbol: String(symbol || ''),
                 side: String(side || '').toUpperCase(),
                 link_type: linkType || 'copied',
+                source_lots: sLots,
+                target_lots: tLots,
+                qty_custom: Boolean(qtyCustom !== undefined ? qtyCustom : (sLots > 0 && tLots > 0 && Math.abs(sLots - tLots) > 1e-6)),
                 last_synced_snapshot: {
                     kind: kind || 'pending',
                     order_type: orderType || '',
                     price: Number(price || 0),
-                    lots: Number(lots || 0),
+                    lots: tLots,
                     sl: Number(sl || 0),
                     tp: Number(tp || 0),
                     hide_sl: Boolean(hideSl),
@@ -1131,7 +1376,13 @@
             const ghostKey = `${sourceInfo.sourceAccountId}:${sourceInfo.sourceTicket}`;
             const st = this._lastDiscovery || this.getDiscoveryState();
             const gItem = st.allByKey.get(ghostKey);
-            if (gItem) this.plottedGhosts.set(ghostKey, gItem);
+            const wasAlreadyPlotted = this.plottedGhosts.has(ghostKey);
+            if (gItem) {
+                this.plottedGhosts.set(ghostKey, gItem);
+                if (!wasAlreadyPlotted && this._autoPreviewGhostKeys) {
+                    this._autoPreviewGhostKeys.add(ghostKey);
+                }
+            }
 
             this.isPopoverOpen = false;
             const pop = document.getElementById('tv-fleet-mirror-popover');
@@ -1141,26 +1392,38 @@
                 const ordData = ui.nativeOrderLines ? ui.nativeOrderLines.get(ticket) : null;
                 const ordObj = (ordData && ordData.ord) || ((window.MT5API && window.MT5API.orders) || []).find(o => String(o.ticket) === String(ticket));
                 if (!ordObj) return;
-                ui.openPendingOrderInlineEditor(ordObj, ordData, ordData && ordData.line, {
+                const curOrdLots = Number(ordObj.lots || 0);
+                const peerLots = Number(srcTargets.lots || curOrdLots);
+                const opts = {
                     nextPrice: srcTargets.entry,
                     nextTp: srcTargets.tp || 0,
                     nextSl: srcTargets.sl || 0,
                     hideTp: Boolean(srcTargets.hideTp),
                     hideSl: Boolean(srcTargets.hideSl),
                     stagedDynRule: srcTargets.dynRule ? { ...srcTargets.dynRule } : null,
-                    stagedLinkMeta: { ...sourceInfo, linkType }
-                });
+                    stagedQtyNote: sourceInfo.qtyNote || (Math.abs(peerLots - curOrdLots) > 1e-6 ? `ℹ Qty kept: ${curOrdLots} (Peer ${peerLots})` : ''),
+                    _autoPreviewGhostKey: !wasAlreadyPlotted ? ghostKey : '',
+                    stagedLinkMeta: { ...sourceInfo, sourceLots: peerLots, linkType }
+                };
+                if (sourceInfo.peerQtyChanged && peerLots > 0) {
+                    opts.nextLots = peerLots;
+                }
+                ui.openPendingOrderInlineEditor(ordObj, ordData, ordData && ordData.line, opts);
             } else {
                 const posData = ui.nativeLines ? ui.nativeLines.get(ticket) : null;
                 const posObj = (posData && posData.pos) || ((window.MT5API && window.MT5API.positions) || []).find(p => String(p.ticket) === String(ticket));
                 if (!posObj) return;
+                const curPosLots = Number(posObj.lots || 0);
+                const peerLots = Number(srcTargets.lots || curPosLots);
                 ui._openInlineProtectionEditor(posData, posObj, posData && posData.posLine, {
                     nextTp: srcTargets.tp || 0,
                     nextSl: srcTargets.sl || 0,
                     hideTp: Boolean(srcTargets.hideTp),
                     hideSl: Boolean(srcTargets.hideSl),
                     stagedDynRule: srcTargets.dynRule ? { ...srcTargets.dynRule } : null,
-                    stagedLinkMeta: { ...sourceInfo, linkType }
+                    stagedQtyNote: sourceInfo.qtyNote || (Math.abs(peerLots - curPosLots) > 1e-6 ? `ℹ Qty kept: ${curPosLots} (Peer ${peerLots})` : ''),
+                    _autoPreviewGhostKey: !wasAlreadyPlotted ? ghostKey : '',
+                    stagedLinkMeta: { ...sourceInfo, sourceLots: peerLots, linkType }
                 });
             }
             this.syncGhostLines(ui);
@@ -1193,7 +1456,9 @@
                 {
                     sourceAccountId: diffItem.sourceAccountId,
                     sourceTicket: diffItem.sourceTicket,
-                    sourceSymbol: diffItem.link.source_symbol || diffItem.targetTrade.symbol
+                    sourceSymbol: diffItem.link.source_symbol || diffItem.targetTrade.symbol,
+                    peerQtyChanged: Boolean(diffItem.peerQtyChanged),
+                    qtyNote: diffItem.qtyNote || ''
                 }
             );
         }

@@ -5655,6 +5655,8 @@
                 hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : (stealthRule ? Boolean(stealthRule.hide_sl) : globalStealth),
                 stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
                 stagedLinkMeta: opts && opts.stagedLinkMeta ? opts.stagedLinkMeta : null,
+                stagedQtyNote: opts && opts.stagedQtyNote ? String(opts.stagedQtyNote) : '',
+                _autoPreviewGhostKey: opts && opts._autoPreviewGhostKey ? String(opts._autoPreviewGhostKey) : '',
                 prevPrice: Number(curPos.open_price || 0),
                 nextPrice: 0,
                 mode: 'edit_both',
@@ -7238,6 +7240,8 @@
                 hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : this._resolveInitialPendingStealth(curOrd, 'sl'),
                 stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
                 stagedLinkMeta: opts && opts.stagedLinkMeta ? opts.stagedLinkMeta : null,
+                stagedQtyNote: opts && opts.stagedQtyNote ? String(opts.stagedQtyNote) : '',
+                _autoPreviewGhostKey: opts && opts._autoPreviewGhostKey ? String(opts._autoPreviewGhostKey) : '',
                 mode: 'edit_pending_order',
                 status: 'idle',
                 statusText: '',
@@ -7383,6 +7387,9 @@
                                 orderType: kind.kindLabel,
                                 price: isLiveMarket ? (res.price || nextPrice) : nextPrice,
                                 lots: nextLots,
+                                sourceLots: copiedFrom.source_lots !== undefined ? copiedFrom.source_lots : nextLots,
+                                targetLots: nextLots,
+                                qtyCustom: copiedFrom.source_lots !== undefined ? (Math.abs(Number(nextLots) - Number(copiedFrom.source_lots)) > 1e-6) : Boolean(copiedFrom.qty_custom),
                                 sl: nextSl,
                                 tp: nextTp,
                                 hideSl: wantHideSl,
@@ -7460,6 +7467,8 @@
                             orderType: curOrd.mt5_type || curOrd.orderType || '',
                             price: nextPrice,
                             lots: nextLots,
+                            sourceLots: pending.stagedLinkMeta.sourceLots !== undefined ? pending.stagedLinkMeta.sourceLots : nextLots,
+                            targetLots: nextLots,
                             sl: nextSl,
                             tp: nextTp,
                             hideSl: wantHideSl,
@@ -7467,6 +7476,11 @@
                             dynSlRule: pending.stagedDynRule || null,
                             linkType: pending.stagedLinkMeta.linkType || 'copied'
                         }).catch(() => {});
+                    } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
+                        window.TVFleetMirror.markSelfEdited(curOrd.account_id, finalTicket);
+                    }
+                    if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
+                        window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
                     }
                     if (pending.data && !pending.data.destroyed) {
                         pending.data.pendingTpPrice = null;
@@ -8089,6 +8103,8 @@
                             orderType: String(curPos.type || 'BUY').toUpperCase(),
                             price: Number(curPos.open_price || 0),
                             lots: Number(curPos.lots || 0),
+                            sourceLots: pending.stagedLinkMeta.sourceLots !== undefined ? pending.stagedLinkMeta.sourceLots : Number(curPos.lots || 0),
+                            targetLots: Number(curPos.lots || 0),
                             sl: nextSl,
                             tp: nextTp,
                             hideSl: wantHideSl,
@@ -8096,6 +8112,11 @@
                             dynSlRule: pending.stagedDynRule || null,
                             linkType: pending.stagedLinkMeta.linkType || 'matched'
                         }).catch(() => {});
+                    } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
+                        window.TVFleetMirror.markSelfEdited(curPos.account_id, curPos.ticket);
+                    }
+                    if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
+                        window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
                     }
                     const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
                     const via = res.transport === 'websocket'
@@ -8828,6 +8849,7 @@
                 const hideTpOn = Boolean(pending.hideTp);
                 const hideSlOn = Boolean(pending.hideSl);
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-left:4px;">${pending.statusText}</span>` : '';
+                const qtyNoteHtml = pending.stagedQtyNote ? `<span style="padding:0 5px;height:15px;display:inline-flex;align-items:center;border-radius:2px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.16)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;margin-right:4px;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : '';
                 bar.innerHTML = `
                     <span style="padding:0 4px 0 6px;">${ticketTag}</span>
                     <span style="padding-right:3px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
@@ -8837,7 +8859,7 @@
                     <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     <button id="tv-prot-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden from broker until arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
                     <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
-                    ${errHint}
+                    ${qtyNoteHtml}${errHint}
                 `;
                 renderActionPair({
                     confirmBg: badgeColor,
@@ -8958,6 +8980,7 @@
                     <input id="tv-pend-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:62px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden until fill/arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:4px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
                     <button id="tv-pend-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL for this pending order (arms on fill)" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
+                    ${pending.stagedQtyNote ? `<span style="padding:0 5px;height:15px;display:inline-flex;align-items:center;border-radius:2px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.16)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;margin-right:4px;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : ''}
                     ${errHint}
                 `;
                 renderActionPair({
@@ -10098,6 +10121,9 @@
             if (!pending) {
                 this._refreshOrderGroupHighlight();
                 return;
+            }
+            if (pending._autoPreviewGhostKey && window.TVFleetMirror && typeof window.TVFleetMirror.clearAutoPreviewGhost === 'function') {
+                window.TVFleetMirror.clearAutoPreviewGhost(pending._autoPreviewGhostKey);
             }
 
             const { data, fallbackPos, isTpEdit, prevPrice } = pending;
