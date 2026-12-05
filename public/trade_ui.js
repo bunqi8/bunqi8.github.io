@@ -1669,20 +1669,10 @@
                 iframeDoc.addEventListener('mouseenter', () => { this.isMouseOverChart = true; });
                 iframeDoc.addEventListener('mouseleave', () => {
                     this.isMouseOverChart = false;
-                    const hadHover = this._hoveredOrderTicket != null;
-                    const prevStealth = this._hoveredStealthTarget;
-                    this._hoveredOrderTicket = null;
+                    this._clearOrderHoverDwell();
                     this._hoveredLineTarget = null;
-                    this._hoveredStealthTarget = null;
                     this._hideLineHoverProjection();
-                    if (prevStealth) {
-                        this._syncHoveredStealthLines(prevStealth, null, iframeDoc);
-                    }
-                    if (hadHover && !this._mouseIsDownInChart && !this._isDraggingTargetLine && (this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0))) {
-                        this.syncNativeChartLines();
-                    } else {
-                        this._refreshOrderGroupHighlight(iframeDoc);
-                    }
+                    this._applyChartHoverState(null, null, iframeDoc);
                 });
                 iframeDoc.addEventListener('mousemove', (e) => {
                     this.isMouseOverChart = true;
@@ -1708,6 +1698,7 @@
                 }, { passive: true, capture: true });
                 iframeDoc.addEventListener('mousedown', (e) => {
                     this._mouseIsDownInChart = true;
+                    this._clearOrderHoverDwell();
                     this._pendingLineClick = null;
                     if (e && e.altKey && e.button === 0 && this._isMainChartCanvasTarget(e.target)) {
                         e.preventDefault();
@@ -5369,30 +5360,55 @@
             return true;
         }
 
+        _clearOrderHoverDwell() {
+            if (this._orderHoverDwellTimer) {
+                clearTimeout(this._orderHoverDwellTimer);
+                this._orderHoverDwellTimer = null;
+            }
+            this._orderHoverPending = null;
+        }
+
+        _applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc = null) {
+            const prevStealthTarget = this._hoveredStealthTarget;
+            const stealthChanged = (
+                String(prevStealthTarget ? prevStealthTarget.ticket : '') !== String(foundStealthTarget ? foundStealthTarget.ticket : '') ||
+                (prevStealthTarget ? prevStealthTarget.field : null) !== (foundStealthTarget ? foundStealthTarget.field : null)
+            );
+            if (stealthChanged) {
+                this._hoveredStealthTarget = foundStealthTarget;
+                this._syncHoveredStealthLines(prevStealthTarget, foundStealthTarget, iframeDoc);
+            }
+
+            const trackHover = Boolean(this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
+            if (trackHover) {
+                if (this._hoveredOrderTicket !== foundTicket) {
+                    this._hoveredOrderTicket = foundTicket;
+                    if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
+                        this.syncNativeChartLines();
+                    } else {
+                        this._refreshOrderGroupHighlight(iframeDoc);
+                    }
+                } else if (foundTicket != null) {
+                    this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                }
+            } else if (foundStealthTarget != null) {
+                this._renderOrderGroupBracket(iframeDoc, foundStealthTarget.ticket);
+            }
+        }
+
         _onChartHoverForGroup(e, iframeDoc) {
             try {
                 if (!e || (this._posDragSession && this._posDragSession.activated) || this._isDraggingTargetLine) {
+                    this._clearOrderHoverDwell();
                     this._hideLineHoverProjection();
                     return;
                 }
                 const hasAnyOrders = Boolean((this.nativeLines && this.nativeLines.size > 0) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
                 if (!hasAnyOrders || !this._isMainChartCanvasTarget(e.target)) {
-                    const prevStealth = this._hoveredStealthTarget;
+                    this._clearOrderHoverDwell();
                     this._hoveredLineTarget = null;
-                    this._hoveredStealthTarget = null;
                     this._hideLineHoverProjection();
-                    if (prevStealth) {
-                        this._syncHoveredStealthLines(prevStealth, null, iframeDoc);
-                    }
-                    if (this._hoveredOrderTicket != null) {
-                        this._hoveredOrderTicket = null;
-                        const needHoverSync = Boolean((this.nativeLines && this.nativeLines.size > 1) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
-                        if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && needHoverSync) {
-                            this.syncNativeChartLines();
-                        } else {
-                            this._refreshOrderGroupHighlight(iframeDoc);
-                        }
-                    }
+                    this._applyChartHoverState(null, null, iframeDoc);
                     return;
                 }
                 const rect = e.target.getBoundingClientRect();
@@ -5499,16 +5515,6 @@
                     }
                 }
 
-                const prevStealthTarget = this._hoveredStealthTarget;
-                const stealthChanged = (
-                    String(prevStealthTarget ? prevStealthTarget.ticket : '') !== String(foundStealthTarget ? foundStealthTarget.ticket : '') ||
-                    (prevStealthTarget ? prevStealthTarget.field : null) !== (foundStealthTarget ? foundStealthTarget.field : null)
-                );
-                if (stealthChanged) {
-                    this._hoveredStealthTarget = foundStealthTarget;
-                    this._syncHoveredStealthLines(prevStealthTarget, foundStealthTarget, iframeDoc);
-                }
-
                 // Keep projection stable while cursor stays/jitters inside the same quantity cell; hide once cursor leaves
                 const prevHover = this._hoveredLineTarget;
                 const sameQtyHover = Boolean(
@@ -5538,20 +5544,43 @@
                     }, 220);
                 }
 
-                const trackHover = Boolean(this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
-                if (trackHover) {
-                    if (this._hoveredOrderTicket !== foundTicket) {
-                        this._hoveredOrderTicket = foundTicket;
-                        if (!this._mouseIsDownInChart && !this._isDraggingTargetLine && !(this._posDragSession && this._posDragSession.activated)) {
-                            this.syncNativeChartLines();
-                        } else {
-                            this._refreshOrderGroupHighlight(iframeDoc);
-                        }
-                    } else if (foundTicket != null) {
-                        this._renderOrderGroupBracket(iframeDoc, foundTicket);
+                // Require pointer to settle (~350ms dwell without sweeping >12px) before activating hover isolation
+                const nextTicketStr = foundTicket != null ? String(foundTicket) : '';
+                const curTicketStr = this._hoveredOrderTicket != null ? String(this._hoveredOrderTicket) : '';
+                const nextStealthKey = foundStealthTarget ? `${foundStealthTarget.ticket}:${foundStealthTarget.field}` : '';
+                const curStealthKey = this._hoveredStealthTarget ? `${this._hoveredStealthTarget.ticket}:${this._hoveredStealthTarget.field}` : '';
+
+                if (foundTicket == null && foundStealthTarget == null) {
+                    this._clearOrderHoverDwell();
+                    if (curTicketStr !== '' || curStealthKey !== '') {
+                        this._applyChartHoverState(null, null, iframeDoc);
                     }
-                } else if (foundStealthTarget != null) {
-                    this._renderOrderGroupBracket(iframeDoc, foundStealthTarget.ticket);
+                } else if (curTicketStr === nextTicketStr && (curTicketStr !== '' || curStealthKey === nextStealthKey)) {
+                    this._clearOrderHoverDwell();
+                    this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc);
+                } else {
+                    const p = this._orderHoverPending;
+                    const movedDist = p ? Math.hypot(localX - p.anchorX, localY - p.anchorY) : Infinity;
+                    const sameCandidate = Boolean(p && p.ticketStr === nextTicketStr && p.stealthKey === nextStealthKey);
+                    if (!sameCandidate || movedDist > 12) {
+                        this._clearOrderHoverDwell();
+                        const snapTicket = foundTicket;
+                        const snapStealth = foundStealthTarget;
+                        this._orderHoverPending = {
+                            ticketStr: nextTicketStr,
+                            stealthKey: nextStealthKey,
+                            anchorX: localX,
+                            anchorY: localY,
+                        };
+                        this._orderHoverDwellTimer = setTimeout(() => {
+                            this._orderHoverDwellTimer = null;
+                            this._orderHoverPending = null;
+                            if (!this.isMouseOverChart || this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) {
+                                return;
+                            }
+                            this._applyChartHoverState(snapTicket, snapStealth, iframeDoc);
+                        }, 350);
+                    }
                 }
             } catch (_) {}
         }
