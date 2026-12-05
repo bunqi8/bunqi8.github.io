@@ -72,10 +72,26 @@
             this.symbolSpecListeners = new Set();
             this.dynamicSlListeners = new Set();
             this.stealthListeners = new Set();
+            this.copierLinkListeners = new Set();
+            this.fleetMirrorListeners = new Set();
             this.notificationListeners = new Set();
             this.pingListeners = new Set();
             this.dynamicSlRules = new Map();
             this.stealthTargets = new Map();
+            this.copierLinks = new Map();
+            try {
+                const rawLinks = localStorage.getItem('tv_copier_links_backup_v1');
+                if (rawLinks) {
+                    const parsedLinks = JSON.parse(rawLinks);
+                    if (parsedLinks && typeof parsedLinks === 'object') {
+                        Object.entries(parsedLinks).forEach(([k, v]) => {
+                            if (v && v.target_account_id && v.target_ticket && v.source_account_id && v.source_ticket) {
+                                this.copierLinks.set(String(k), v);
+                            }
+                        });
+                    }
+                }
+            } catch (_) {}
             try {
                 const rawStealth = localStorage.getItem('tv_stealth_targets_v1');
                 if (rawStealth) {
@@ -2547,6 +2563,7 @@
                     }, 2500).then(() => {
                         this.fetchPositions(id);
                         this.fetchOrders(id).catch(() => {});
+                        this.fetchFleetMirrorSnapshot().catch(() => {});
                         this.loadAllSymbolsCache();
                     }).catch(() => {
                         if (ep.url) {
@@ -4863,10 +4880,11 @@
                         }
                         socket._wsAuthed = true;
 
-                        // 3. Immediately sync positions, pending orders, Dynamic SL rules, and floating PnL on connection
+                        // 3. Immediately sync positions, pending orders, Dynamic SL rules, and Fleet Mirror snapshot on connection
                         this.fetchPositions().catch(() => {});
                         this.fetchOrders().catch(() => {});
                         this.fetchDynamicSlRules().catch(() => {});
+                        this.fetchFleetMirrorSnapshot().catch(() => {});
 
                         ep._reconnectAttempts = 0;
                         ep._gistErrBackoff = 3000;
@@ -4957,6 +4975,10 @@
                                 this._handleDynamicSlSnapshot(msg, ep.id);
                             } else if (msg.type === 'stealth_targets') {
                                 this._handleStealthSnapshot(msg, ep.id);
+                            } else if (msg.type === 'copier_links_response' || msg.type === 'copier_links') {
+                                this._handleCopierLinksSnapshot(msg);
+                            } else if (msg.type === 'fleet_mirror_snapshot_response') {
+                                this._applyFleetMirrorSnapshot(msg, ep.id);
                             } else if (msg.type === 'hf_status' || (msg.type === 'connected' && msg.hf_status)) {
                                 if (msg.bridge_build) {
                                     this.bridgeBuildInfo = { ...msg.bridge_build, endpointId: ep.id, updatedAt: Date.now() };
@@ -6994,6 +7016,302 @@
             try {
                 localStorage.setItem(this._notifiedEventsKey || 'mt5_notified_order_events_v1', JSON.stringify(pruned));
             } catch (_) {}
+        }
+
+        canonicalizeSymbol(sym) {
+            let s = String(sym || '').split(':').pop().toUpperCase().trim();
+            if (!s) return '';
+            // Strip common broker suffix tags (.m, .i, .pro, .e, .ec, .r, .raw, .std, .c, .p, +, etc.)
+            s = s.replace(/(\.(M|I|E|EC|PRO|RAW|STD|R|C|P|A|B|PLUS)|[_+]+)$/i, '');
+            const aliasMap = {
+                GOLD: 'XAUUSD',
+                XAU: 'XAUUSD',
+                SILVER: 'XAGUSD',
+                XAG: 'XAGUSD',
+                DJ30: 'US30',
+                WALLST30: 'US30',
+                US30CASH: 'US30',
+                USTEC: 'NAS100',
+                NDX: 'NAS100',
+                US100: 'NAS100',
+                SPX500: 'US500',
+                SP500: 'US500',
+                DE40: 'GER40',
+                DAX40: 'GER40',
+                XBTUSD: 'BTCUSD'
+            };
+            if (aliasMap[s]) return aliasMap[s];
+            return s;
+        }
+
+        resolveBrokerSymbolForAccount(sourceSym, accountId = null) {
+            const targetAcc = String(accountId || this.activeAccountId || '').trim();
+            const rawSym = String(sourceSym || '').split(':').pop().trim();
+            if (!rawSym) return rawSym;
+            const targetCanon = this.canonicalizeSymbol(rawSym);
+            const catalog = (targetAcc && this._accountSymbolsCache && this._accountSymbolsCache.get(targetAcc))
+                || (Array.isArray(this._allSymbols) ? this._allSymbols : null);
+            if (Array.isArray(catalog) && catalog.length > 0) {
+                const names = catalog.map(it => typeof it === 'string' ? it : (it && (it.name || it.symbol || ''))).filter(Boolean);
+                const exact = names.find(n => n.toUpperCase() === rawSym.toUpperCase());
+                if (exact) return exact;
+                const canonMatch = names.find(n => this.canonicalizeSymbol(n) === targetCanon);
+                if (canonMatch) return canonMatch;
+            }
+            return rawSym;
+        }
+
+        async ensureAutoTradingEnabled(accountId = null) {
+            const targetAcc = accountId || this.activeAccountId;
+            if (!targetAcc) return { success: true, trade_allowed: true };
+            const acc = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+            if (acc && acc.trade_allowed === true) {
+                return { success: true, trade_allowed: true, changed: false };
+            }
+            return await this.setAutoTrading(targetAcc, true);
+        }
+
+        onCopierLinksUpdate(cb) {
+            if (typeof cb === 'function') this.copierLinkListeners.add(cb);
+        }
+
+        notifyCopierLinkListeners() {
+            if (!this.copierLinkListeners) return;
+            const list = Array.from((this.copierLinks || new Map()).values());
+            this.copierLinkListeners.forEach(cb => {
+                try { cb(list); } catch (_) {}
+            });
+        }
+
+        onFleetMirrorUpdate(cb) {
+            if (typeof cb === 'function') this.fleetMirrorListeners.add(cb);
+        }
+
+        notifyFleetMirrorListeners() {
+            if (!this.fleetMirrorListeners) return;
+            this.fleetMirrorListeners.forEach(cb => {
+                try { cb(); } catch (_) {}
+            });
+        }
+
+        _persistCopierLinksBackup() {
+            try {
+                const obj = {};
+                (this.copierLinks || new Map()).forEach((v, k) => { obj[String(k)] = v; });
+                localStorage.setItem('tv_copier_links_backup_v1', JSON.stringify(obj));
+            } catch (_) {}
+        }
+
+        _handleCopierLinksSnapshot(msg) {
+            if (!msg) return;
+            if (!this.copierLinks) this.copierLinks = new Map();
+            const linksObj = (msg.copier_links && typeof msg.copier_links === 'object')
+                ? msg.copier_links
+                : ((msg.links && typeof msg.links === 'object') ? msg.links : null);
+            if (linksObj) {
+                this.copierLinks.clear();
+                Object.entries(linksObj).forEach(([k, v]) => {
+                    if (v && v.target_account_id && v.target_ticket) {
+                        this.copierLinks.set(String(k), v);
+                    }
+                });
+                this._persistCopierLinksBackup();
+                this.notifyCopierLinkListeners();
+            }
+        }
+
+        getCopierLink(targetAccountId, targetTicket) {
+            if (!targetAccountId || !targetTicket || !this.copierLinks) return null;
+            return this.copierLinks.get(`${String(targetAccountId).trim()}:${String(targetTicket).trim()}`) || null;
+        }
+
+        getAllCopierLinks() {
+            return Array.from((this.copierLinks || new Map()).values());
+        }
+
+        async fetchCopierLinks(accountId = null) {
+            const targetAcc = accountId || this.activeAccountId;
+            const ep = this.getEndpointForAccount(targetAcc) || (this.endpoints || []).find(e => e.enabled && e.url);
+            if (!ep) return { success: false, links: {} };
+            try {
+                const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                if (sock && sock.readyState === WebSocket.OPEN) {
+                    const wsRes = await this.wsRequest(ep.id, { action: 'get_copier_links' }, 4000);
+                    if (wsRes && wsRes.success) {
+                        this._handleCopierLinksSnapshot(wsRes);
+                        return wsRes;
+                    }
+                }
+            } catch (_) {}
+            if (!ep.url) return { success: false, links: {} };
+            try {
+                const res = await fetch(`${ep.url}/api/copier_links`, { headers: this.getReqHeaders(ep) });
+                const data = await res.json();
+                if (data && data.success) this._handleCopierLinksSnapshot(data);
+                return data;
+            } catch (e) {
+                return { success: false, error: e.message, links: {} };
+            }
+        }
+
+        async upsertCopierLink(payload) {
+            try {
+                const targetAcc = (payload && payload.target_account_id) || this.activeAccountId;
+                const ep = this.getEndpointForAccount(targetAcc) || (this.endpoints || []).find(e => e.enabled && e.url);
+                const cleanPayload = {
+                    ...payload,
+                    target_account_id: String(targetAcc),
+                    target_ticket: Number(payload.target_ticket),
+                    source_account_id: String(payload.source_account_id),
+                    source_ticket: Number(payload.source_ticket)
+                };
+                if (ep) {
+                    try {
+                        const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                        if (sock && sock.readyState === WebSocket.OPEN) {
+                            const wsRes = await this.wsRequest(ep.id, { action: 'upsert_copier_link', ...cleanPayload }, 4000);
+                            if (wsRes && wsRes.success) {
+                                this._handleCopierLinksSnapshot(wsRes);
+                                this.notifyFleetMirrorListeners();
+                                return wsRes;
+                            }
+                        }
+                    } catch (_) {}
+                    if (ep.url) {
+                        const res = await this._fetchOrderWithGistRetry(ep, '/api/copier_link', {
+                            method: 'POST',
+                            body: JSON.stringify(cleanPayload)
+                        });
+                        const data = await res.json();
+                        if (data && data.success) {
+                            this._handleCopierLinksSnapshot(data);
+                            this.notifyFleetMirrorListeners();
+                        }
+                        return data;
+                    }
+                }
+                return { success: false, error: 'Bridge endpoint offline' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        async deleteCopierLink(targetAccountId, targetTicket) {
+            try {
+                const targetAcc = String(targetAccountId || this.activeAccountId || '').trim();
+                const tkt = Number(targetTicket);
+                const ep = this.getEndpointForAccount(targetAcc) || (this.endpoints || []).find(e => e.enabled && e.url);
+                if (ep) {
+                    try {
+                        const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                        if (sock && sock.readyState === WebSocket.OPEN) {
+                            const wsRes = await this.wsRequest(ep.id, { action: 'delete_copier_link', target_account_id: targetAcc, target_ticket: tkt }, 4000);
+                            if (wsRes && wsRes.success) {
+                                this._handleCopierLinksSnapshot(wsRes);
+                                this.notifyFleetMirrorListeners();
+                                return wsRes;
+                            }
+                        }
+                    } catch (_) {}
+                    if (ep.url) {
+                        const res = await fetch(`${ep.url}/api/copier_link/${encodeURIComponent(targetAcc)}/${encodeURIComponent(tkt)}`, {
+                            method: 'DELETE',
+                            headers: this.getReqHeaders(ep)
+                        });
+                        const data = await res.json();
+                        if (data && data.success) {
+                            this._handleCopierLinksSnapshot(data);
+                            this.notifyFleetMirrorListeners();
+                        }
+                        return data;
+                    }
+                }
+                return { success: false, error: 'Bridge endpoint offline' };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+
+        _applyFleetMirrorSnapshot(data, epId = null) {
+            if (!data || !data.success) return;
+            const epAccounts = (this.accounts || []).filter(acc => !epId || !acc.endpointId || acc.endpointId === epId);
+            if (Array.isArray(data.accounts)) {
+                data.accounts.forEach(srvAcc => {
+                    const local = (this.accounts || []).find(a => String(a.id) === String(srvAcc.id));
+                    if (local) {
+                        local.balance = srvAcc.balance ?? local.balance;
+                        local.equity = srvAcc.equity ?? local.equity;
+                        local.trade_allowed = srvAcc.trade_allowed ?? local.trade_allowed;
+                        local.is_connected = srvAcc.is_connected ?? local.is_connected;
+                    }
+                });
+            }
+            if (Array.isArray(data.positions)) {
+                epAccounts.forEach(acc => {
+                    const accPos = data.positions.filter(p => this._matchesPositionAccount(p, acc));
+                    acc.positions = this.processPositionDiff(acc.id, accPos);
+                });
+                const curActive = this.getActiveAccount();
+                if (curActive && (!epId || !curActive.endpointId || curActive.endpointId === epId)) {
+                    this.positions = curActive.positions || data.positions.filter(p => this._matchesPositionAccount(p, curActive));
+                    this.notifyPositionListeners(this.positions);
+                }
+            }
+            if (Array.isArray(data.orders)) {
+                epAccounts.forEach(acc => {
+                    acc.orders = data.orders.filter(o => !o.account_id || String(o.account_id) === String(acc.id));
+                });
+                const curActive = this.getActiveAccount();
+                if (curActive && (!epId || !curActive.endpointId || curActive.endpointId === epId)) {
+                    this.orders = curActive.orders || [];
+                    this.notifyOrderListeners(this.orders);
+                }
+            }
+            if (data.stealth_snapshot && typeof data.stealth_snapshot === 'object') {
+                this._handleStealthSnapshot(data.stealth_snapshot, epId);
+            } else if (Array.isArray(data.stealth_targets)) {
+                this._handleStealthSnapshot({ targets: data.stealth_targets }, epId);
+            }
+            if (data.dynamic_sl_snapshot && typeof data.dynamic_sl_snapshot === 'object') {
+                this._handleDynamicSlSnapshot(data.dynamic_sl_snapshot, epId);
+            } else if (Array.isArray(data.dynamic_sl_rules)) {
+                this._handleDynamicSlSnapshot({ rules: data.dynamic_sl_rules }, epId);
+            }
+            this._handleCopierLinksSnapshot(data);
+            this._persistAccountsCache();
+            this.notifyFleetMirrorListeners();
+        }
+
+        async fetchFleetMirrorSnapshot(opts = {}) {
+            const activeEp = this.getEndpointForAccount(this.activeAccountId) || (this.endpoints || []).find(e => e.enabled && e.url);
+            const eps = (this.endpoints || []).filter(e => e.enabled && (e.url || (this.wsSockets && this.wsSockets.has(e.id))));
+            const targets = eps.length > 0 ? eps : (activeEp ? [activeEp] : []);
+            if (targets.length === 0) return { success: false, error: 'No endpoints configured' };
+
+            const results = await Promise.all(targets.map(async (ep) => {
+                try {
+                    const sock = this.wsSockets && this.wsSockets.get(ep.id);
+                    if (sock && sock.readyState === WebSocket.OPEN) {
+                        const wsRes = await this.wsRequest(ep.id, { action: 'get_fleet_mirror_snapshot' }, opts.timeoutMs || 5000);
+                        if (wsRes && wsRes.success) {
+                            this._applyFleetMirrorSnapshot(wsRes, ep.id);
+                            return wsRes;
+                        }
+                    }
+                } catch (_) {}
+                if (ep.url) {
+                    try {
+                        const res = await fetch(`${ep.url}/api/fleet/mirror_snapshot`, { headers: this.getReqHeaders(ep) });
+                        const data = await res.json();
+                        if (data && data.success) {
+                            this._applyFleetMirrorSnapshot(data, ep.id);
+                            return data;
+                        }
+                    } catch (_) {}
+                }
+                return null;
+            }));
+            return results.find(r => r && r.success) || { success: false };
         }
 
         _scheduleCloseVerification(targetId) {

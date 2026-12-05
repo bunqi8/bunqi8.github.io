@@ -1848,6 +1848,9 @@
                     if (btnGuard) {
                         btnGuard.classList.toggle('tv-dock-mini-btn-guard-on', isOrderGuard);
                     }
+                    if (window.TVFleetMirror && typeof window.TVFleetMirror.renderPill === 'function') {
+                        window.TVFleetMirror.renderPill(widget, iframeDoc);
+                    }
                     return;
                 }
             }
@@ -1997,6 +2000,9 @@
             }
 
             this.bindOnChartEvents(widget, iframeDoc, isBrokerConnected);
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.renderPill === 'function') {
+                window.TVFleetMirror.renderPill(widget, iframeDoc);
+            }
         }
 
         bindOnChartEvents(widget, iframeDoc, isBrokerConnected) {
@@ -3664,6 +3670,9 @@
 
             // Sweep any orphaned ghost LineToolPosition / LineToolOrder entities (e.g. "position | 0" leftovers)
             this.purgeOrphanedTradingLines(chart);
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.syncGhostLines === 'function') {
+                window.TVFleetMirror.syncGhostLines(this);
+            }
             this._refreshOrderGroupHighlight();
             this._scheduleLayoutOverlappingLines();
         }
@@ -7308,7 +7317,14 @@
                     if (isDraftOrd) {
                         const kind = this._resolveDraftOrderKind(curOrd.type, nextPrice, pending.lineObj || (pending.data && pending.data.line));
                         const stagedDyn = this._draftPendingOrder ? this._draftPendingOrder.dynSlRule : null;
+                        const copiedFrom = this._draftPendingOrder ? this._draftPendingOrder.copiedFrom : null;
                         const isLiveMarket = Boolean(kind.isMarketNow || kind.engineOrderType === 'market');
+                        if (copiedFrom && window.MT5API && typeof window.MT5API.ensureAutoTradingEnabled === 'function') {
+                            const algoRes = await window.MT5API.ensureAutoTradingEnabled(curOrd.account_id);
+                            if (algoRes && algoRes.success === false && algoRes.trade_allowed === false) {
+                                throw new Error(`Could not auto-enable Algo Trading: ${algoRes.error || 'denied'}`);
+                            }
+                        }
                         const res = await window.TradingEngine.placeOrder({
                             symbol: curOrd.symbol || this.currentSymbol,
                             type: kind.side,
@@ -7320,7 +7336,9 @@
                             tp: nextTp,
                             hideSl: wantHideSl,
                             hideTp: wantHideTp,
-                            comment: isLiveMarket ? `TV Chart MARKET` : `TV Chart ${kind.kindLabel}`,
+                            comment: copiedFrom
+                                ? `TV Copy #${copiedFrom.source_ticket}`
+                                : (isLiveMarket ? `TV Chart MARKET` : `TV Chart ${kind.kindLabel}`),
                             entryTimeframe: this._getActiveChartResolution()
                         });
                         if (!res || res.success === false) {
@@ -7346,6 +7364,26 @@
                                     hideTp: Boolean(stagedDyn.hide_sl)
                                 });
                             } catch (_) {}
+                        }
+                        if (copiedFrom && res.ticket && window.TVFleetMirror && typeof window.TVFleetMirror.recordClonedLink === 'function') {
+                            window.TVFleetMirror.recordClonedLink({
+                                targetAccountId: res.account_id || curOrd.account_id,
+                                targetTicket: res.ticket,
+                                sourceAccountId: copiedFrom.source_account_id,
+                                sourceTicket: copiedFrom.source_ticket,
+                                symbol: curOrd.symbol || this.currentSymbol,
+                                sourceSymbol: copiedFrom.source_symbol || curOrd.symbol || this.currentSymbol,
+                                side: kind.side,
+                                kind: isLiveMarket ? 'position' : 'pending',
+                                orderType: kind.kindLabel,
+                                price: isLiveMarket ? (res.price || nextPrice) : nextPrice,
+                                lots: nextLots,
+                                sl: nextSl,
+                                tp: nextTp,
+                                hideSl: wantHideSl,
+                                hideTp: wantHideTp,
+                                dynSlRule: stagedDyn
+                            }).catch(() => {});
                         }
                         this.clearDraftOrderLine({ keepConfirmBar: false });
                         this._handleQuickOrderResponse(res, {
@@ -11373,6 +11411,15 @@
                 if (this._hoverPreview && this._hoverPreview.line) {
                     collectAdapter(this._hoverPreview.line);
                 }
+                if (window.TVFleetMirror && window.TVFleetMirror.ghostChartLines) {
+                    for (const grp of window.TVFleetMirror.ghostChartLines.values()) {
+                        if (!grp || grp.destroyed) continue;
+                        collectAdapter(grp.entryLine);
+                        collectAdapter(grp.tpLine);
+                        collectAdapter(grp.slLine);
+                        collectAdapter(grp.dynLine);
+                    }
+                }
 
                 const tools = model.allLineTools();
                 for (let i = 0; i < tools.length; i++) {
@@ -11659,6 +11706,9 @@
 
         clearAllNativeChartLines() {
             this._draftPendingOrder = null;
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.clearAllGhosts === 'function') {
+                window.TVFleetMirror.clearAllGhosts();
+            }
             this._hideOrderHoverPreview();
             this._dismissTargetConfirmBar({ revert: false });
             this._posDragSession = null;

@@ -1,0 +1,1175 @@
+/**
+ * MT5 Fleet Mirror — Cross-Account Trade Discovery, Real-Time Ghost Plotting,
+ * Clone-to-Draft, Auto-Match SL/TP/DynSL Paste, and Persistent Diff Warnings.
+ */
+(function () {
+    'use strict';
+
+    class TVFleetMirror {
+        constructor() {
+            this.isPopoverOpen = false;
+            this.lotMode = (() => {
+                try { return localStorage.getItem('tv_fleet_mirror_lot_mode') || 'scaled'; } catch (_) { return 'scaled'; }
+            })(); // 'scaled' (srcLots * targetMultiplier) | 'widget' (active widget lots)
+            this.plottedGhosts = new Map(); // key: `${accId}:${ticket}` -> { accId, ticket }
+            this.ghostChartLines = new Map(); // key: `${accId}:${ticket}` -> { entryLine, tpLine, slLine, dynLine, creating* }
+            this._dismissedDiffSigs = new Set();
+            this._lastDiscovery = null;
+            this._ghostEpoch = 0;
+            this._refreshTimer = null;
+            this._init();
+        }
+
+        _init() {
+            const wireApi = () => {
+                const api = window.MT5API;
+                if (!api) return false;
+                if (this._apiWired) return true;
+                this._apiWired = true;
+                const onChange = () => this.refreshUI();
+                if (typeof api.onAccountUpdate === 'function') api.onAccountUpdate(onChange);
+                if (typeof api.onPositionUpdate === 'function') api.onPositionUpdate(onChange);
+                if (typeof api.onOrderUpdate === 'function') api.onOrderUpdate(onChange);
+                if (typeof api.onDynamicSlUpdate === 'function') api.onDynamicSlUpdate(onChange);
+                if (typeof api.onStealthUpdate === 'function') api.onStealthUpdate(onChange);
+                if (typeof api.onCopierLinksUpdate === 'function') api.onCopierLinksUpdate(onChange);
+                if (typeof api.onFleetMirrorUpdate === 'function') api.onFleetMirrorUpdate(onChange);
+                return true;
+            };
+            if (!wireApi()) {
+                const bootInt = setInterval(() => {
+                    if (wireApi()) clearInterval(bootInt);
+                }, 250);
+            }
+            if (typeof document !== 'undefined') {
+                document.addEventListener('click', (e) => {
+                    const pop = document.getElementById('tv-fleet-mirror-popover');
+                    if (this.isPopoverOpen && pop && !pop.contains(e.target)) {
+                        this.isPopoverOpen = false;
+                        pop.style.display = 'none';
+                    }
+                });
+            }
+        }
+
+        _esc(s) {
+            return String(s || '').replace(/[&<>"']/g, (ch) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+        }
+
+        _getTradeUI() {
+            return window.tvTradeUI || window.TradeUIInstance || null;
+        }
+
+        _canonSym(sym) {
+            if (window.MT5API && typeof window.MT5API.canonicalizeSymbol === 'function') {
+                return window.MT5API.canonicalizeSymbol(sym);
+            }
+            return String(sym || '').split(':').pop().toUpperCase().trim()
+                .replace(/(\.(M|I|E|EC|PRO|RAW|STD|R|C|P|A|B|PLUS)|[_+]+)$/i, '');
+        }
+
+        _getAccLabel(acc) {
+            if (!acc) return 'Account';
+            return acc.nickname || acc.broker_name || acc.server || `#${acc.login || acc.id}`;
+        }
+
+        _getDedupedOtherAccounts(activeAccId) {
+            const api = window.MT5API;
+            if (!api || !Array.isArray(api.accounts)) return [];
+            const activeAcc = api.getActiveAccount ? api.getActiveAccount() : api.accounts.find(a => String(a.id) === String(activeAccId));
+            const activePhys = activeAcc && activeAcc.login
+                ? `${String(activeAcc.login).trim()}::${String(activeAcc.server || '').trim().toLowerCase()}`
+                : String(activeAccId || '');
+
+            const byPhys = new Map();
+            for (const a of api.accounts) {
+                if (!a || !a.id) continue;
+                if (String(a.id) === String(activeAccId)) continue;
+                if (typeof api.isAccountPaused === 'function' && api.isAccountPaused(a.id)) continue;
+                const phys = a.login
+                    ? `${String(a.login).trim()}::${String(a.server || '').trim().toLowerCase()}`
+                    : String(a.id);
+                if (phys === activePhys) continue;
+                const existing = byPhys.get(phys);
+                if (!existing || (!existing.is_connected && a.is_connected)) {
+                    byPhys.set(phys, a);
+                }
+            }
+            return Array.from(byPhys.values());
+        }
+
+        _extractTradeTargets(accId, trade, isPending) {
+            const api = window.MT5API;
+            const tkt = trade && trade.ticket;
+            const st = (api && typeof api.getStealthTarget === 'function' && tkt != null)
+                ? api.getStealthTarget(tkt, accId)
+                : null;
+            const dyn = (api && typeof api.getDynamicSlRule === 'function' && tkt != null)
+                ? api.getDynamicSlRule(tkt, accId)
+                : null;
+            const effSl = st && Number(st.sl) > 0 ? Number(st.sl) : Number((trade && trade.sl) || 0);
+            const effTp = st && Number(st.tp) > 0 ? Number(st.tp) : Number((trade && trade.tp) || 0);
+            const hideSl = Boolean((st && st.hide_sl) || (trade && trade.hide_sl));
+            const hideTp = Boolean((st && st.hide_tp) || (trade && trade.hide_tp));
+            const entry = Number((trade && (isPending ? trade.price : (trade.open_price || trade.price_open || trade.price))) || 0);
+            const lots = Number((trade && (trade.lots || trade.volume)) || 0);
+            const side = String((trade && trade.type) || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+            return {
+                kind: isPending ? 'pending' : 'position',
+                orderType: (trade && (trade.mt5_type || trade.orderType || trade.type)) || side,
+                side,
+                entry,
+                lots,
+                sl: effSl > 0 ? effSl : 0,
+                tp: effTp > 0 ? effTp : 0,
+                hideSl: effSl > 0 ? hideSl : false,
+                hideTp: effTp > 0 ? hideTp : false,
+                dynRule: dyn ? {
+                    trigger_price: Number(dyn.trigger_price || 0),
+                    timeframe: String(dyn.timeframe || '1'),
+                    fallback_timeframe: String(dyn.fallback_timeframe || dyn.timeframe || '1'),
+                    exit_mode: String(dyn.exit_mode || 'market'),
+                    exit_preset: String(dyn.exit_preset || 'market'),
+                    exit_price: Number(dyn.exit_price || 0),
+                    hard_sl: Number(dyn.hard_sl || 0),
+                    wick_trail: dyn.wick_trail !== false,
+                    hard_sl_locked: Boolean(dyn.hard_sl_locked),
+                    hide_sl: Boolean(dyn.hide_sl)
+                } : null
+            };
+        }
+
+        _formatTargetTags(t, dec = 2) {
+            const parts = [];
+            if (t.tp > 0) parts.push(`TP ${t.tp.toFixed(dec)}${t.hideTp ? ' 🥷' : ''}`);
+            if (t.sl > 0) parts.push(`SL ${t.sl.toFixed(dec)}${t.hideSl ? ' 🥷' : ''}`);
+            if (t.dynRule && t.dynRule.trigger_price > 0) parts.push(`Dyn ${t.dynRule.timeframe}m@${Number(t.dynRule.trigger_price).toFixed(dec)}`);
+            return parts;
+        }
+
+        _dynRuleSig(r) {
+            if (!r || !(Number(r.trigger_price) > 0)) return 'none';
+            return [
+                Number(r.trigger_price).toFixed(5),
+                String(r.timeframe || ''),
+                String(r.exit_mode || 'market'),
+                String(r.exit_preset || 'market'),
+                Number(r.exit_price || 0).toFixed(5),
+                Number(r.hard_sl || 0).toFixed(5),
+                r.wick_trail !== false ? '1' : '0',
+                r.hide_sl ? '1' : '0'
+            ].join('|');
+        }
+
+        _computeSnapshotDiff(srcTargets, tgtTargets, dec = 2) {
+            const eps = Math.max(Math.pow(10, -dec) * 0.6, 1e-8);
+            const diffs = [];
+            if (srcTargets.kind === 'pending' && tgtTargets.kind === 'pending' && Math.abs(srcTargets.entry - tgtTargets.entry) > eps) {
+                diffs.push(`Entry: ${tgtTargets.entry.toFixed(dec)} → ${srcTargets.entry.toFixed(dec)}`);
+            }
+            if (Math.abs(srcTargets.sl - tgtTargets.sl) > eps || (srcTargets.sl > 0 && srcTargets.hideSl !== tgtTargets.hideSl)) {
+                const fromS = tgtTargets.sl > 0 ? `${tgtTargets.sl.toFixed(dec)}${tgtTargets.hideSl ? '🥷' : ''}` : 'None';
+                const toS = srcTargets.sl > 0 ? `${srcTargets.sl.toFixed(dec)}${srcTargets.hideSl ? '🥷' : ''}` : 'None';
+                diffs.push(`SL: ${fromS} → ${toS}`);
+            }
+            if (Math.abs(srcTargets.tp - tgtTargets.tp) > eps || (srcTargets.tp > 0 && srcTargets.hideTp !== tgtTargets.hideTp)) {
+                const fromT = tgtTargets.tp > 0 ? `${tgtTargets.tp.toFixed(dec)}${tgtTargets.hideTp ? '🥷' : ''}` : 'None';
+                const toT = srcTargets.tp > 0 ? `${srcTargets.tp.toFixed(dec)}${srcTargets.hideTp ? '🥷' : ''}` : 'None';
+                diffs.push(`TP: ${fromT} → ${toT}`);
+            }
+            if (this._dynRuleSig(srcTargets.dynRule) !== this._dynRuleSig(tgtTargets.dynRule)) {
+                if (!tgtTargets.dynRule && srcTargets.dynRule) {
+                    diffs.push(`Dyn SL: +${srcTargets.dynRule.timeframe}m@${Number(srcTargets.dynRule.trigger_price).toFixed(dec)}`);
+                } else if (tgtTargets.dynRule && !srcTargets.dynRule) {
+                    diffs.push(`Dyn SL: Removed`);
+                } else {
+                    diffs.push(`Dyn SL: → ${srcTargets.dynRule.timeframe}m@${Number(srcTargets.dynRule.trigger_price).toFixed(dec)}`);
+                }
+            }
+            return diffs;
+        }
+
+        _computeScaledLots(srcLots, targetAcc, sym) {
+            const ui = this._getTradeUI();
+            if (this.lotMode === 'widget' && ui && Number(ui.lots) > 0) {
+                return ui._snapLotsToSpec ? ui._snapLotsToSpec(ui.lots, sym) : Number(ui.lots);
+            }
+            const mult = (targetAcc && Number(targetAcc.lot_multiplier) > 0) ? Number(targetAcc.lot_multiplier) : 1.0;
+            const raw = Math.max(0.01, Number(srcLots || 0.01) * mult);
+            return (ui && ui._snapLotsToSpec) ? ui._snapLotsToSpec(raw, sym) : Number(raw.toFixed(2));
+        }
+
+        getDiscoveryState() {
+            const api = window.MT5API;
+            const ui = this._getTradeUI();
+            if (!api || !ui) {
+                return { pendingGroups: [], matchGroups: [], linkedDiffs: [], allByKey: new Map(), counts: { pending: 0, match: 0, diff: 0 }, symbol: '' };
+            }
+            const curSym = ui.currentSymbol || '';
+            const curCanon = this._canonSym(curSym);
+            const activeAcc = api.getActiveAccount ? api.getActiveAccount() : null;
+            const activeAccId = activeAcc ? String(activeAcc.id) : String(api.activeAccountId || '');
+            const dec = ui._getSymbolDecimals ? ui._getSymbolDecimals(curSym) : 2;
+            const spread = (Number(ui.currentAsk || 0) > 0 && Number(ui.currentBid || 0) > 0)
+                ? Math.abs(Number(ui.currentAsk) - Number(ui.currentBid))
+                : 0;
+
+            const activePosList = (api.positions || []).filter(p => this._canonSym(p.symbol) === curCanon);
+            const activeOrdList = (api.orders || []).filter(o => !o.isDraft && this._canonSym(o.symbol) === curCanon);
+            const otherAccs = this._getDedupedOtherAccounts(activeAccId);
+            const allLinks = typeof api.getAllCopierLinks === 'function' ? api.getAllCopierLinks() : [];
+
+            const allByKey = new Map(); // `${accId}:${ticket}` -> item (for real-time ghost plotting!)
+            const pendingGroups = [];
+            const matchGroups = [];
+            let pendingTotal = 0;
+            let matchTotal = 0;
+
+            for (const acc of otherAccs) {
+                const aid = String(acc.id);
+                const accLabel = this._getAccLabel(acc);
+                const accOrders = (Array.isArray(acc.orders) ? acc.orders : [])
+                    .filter(o => o && this._canonSym(o.symbol) === curCanon)
+                    .map(o => {
+                        const targets = this._extractTradeTargets(aid, o, true);
+                        const item = {
+                            itemType: 'pending',
+                            key: `${aid}:${o.ticket}`,
+                            accountId: aid,
+                            accountLabel: accLabel,
+                            account: acc,
+                            ticket: o.ticket,
+                            rawTrade: o,
+                            symbol: o.symbol,
+                            canonSym: curCanon,
+                            decimals: dec,
+                            scaledLots: this._computeScaledLots(targets.lots, activeAcc, curSym),
+                            targets
+                        };
+                        allByKey.set(item.key, item);
+                        return item;
+                    });
+                if (accOrders.length > 0) {
+                    pendingTotal += accOrders.length;
+                    pendingGroups.push({ accountId: aid, accountLabel: accLabel, items: accOrders });
+                }
+
+                // Executed Open Positions: ONLY shown if strict match exists (same side, entry within max(spread*1.5, 0.1%), time within 3 min, & not yet linked)
+                const accPositions = (Array.isArray(acc.positions) ? acc.positions : [])
+                    .filter(p => p && this._canonSym(p.symbol) === curCanon);
+                const matchedForAcc = [];
+                for (const srcPos of accPositions) {
+                    const srcTargets = this._extractTradeTargets(aid, srcPos, false);
+                    const fullItem = {
+                        itemType: 'position',
+                        key: `${aid}:${srcPos.ticket}`,
+                        accountId: aid,
+                        accountLabel: accLabel,
+                        account: acc,
+                        ticket: srcPos.ticket,
+                        rawTrade: srcPos,
+                        symbol: srcPos.symbol,
+                        canonSym: curCanon,
+                        decimals: dec,
+                        targets: srcTargets
+                    };
+                    allByKey.set(fullItem.key, fullItem);
+
+                    const srcOpenMs = Number(srcPos.open_time || 0);
+                    const entryTol = Math.max(spread * 1.5, srcTargets.entry * 0.001, 1e-8);
+
+                    let bestTgt = null;
+                    let bestDelta = Infinity;
+                    for (const tgtPos of activePosList) {
+                        if (api.getCopierLink(activeAccId, tgtPos.ticket)) continue; // Already linked
+                        const tgtSide = String(tgtPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                        if (tgtSide !== srcTargets.side) continue;
+                        const tgtOpen = Number(tgtPos.open_price || tgtPos.price_open || tgtPos.price || 0);
+                        const dEntry = Math.abs(srcTargets.entry - tgtOpen);
+                        if (!(dEntry <= entryTol)) continue;
+                        const tgtOpenMs = Number(tgtPos.open_time || 0);
+                        if (srcOpenMs > 0 && tgtOpenMs > 0 && Math.abs(srcOpenMs - tgtOpenMs) > (3 * 60 * 1000)) continue;
+                        if (dEntry < bestDelta) {
+                            bestDelta = dEntry;
+                            bestTgt = tgtPos;
+                        }
+                    }
+                    if (bestTgt) {
+                        const tgtTargets = this._extractTradeTargets(activeAccId, bestTgt, false);
+                        const diffs = this._computeSnapshotDiff(srcTargets, tgtTargets, dec);
+                        matchedForAcc.push({
+                            ...fullItem,
+                            itemType: 'match',
+                            targetAccountId: activeAccId,
+                            targetTicket: bestTgt.ticket,
+                            targetTrade: bestTgt,
+                            targetTargets: tgtTargets,
+                            entryDelta: bestDelta,
+                            diffs
+                        });
+                    }
+                }
+                if (matchedForAcc.length > 0) {
+                    matchTotal += matchedForAcc.length;
+                    matchGroups.push({ accountId: aid, accountLabel: accLabel, items: matchedForAcc });
+                }
+            }
+
+            // Linked Trades & Change Warnings for current active account + current symbol
+            const linkedDiffs = [];
+            for (const link of allLinks) {
+                if (!link || String(link.target_account_id) !== activeAccId) continue;
+                const tgtPos = activePosList.find(p => String(p.ticket) === String(link.target_ticket));
+                const tgtOrd = activeOrdList.find(o => String(o.ticket) === String(link.target_ticket));
+                const tgtTrade = tgtPos || tgtOrd;
+                if (!tgtTrade) continue;
+                const tgtIsPending = Boolean(tgtOrd && !tgtPos);
+
+                const srcAccId = String(link.source_account_id);
+                const srcAcc = (api.accounts || []).find(a => String(a.id) === srcAccId);
+                if (!srcAcc) continue;
+
+                const srcPos = (Array.isArray(srcAcc.positions) ? srcAcc.positions : []).find(p => String(p.ticket) === String(link.source_ticket));
+                const srcOrd = (Array.isArray(srcAcc.orders) ? srcAcc.orders : []).find(o => String(o.ticket) === String(link.source_ticket));
+                const srcTrade = srcPos || srcOrd;
+
+                if (!srcTrade) {
+                    if (srcAcc.is_connected) {
+                        const sig = `${link.target_account_id}:${link.target_ticket}:closed:${link.source_ticket}`;
+                        linkedDiffs.push({
+                            link,
+                            sig,
+                            isClosed: true,
+                            sourceAccountId: srcAccId,
+                            sourceAccountLabel: this._getAccLabel(srcAcc),
+                            sourceTicket: link.source_ticket,
+                            targetAccountId: activeAccId,
+                            targetTicket: tgtTrade.ticket,
+                            targetIsPending: tgtIsPending,
+                            targetTrade: tgtTrade,
+                            decimals: dec,
+                            diffs: [`Source ${this._getAccLabel(srcAcc)} #${link.source_ticket} closed / exited`]
+                        });
+                    }
+                    continue;
+                }
+
+                const srcIsPending = Boolean(srcOrd && !srcPos);
+                const srcTargets = this._extractTradeTargets(srcAccId, srcTrade, srcIsPending);
+                const tgtTargets = this._extractTradeTargets(activeAccId, tgtTrade, tgtIsPending);
+                // Keep allByKey updated so plotted ghost on linked trade stays live
+                allByKey.set(`${srcAccId}:${srcTrade.ticket}`, {
+                    itemType: srcIsPending ? 'pending' : 'position',
+                    key: `${srcAccId}:${srcTrade.ticket}`,
+                    accountId: srcAccId,
+                    accountLabel: this._getAccLabel(srcAcc),
+                    account: srcAcc,
+                    ticket: srcTrade.ticket,
+                    rawTrade: srcTrade,
+                    symbol: srcTrade.symbol,
+                    canonSym: curCanon,
+                    decimals: dec,
+                    targets: srcTargets
+                });
+
+                const diffs = this._computeSnapshotDiff(srcTargets, tgtTargets, dec);
+                if (diffs.length > 0) {
+                    const sig = `${link.target_account_id}:${link.target_ticket}:${srcTrade.ticket}:${diffs.join(';')}`;
+                    linkedDiffs.push({
+                        link,
+                        sig,
+                        isClosed: false,
+                        sourceAccountId: srcAccId,
+                        sourceAccountLabel: this._getAccLabel(srcAcc),
+                        sourceTicket: srcTrade.ticket,
+                        sourceTrade: srcTrade,
+                        sourceTargets: srcTargets,
+                        targetAccountId: activeAccId,
+                        targetTicket: tgtTrade.ticket,
+                        targetIsPending: tgtIsPending,
+                        targetTrade: tgtTrade,
+                        targetTargets: tgtTargets,
+                        decimals: dec,
+                        diffs
+                    });
+                }
+            }
+
+            const state = {
+                symbol: curSym,
+                canonSym: curCanon,
+                activeAccId,
+                decimals: dec,
+                pendingGroups,
+                matchGroups,
+                linkedDiffs,
+                allByKey,
+                counts: {
+                    pending: pendingTotal,
+                    match: matchTotal,
+                    diff: linkedDiffs.length
+                }
+            };
+            this._lastDiscovery = state;
+            return state;
+        }
+
+        // --- Pill inside Top-Left Dock ---
+        renderPill(widget, iframeDoc) {
+            if (!widget || !iframeDoc) return;
+            const st = this.getDiscoveryState();
+            const ui = this._getTradeUI();
+            const isDark = Boolean(ui && ui.getTheme && ui.getTheme().isDark);
+
+            let pill = widget.querySelector('#tv-fleet-mirror-pill');
+            if (!pill) {
+                pill = iframeDoc.createElement('button');
+                pill.id = 'tv-fleet-mirror-pill';
+                pill.type = 'button';
+                pill.onclick = (e) => {
+                    e.stopPropagation();
+                    this.togglePopover(pill, iframeDoc);
+                };
+                widget.appendChild(pill);
+            }
+
+            const c = st.counts;
+            const hasAttention = c.diff > 0 || c.match > 0;
+            const parts = [];
+            if (c.diff > 0) parts.push(`⚠ ${c.diff} Diff`);
+            if (c.match > 0) parts.push(`${c.match} Match`);
+            if (c.pending > 0) parts.push(`${c.pending} Pend`);
+            if (this.plottedGhosts.size > 0) parts.push(`👁 ${this.plottedGhosts.size}`);
+            const label = parts.length > 0 ? `Fleet · ${parts.join(' · ')}` : 'Fleet';
+
+            const bg = c.diff > 0
+                ? (isDark ? 'rgba(180, 83, 9, 0.88)' : 'rgba(254, 243, 199, 0.94)')
+                : (c.match > 0 || c.pending > 0
+                    ? (isDark ? 'rgba(30, 34, 45, 0.85)' : 'rgba(255, 255, 255, 0.82)')
+                    : (isDark ? 'rgba(30, 34, 45, 0.56)' : 'rgba(255, 255, 255, 0.58)'));
+            const border = c.diff > 0
+                ? '#f59e0b'
+                : (c.match > 0
+                    ? '#8b5cf6'
+                    : (c.pending > 0 ? '#2962ff' : (isDark ? 'rgba(255,255,255,0.14)' : 'rgba(19,23,34,0.14)')));
+            const fg = c.diff > 0
+                ? (isDark ? '#fef3c7' : '#92400e')
+                : (isDark ? '#e5e7eb' : '#131722');
+
+            pill.style.cssText = [
+                'margin-left: 6px',
+                'height: 24px',
+                'padding: 0 9px',
+                'border-radius: 6px',
+                `border: 1px solid ${border}`,
+                `background: ${bg}`,
+                `color: ${fg}`,
+                'font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif',
+                'font-size: 11px',
+                'font-weight: 700',
+                'display: inline-flex',
+                'align-items: center',
+                'gap: 5px',
+                'cursor: pointer',
+                'backdrop-filter: blur(8px)',
+                `opacity: ${hasAttention || c.pending > 0 || this.isPopoverOpen ? '0.96' : '0.78'}`,
+                'white-space: nowrap',
+                'box-shadow: 0 2px 8px rgba(0,0,0,0.10)',
+                'transition: opacity 0.15s ease, border-color 0.15s ease'
+            ].join(';');
+
+            const nextHtml = `<span style="font-size:11px;">🌐</span><span>${this._esc(label)}</span>`;
+            if (pill.innerHTML !== nextHtml) pill.innerHTML = nextHtml;
+            pill.title = `Fleet Trade Discovery for ${st.canonSym || 'ticker'} (Pending orders, Matched executed trades, & Diff warnings)`;
+
+            if (this.isPopoverOpen) this._renderPopover(pill, iframeDoc, st);
+            this._renderDiffBanner(st);
+        }
+
+        refreshUI() {
+            const ui = this._getTradeUI();
+            if (!ui) return;
+            const st = this.getDiscoveryState();
+            const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
+            const iframeDoc = iframe && (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document));
+            const widget = iframeDoc ? iframeDoc.getElementById('mt5-trade-widget') : null;
+            if (widget && iframeDoc) {
+                this.renderPill(widget, iframeDoc);
+            } else {
+                this._renderDiffBanner(st);
+                if (this.isPopoverOpen) this._renderPopover(null, null, st);
+            }
+            if (typeof ui.syncNativeChartLines === 'function') {
+                this.syncGhostLines(ui);
+            }
+        }
+
+        togglePopover(pillEl, iframeDoc) {
+            this.isPopoverOpen = !this.isPopoverOpen;
+            if (this.isPopoverOpen && window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {
+                window.MT5API.fetchFleetMirrorSnapshot().catch(() => {});
+            }
+            this._renderPopover(pillEl, iframeDoc, this.getDiscoveryState());
+        }
+
+        _renderPopover(pillEl, iframeDoc, st) {
+            let pop = document.getElementById('tv-fleet-mirror-popover');
+            if (!this.isPopoverOpen) {
+                if (pop) pop.style.display = 'none';
+                return;
+            }
+            if (!pop) {
+                pop = document.createElement('div');
+                pop.id = 'tv-fleet-mirror-popover';
+                pop.onclick = (e) => e.stopPropagation();
+                document.body.appendChild(pop);
+            }
+
+            const ui = this._getTradeUI();
+            const isDark = Boolean(ui && ui.getTheme && ui.getTheme().isDark);
+            const bg = isDark ? '#131722' : '#ffffff';
+            const cardBg = isDark ? '#1a1e2b' : '#f8fafc';
+            const border = isDark ? '#2a2e39' : '#d1d5db';
+            const fg = isDark ? '#e5e7eb' : '#131722';
+            const muted = isDark ? '#9ca3af' : '#64748b';
+
+            let topPx = 62;
+            let leftPx = 18;
+            try {
+                if (pillEl) {
+                    const pr = pillEl.getBoundingClientRect();
+                    const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
+                    const ir = iframe ? iframe.getBoundingClientRect() : { top: 0, left: 0 };
+                    topPx = Math.max(44, Math.round(ir.top + pr.bottom + 6));
+                    leftPx = Math.max(12, Math.min(window.innerWidth - 436, Math.round(ir.left + pr.left)));
+                }
+            } catch (_) {}
+
+            pop.style.cssText = [
+                'position: fixed',
+                `top: ${topPx}px`,
+                `left: ${leftPx}px`,
+                'width: 420px',
+                'max-width: calc(100vw - 24px)',
+                'max-height: calc(100vh - 90px)',
+                'overflow-y: auto',
+                'z-index: 100040',
+                `background: ${bg}`,
+                `border: 1px solid ${border}`,
+                'border-radius: 10px',
+                'padding: 11px 12px',
+                'box-shadow: 0 16px 38px rgba(0,0,0,0.42)',
+                `color: ${fg}`,
+                'font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif',
+                'font-size: 11.5px',
+                'display: block'
+            ].join(';');
+
+            const dec = st.decimals || 2;
+            const renderGhostBtn = (key, title = 'Plot live Ghost lines on chart') => {
+                const on = this.plottedGhosts.has(key);
+                return `<button type="button" class="tv-fm-ghost-btn" data-key="${this._esc(key)}" title="${this._esc(title)}" style="padding:2px 6px;border-radius:4px;border:1px solid ${on ? '#8b5cf6' : border};background:${on ? 'rgba(139,92,246,0.2)' : 'transparent'};color:${on ? '#a78bfa' : muted};font-size:10px;font-weight:700;cursor:pointer;">${on ? '👁 On' : '👁 Ghost'}</button>`;
+            };
+
+            let sectionsHtml = '';
+
+            // 1. Linked Diffs
+            if (st.linkedDiffs.length > 0) {
+                sectionsHtml += `<div style="margin-bottom:10px;">
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#f59e0b;letter-spacing:0.4px;margin-bottom:5px;">⚠ Linked Trade Updates (${st.linkedDiffs.length})</div>
+                    ${st.linkedDiffs.map(d => `
+                        <div style="background:${isDark ? 'rgba(245,158,11,0.10)' : '#fffbeb'};border:1px solid rgba(245,158,11,0.45);border-radius:7px;padding:7px 9px;margin-bottom:6px;">
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                                <span style="font-weight:800;font-size:11px;">#${d.targetTicket} ⇐ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
+                                <div style="display:flex;gap:4px;">
+                                    ${!d.isClosed ? renderGhostBtn(`${d.sourceAccountId}:${d.sourceTicket}`) : ''}
+                                    ${d.isClosed
+                                        ? `<button type="button" class="tv-fm-mirror-close-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#f23645;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Mirror Close ✕</button>`
+                                        : `<button type="button" class="tv-fm-sync-diff-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#d97706;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Sync ✓</button>`}
+                                    <button type="button" class="tv-fm-unlink-btn" data-tacc="${this._esc(d.targetAccountId)}" data-ttkt="${d.targetTicket}" style="padding:2px 6px;border-radius:4px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;cursor:pointer;">Unlink</button>
+                                </div>
+                            </div>
+                            <div style="font-size:10.5px;color:${isDark ? '#fde68a' : '#92400e'};line-height:1.35;">${d.diffs.map(x => this._esc(x)).join(' · ')}</div>
+                        </div>
+                    `).join('')}
+                </div>`;
+            }
+
+            // 2. Executed Position Matches (Strict: same price+time, copy SL/TP/DynSL)
+            if (st.matchGroups.length > 0) {
+                sectionsHtml += `<div style="margin-bottom:10px;">
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#a78bfa;letter-spacing:0.4px;margin-bottom:5px;">⚡ Possible Executed Matches (${st.counts.match})</div>
+                    ${st.matchGroups.map(g => `
+                        <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:7px 9px;margin-bottom:6px;">
+                            <div style="font-weight:700;font-size:10.5px;color:${muted};margin-bottom:5px;">Account: <strong style="color:${fg};">${this._esc(g.accountLabel)}</strong></div>
+                            ${g.items.map(it => {
+                                const tags = this._formatTargetTags(it.targets, dec);
+                                const isBuy = it.targets.side === 'BUY';
+                                return `
+                                <div style="padding:5px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                                        <span>
+                                            <span style="padding:1px 4px;border-radius:3px;background:${isBuy ? 'rgba(41,98,255,0.18)' : 'rgba(242,54,69,0.18)'};color:${isBuy ? '#60a5fa' : '#f87171'};font-weight:800;font-size:9.5px;">${it.targets.side}</span>
+                                            <strong style="margin-left:4px;">#${it.ticket}</strong>
+                                            <span style="color:${muted};"> @ ${it.targets.entry.toFixed(dec)}</span>
+                                            <span style="color:#a78bfa;font-size:10px;margin-left:4px;">↔ My #${it.targetTicket}</span>
+                                        </span>
+                                        <div style="display:flex;gap:4px;">
+                                            ${renderGhostBtn(it.key)}
+                                            <button type="button" class="tv-fm-paste-match-btn" data-key="${this._esc(it.key)}" data-ttkt="${it.targetTicket}" style="padding:2px 7px;border-radius:4px;border:none;background:#8b5cf6;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">${it.diffs.length > 0 ? 'Paste SL/TP & Link ✓' : 'Link ✓'}</button>
+                                        </div>
+                                    </div>
+                                    <div style="font-size:10px;color:${muted};margin-top:3px;">${tags.length > 0 ? this._esc(tags.join(' · ')) : 'No SL/TP/DynSL set on source'}</div>
+                                </div>`;
+                            }).join('')}
+                        </div>
+                    `).join('')}
+                </div>`;
+            }
+
+            // 3. Pending Order Candidates
+            if (st.pendingGroups.length > 0) {
+                sectionsHtml += `<div>
+                    <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#60a5fa;letter-spacing:0.4px;margin-bottom:5px;">📋 Copyable Pending Orders (${st.counts.pending})</div>
+                    ${st.pendingGroups.map(g => `
+                        <div style="background:${cardBg};border:1px solid ${border};border-radius:7px;padding:7px 9px;margin-bottom:6px;">
+                            <div style="font-weight:700;font-size:10.5px;color:${muted};margin-bottom:5px;">Account: <strong style="color:${fg};">${this._esc(g.accountLabel)}</strong></div>
+                            ${g.items.map(it => {
+                                const tags = this._formatTargetTags(it.targets, dec);
+                                const isBuy = it.targets.side === 'BUY';
+                                const typeTxt = String(it.targets.orderType || it.targets.side).replace('_', ' ');
+                                return `
+                                <div style="padding:5px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                                        <span>
+                                            <span style="padding:1px 4px;border-radius:3px;background:${isBuy ? 'rgba(41,98,255,0.18)' : 'rgba(242,54,69,0.18)'};color:${isBuy ? '#60a5fa' : '#f87171'};font-weight:800;font-size:9.5px;">${this._esc(typeTxt)}</span>
+                                            <strong style="margin-left:4px;">#${it.ticket}</strong>
+                                            <span style="color:${fg};font-weight:700;"> @ ${it.targets.entry.toFixed(dec)}</span>
+                                            <span style="color:${muted};font-size:10px;"> (${it.targets.lots} → ${it.scaledLots} lot)</span>
+                                        </span>
+                                        <div style="display:flex;gap:4px;">
+                                            ${renderGhostBtn(it.key)}
+                                            <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" style="padding:2px 7px;border-radius:4px;border:none;background:#2962ff;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Clone Draft</button>
+                                        </div>
+                                    </div>
+                                    ${tags.length > 0 ? `<div style="font-size:10px;color:${muted};margin-top:3px;">${this._esc(tags.join(' · '))}</div>` : ''}
+                                </div>`;
+                            }).join('')}
+                        </div>
+                    `).join('')}
+                </div>`;
+            }
+
+            if (!sectionsHtml) {
+                sectionsHtml = `<div style="padding:18px 10px;text-align:center;color:${muted};font-size:11px;line-height:1.45;">
+                    No copyable pending orders or matching executed positions on other accounts for <strong>${this._esc(st.canonSym || st.symbol)}</strong>.<br>
+                    <span style="font-size:10px;">(Standalone already-executed trades without a match are hidden by rule.)</span>
+                </div>`;
+            }
+
+            pop.innerHTML = `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                    <div>
+                        <div style="font-weight:800;font-size:12.5px;">Fleet Trades · ${this._esc(st.canonSym || st.symbol)}</div>
+                        <div style="font-size:10px;color:${muted};">Inspect live Ghost plots before copying or syncing</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:5px;">
+                        <button id="tv-fm-lot-mode" type="button" title="Toggle Lot Size when cloning" style="padding:3px 7px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:10px;font-weight:700;cursor:pointer;">Lots: ${this.lotMode === 'widget' ? 'My Qty' : 'Src×Mult'}</button>
+                        <button id="tv-fm-refresh-btn" type="button" title="Sync fresh fleet snapshot" style="padding:3px 7px;border-radius:5px;border:1px solid ${border};background:${cardBg};color:${fg};font-size:10px;font-weight:700;cursor:pointer;">↻</button>
+                        <button id="tv-fm-close-pop" type="button" style="background:none;border:none;color:${muted};font-size:13px;cursor:pointer;padding:0 3px;">✕</button>
+                    </div>
+                </div>
+                ${sectionsHtml}
+            `;
+
+            const closeBtn = pop.querySelector('#tv-fm-close-pop');
+            if (closeBtn) closeBtn.onclick = () => { this.isPopoverOpen = false; pop.style.display = 'none'; this.refreshUI(); };
+            const refreshBtn = pop.querySelector('#tv-fm-refresh-btn');
+            if (refreshBtn) refreshBtn.onclick = () => { if (window.MT5API) window.MT5API.fetchFleetMirrorSnapshot().catch(() => {}); };
+            const lotModeBtn = pop.querySelector('#tv-fm-lot-mode');
+            if (lotModeBtn) {
+                lotModeBtn.onclick = () => {
+                    this.lotMode = this.lotMode === 'widget' ? 'scaled' : 'widget';
+                    try { localStorage.setItem('tv_fleet_mirror_lot_mode', this.lotMode); } catch (_) {}
+                    this._renderPopover(pillEl, iframeDoc, this.getDiscoveryState());
+                };
+            }
+
+            pop.querySelectorAll('.tv-fm-ghost-btn').forEach(btn => {
+                btn.onclick = () => this.toggleGhostPlot(btn.getAttribute('data-key'));
+            });
+            pop.querySelectorAll('.tv-fm-clone-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const key = btn.getAttribute('data-key');
+                    const item = st.allByKey.get(key);
+                    if (item) this.clonePendingToDraft(item);
+                };
+            });
+            pop.querySelectorAll('.tv-fm-paste-match-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const key = btn.getAttribute('data-key');
+                    const tTkt = btn.getAttribute('data-ttkt');
+                    for (const g of st.matchGroups) {
+                        const found = g.items.find(x => x.key === key && String(x.targetTicket) === String(tTkt));
+                        if (found) { this.pasteMatchTargets(found); break; }
+                    }
+                };
+            });
+            pop.querySelectorAll('.tv-fm-sync-diff-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const sig = btn.getAttribute('data-sig');
+                    const d = st.linkedDiffs.find(x => x.sig === sig);
+                    if (d) this.syncLinkedDiff(d);
+                };
+            });
+            pop.querySelectorAll('.tv-fm-mirror-close-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const sig = btn.getAttribute('data-sig');
+                    const d = st.linkedDiffs.find(x => x.sig === sig);
+                    if (d) this.mirrorCloseLinked(d);
+                };
+            });
+            pop.querySelectorAll('.tv-fm-unlink-btn').forEach(btn => {
+                btn.onclick = () => {
+                    const tAcc = btn.getAttribute('data-tacc');
+                    const tTkt = Number(btn.getAttribute('data-ttkt'));
+                    if (window.MT5API) window.MT5API.deleteCopierLink(tAcc, tTkt);
+                };
+            });
+        }
+
+        _renderDiffBanner(st) {
+            let banner = document.getElementById('tv-fleet-diff-bar');
+            const activeDiffs = (st && st.linkedDiffs || []).filter(d => !this._dismissedDiffSigs.has(d.sig));
+            if (activeDiffs.length === 0) {
+                if (banner) banner.style.display = 'none';
+                return;
+            }
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'tv-fleet-diff-bar';
+                document.body.appendChild(banner);
+            }
+            const d = activeDiffs[0];
+            const extraCount = activeDiffs.length - 1;
+            const ghostKey = `${d.sourceAccountId}:${d.sourceTicket}`;
+            const ghostOn = this.plottedGhosts.has(ghostKey);
+
+            banner.style.cssText = [
+                'position: fixed',
+                'top: 84px',
+                'left: 50%',
+                'transform: translateX(-50%)',
+                'z-index: 100045',
+                'display: flex',
+                'align-items: center',
+                'gap: 8px',
+                'padding: 6px 11px',
+                'border-radius: 8px',
+                'max-width: calc(100vw - 24px)',
+                `background: ${d.isClosed ? 'rgba(127, 29, 29, 0.96)' : 'rgba(120, 53, 15, 0.96)'}`,
+                `border: 1px solid ${d.isClosed ? '#f87171' : '#fbbf24'}`,
+                'color: #ffffff',
+                'font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                'font-size: 11.5px',
+                'box-shadow: 0 8px 24px rgba(0,0,0,0.35)',
+                'backdrop-filter: blur(8px)'
+            ].join(';');
+
+            banner.innerHTML = `
+                <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ⇐ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
+                <span style="color:#fde68a;font-weight:600;">${this._esc(d.diffs.join(' · '))}${extraCount > 0 ? ` (+${extraCount} more)` : ''}</span>
+                ${!d.isClosed ? `<button id="tv-fdiff-ghost" type="button" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
+                ${d.isClosed
+                    ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Mirror Close ✕</button>`
+                    : `<button id="tv-fdiff-sync" type="button" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Sync Here ✓</button>`}
+                <button id="tv-fdiff-unlink" type="button" style="background:rgba(255,255,255,0.12);color:#e5e7eb;border:none;border-radius:4px;padding:3px 7px;font-size:10.5px;cursor:pointer;">Unlink</button>
+                <button id="tv-fdiff-dismiss" type="button" title="Dismiss until value changes" style="background:none;border:none;color:rgba(255,255,255,0.8);font-size:12px;cursor:pointer;">✕</button>
+            `;
+
+            const gBtn = banner.querySelector('#tv-fdiff-ghost');
+            if (gBtn) gBtn.onclick = () => this.toggleGhostPlot(ghostKey);
+            const sBtn = banner.querySelector('#tv-fdiff-sync');
+            if (sBtn) sBtn.onclick = () => this.syncLinkedDiff(d);
+            const cBtn = banner.querySelector('#tv-fdiff-close');
+            if (cBtn) cBtn.onclick = () => this.mirrorCloseLinked(d);
+            const uBtn = banner.querySelector('#tv-fdiff-unlink');
+            if (uBtn) uBtn.onclick = () => { if (window.MT5API) window.MT5API.deleteCopierLink(d.targetAccountId, d.targetTicket); };
+            const dBtn = banner.querySelector('#tv-fdiff-dismiss');
+            if (dBtn) dBtn.onclick = () => { this._dismissedDiffSigs.add(d.sig); banner.style.display = 'none'; };
+        }
+
+        // --- Ghost Line Chart Rendering ---
+        toggleGhostPlot(key) {
+            if (!key) return;
+            if (this.plottedGhosts.has(key)) {
+                this.plottedGhosts.delete(key);
+            } else {
+                const st = this._lastDiscovery || this.getDiscoveryState();
+                const item = st.allByKey.get(key);
+                if (item) this.plottedGhosts.set(key, item);
+            }
+            this.refreshUI();
+        }
+
+        _removeGhostGroup(group) {
+            if (!group) return;
+            group.destroyed = true;
+            ['entryLine', 'tpLine', 'slLine', 'dynLine'].forEach(k => {
+                if (group[k]) {
+                    try { group[k].remove(); } catch (_) {}
+                    group[k] = null;
+                }
+            });
+        }
+
+        syncGhostLines(tradeUI) {
+            const ui = tradeUI || this._getTradeUI();
+            const tvW = (ui && ui.chartWidget) || window.tvWidget;
+            if (!ui || !tvW) return;
+            let chart = null;
+            try { chart = typeof tvW.activeChart === 'function' ? tvW.activeChart() : (typeof tvW.chart === 'function' ? tvW.chart() : null); } catch (_) { chart = null; }
+            if (!chart || typeof chart.createOrderLine !== 'function') return;
+
+            const st = this._lastDiscovery || this.getDiscoveryState();
+            const activeKeys = new Set();
+            for (const key of Array.from(this.plottedGhosts.keys())) {
+                const liveItem = st.allByKey.get(key);
+                if (!liveItem) {
+                    this.plottedGhosts.delete(key);
+                    continue;
+                }
+                this.plottedGhosts.set(key, liveItem);
+                activeKeys.add(key);
+            }
+
+            // Cleanup removed/inactive ghosts
+            for (const [key, grp] of this.ghostChartLines.entries()) {
+                if (!activeKeys.has(key)) {
+                    this._removeGhostGroup(grp);
+                    this.ghostChartLines.delete(key);
+                }
+            }
+
+            const epoch = this._ghostEpoch;
+            const ensureLine = (grp, prop, createFlag, price, color, style, text, lots, isCancelable) => {
+                if (!(price > 0)) {
+                    if (grp[prop]) {
+                        try { grp[prop].remove(); } catch (_) {}
+                        grp[prop] = null;
+                        grp[`last_${prop}`] = null;
+                    }
+                    return;
+                }
+                const applyProps = (ln) => {
+                    try {
+                        if (grp[`last_${prop}_px`] !== price) { grp[`last_${prop}_px`] = price; ln.setPrice(price); }
+                        if (grp[`last_${prop}_txt`] !== text) { grp[`last_${prop}_txt`] = text; ln.setText(text); }
+                        if (grp[`last_${prop}_lot`] !== lots) { grp[`last_${prop}_lot`] = lots; ln.setQuantity(String(lots || '0')); }
+                        if (!grp[`cfg_${prop}`]) {
+                            grp[`cfg_${prop}`] = true;
+                            ln.setDirection(t.side === 'SELL' ? 'sell' : 'buy')
+                                .setEditable(false)
+                                .setExtendLeft(true)
+                                .setLineStyle(style)
+                                .setLineWidth(1)
+                                .setCancellable(Boolean(isCancelable));
+                            if (typeof ui._styleOrderTargetLine === 'function') {
+                                ui._styleOrderTargetLine(ln, color, 0.72);
+                            } else {
+                                ln.setLineColor(color);
+                            }
+                            if (isCancelable && typeof ln.onCancel === 'function') {
+                                ln.onCancel(() => {
+                                    this.plottedGhosts.delete(grp.key);
+                                    this.refreshUI();
+                                });
+                            }
+                        }
+                    } catch (_) {}
+                };
+
+                if (grp[prop]) {
+                    applyProps(grp[prop]);
+                } else if (!grp[createFlag]) {
+                    grp[createFlag] = true;
+                    chart.createOrderLine().then(ln => {
+                        grp[createFlag] = false;
+                        if (!ln || grp.destroyed || epoch !== this._ghostEpoch || !this.plottedGhosts.has(grp.key)) {
+                            try { if (ln) ln.remove(); } catch (_) {}
+                            return;
+                        }
+                        if (typeof ui._markLineNonPersistent === 'function') ui._markLineNonPersistent(ln);
+                        grp[prop] = ln;
+                        applyProps(ln);
+                    }).catch(() => { grp[createFlag] = false; });
+                }
+            };
+
+            for (const key of activeKeys) {
+                const item = this.plottedGhosts.get(key);
+                if (!item || !item.targets) continue;
+                let grp = this.ghostChartLines.get(key);
+                if (!grp) {
+                    grp = { key, destroyed: false };
+                    this.ghostChartLines.set(key, grp);
+                }
+                const t = item.targets;
+                const tag = `👁 ${item.accountLabel} #${item.ticket}`;
+                const lotsStr = `${t.lots}`;
+                const entryColor = t.side === 'BUY' ? '#06b6d4' : '#f43f5e';
+                ensureLine(grp, 'entryLine', '_cEntry', t.entry, entryColor, 1, `${tag} · ${String(t.orderType || t.side).replace('_', ' ')}`, lotsStr, true);
+                ensureLine(grp, 'tpLine', '_cTp', t.tp, '#10b981', 2, `${tag} · TP${t.hideTp ? ' 🥷' : ''}`, lotsStr, false);
+                ensureLine(grp, 'slLine', '_cSl', t.sl, '#ef4444', 2, `${tag} · SL${t.hideSl ? ' 🥷' : ''}`, lotsStr, false);
+                ensureLine(grp, 'dynLine', '_cDyn', t.dynRule ? Number(t.dynRule.trigger_price) : 0, '#8b5cf6', 2, `${tag} · DynSL ${t.dynRule ? t.dynRule.timeframe : '1'}m`, lotsStr, false);
+            }
+        }
+
+        clearAllGhosts() {
+            this._ghostEpoch++;
+            this.plottedGhosts.clear();
+            for (const grp of this.ghostChartLines.values()) {
+                this._removeGhostGroup(grp);
+            }
+            this.ghostChartLines.clear();
+        }
+
+        // --- Actions ---
+        async clonePendingToDraft(item) {
+            const ui = this._getTradeUI();
+            const api = window.MT5API;
+            if (!ui || !api || !item || !item.targets) return;
+            const activeAcc = api.getActiveAccount ? api.getActiveAccount() : null;
+            const targetAccId = activeAcc ? String(activeAcc.id) : String(api.activeAccountId || '');
+            const targetSym = api.resolveBrokerSymbolForAccount(item.symbol || ui.currentSymbol, targetAccId);
+            const t = item.targets;
+            const scaledLots = this._computeScaledLots(t.lots, activeAcc, targetSym || ui.currentSymbol);
+
+            this.isPopoverOpen = false;
+            const pop = document.getElementById('tv-fleet-mirror-popover');
+            if (pop) pop.style.display = 'none';
+
+            ui.openDraftOrderLine(t.side, t.entry);
+            if (ui._draftPendingOrder) {
+                ui._draftPendingOrder.lots = scaledLots;
+                ui._draftPendingOrder.sl = t.sl || 0;
+                ui._draftPendingOrder.tp = t.tp || 0;
+                ui._draftPendingOrder.hide_sl = Boolean(t.hideSl);
+                ui._draftPendingOrder.hide_tp = Boolean(t.hideTp);
+                ui._draftPendingOrder.dynSlRule = t.dynRule ? { ...t.dynRule, state: 'pending_order' } : null;
+                ui._draftPendingOrder.copiedFrom = {
+                    source_account_id: String(item.accountId),
+                    source_ticket: Number(item.ticket),
+                    source_symbol: String(item.symbol || ''),
+                    link_type: 'copied'
+                };
+                const existingData = ui.nativeOrderLines ? ui.nativeOrderLines.get('__DRAFT__') : null;
+                if (existingData) {
+                    existingData.ord = ui._draftPendingOrder;
+                    ui.openPendingOrderInlineEditor(ui._draftPendingOrder, existingData, existingData.line);
+                }
+                ui.syncNativeChartLines();
+            }
+        }
+
+        async recordClonedLink({ targetAccountId, targetTicket, sourceAccountId, sourceTicket, symbol, sourceSymbol, side, kind, orderType, price, lots, sl, tp, hideSl, hideTp, dynSlRule }) {
+            const api = window.MT5API;
+            if (!api || !targetAccountId || !targetTicket || !sourceAccountId || !sourceTicket) return;
+            return await api.upsertCopierLink({
+                target_account_id: String(targetAccountId),
+                target_ticket: Number(targetTicket),
+                source_account_id: String(sourceAccountId),
+                source_ticket: Number(sourceTicket),
+                symbol_canonical: this._canonSym(symbol || sourceSymbol),
+                source_symbol: String(sourceSymbol || ''),
+                target_symbol: String(symbol || ''),
+                side: String(side || '').toUpperCase(),
+                link_type: 'copied',
+                last_synced_snapshot: {
+                    kind: kind || 'pending',
+                    order_type: orderType || '',
+                    price: Number(price || 0),
+                    lots: Number(lots || 0),
+                    sl: Number(sl || 0),
+                    tp: Number(tp || 0),
+                    hide_sl: Boolean(hideSl),
+                    hide_tp: Boolean(hideTp),
+                    dyn_sl_rule: dynSlRule || null
+                }
+            });
+        }
+
+        async _applyTargetsAndDynSl(targetAccId, ticket, symbol, isPending, srcTargets, linkType = 'copied', sourceInfo = null) {
+            const api = window.MT5API;
+            const ui = this._getTradeUI();
+            if (!api || !window.TradingEngine) return { success: false, error: 'TradingEngine unavailable' };
+
+            const algoRes = await api.ensureAutoTradingEnabled(targetAccId);
+            if (algoRes && algoRes.success === false && algoRes.trade_allowed === false) {
+                throw new Error(`Could not auto-enable Algo Trading on ${targetAccId}: ${algoRes.error || 'denied'}`);
+            }
+
+            let finalTicket = Number(ticket);
+            if (isPending) {
+                const modRes = await window.TradingEngine.modifyOrder({
+                    ticket: finalTicket,
+                    accountId: targetAccId,
+                    price: srcTargets.entry,
+                    sl: srcTargets.sl,
+                    tp: srcTargets.tp,
+                    hideSl: Boolean(srcTargets.hideSl),
+                    hideTp: Boolean(srcTargets.hideTp)
+                });
+                if (!modRes || modRes.success === false) {
+                    throw new Error((modRes && modRes.error) ? modRes.error : 'Pending order modify rejected');
+                }
+                if (modRes.new_ticket || modRes.ticket) finalTicket = Number(modRes.new_ticket || modRes.ticket);
+            } else {
+                const modRes = await window.TradingEngine.modifyPosition({
+                    ticket: finalTicket,
+                    accountId: targetAccId,
+                    sl: srcTargets.sl,
+                    tp: srcTargets.tp,
+                    hideSl: Boolean(srcTargets.hideSl),
+                    hideTp: Boolean(srcTargets.hideTp)
+                });
+                if (!modRes || modRes.success === false) {
+                    throw new Error((modRes && modRes.error) ? modRes.error : 'Position modify rejected');
+                }
+            }
+
+            if (srcTargets.dynRule && srcTargets.dynRule.trigger_price > 0 && typeof window.TradingEngine.setDynamicSlRule === 'function') {
+                await window.TradingEngine.setDynamicSlRule({
+                    accountId: targetAccId,
+                    ticket: finalTicket,
+                    symbol,
+                    triggerPrice: srcTargets.dynRule.trigger_price,
+                    timeframe: srcTargets.dynRule.timeframe,
+                    fallbackTimeframe: srcTargets.dynRule.fallback_timeframe || (ui && ui._getActiveChartResolution ? ui._getActiveChartResolution() : '1'),
+                    exitMode: srcTargets.dynRule.exit_mode || 'market',
+                    exitPreset: srcTargets.dynRule.exit_preset || 'market',
+                    exitPrice: srcTargets.dynRule.exit_price || 0,
+                    hardSl: srcTargets.sl > 0 ? srcTargets.sl : (srcTargets.dynRule.hard_sl || 0),
+                    digits: ui && ui._getSymbolDecimals ? ui._getSymbolDecimals(symbol) : 2,
+                    wickTrail: srcTargets.dynRule.wick_trail !== false,
+                    hardSlLocked: Boolean(srcTargets.dynRule.hard_sl_locked),
+                    hideSl: Boolean(srcTargets.dynRule.hide_sl),
+                    hideTp: Boolean(srcTargets.dynRule.hide_sl)
+                });
+            } else if (typeof window.TradingEngine.deleteDynamicSlRule === 'function') {
+                const existingDyn = api.getDynamicSlRule(finalTicket, targetAccId);
+                if (existingDyn) {
+                    await window.TradingEngine.deleteDynamicSlRule(finalTicket, targetAccId).catch(() => {});
+                }
+            }
+
+            if (sourceInfo) {
+                await api.upsertCopierLink({
+                    target_account_id: String(targetAccId),
+                    target_ticket: finalTicket,
+                    source_account_id: String(sourceInfo.sourceAccountId),
+                    source_ticket: Number(sourceInfo.sourceTicket),
+                    symbol_canonical: this._canonSym(symbol),
+                    source_symbol: String(sourceInfo.sourceSymbol || symbol),
+                    target_symbol: String(symbol),
+                    side: srcTargets.side,
+                    link_type: linkType,
+                    last_synced_snapshot: {
+                        kind: isPending ? 'pending' : 'position',
+                        order_type: srcTargets.orderType,
+                        price: srcTargets.entry,
+                        lots: srcTargets.lots,
+                        sl: srcTargets.sl,
+                        tp: srcTargets.tp,
+                        hide_sl: srcTargets.hideSl,
+                        hide_tp: srcTargets.hideTp,
+                        dyn_sl_rule: srcTargets.dynRule || null
+                    }
+                });
+            }
+            return { success: true, ticket: finalTicket };
+        }
+
+        async pasteMatchTargets(matchItem) {
+            try {
+                await this._applyTargetsAndDynSl(
+                    matchItem.targetAccountId,
+                    matchItem.targetTicket,
+                    matchItem.targetTrade.symbol || matchItem.symbol,
+                    false,
+                    matchItem.targets,
+                    'matched',
+                    {
+                        sourceAccountId: matchItem.accountId,
+                        sourceTicket: matchItem.ticket,
+                        sourceSymbol: matchItem.symbol
+                    }
+                );
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`✓ Copied SL/TP/DynSL from ${matchItem.accountLabel} #${matchItem.ticket} & linked #${matchItem.targetTicket}`, 'success');
+                }
+                this.refreshUI();
+            } catch (e) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Copy Match failed: ${e.message}`, 'error');
+                }
+            }
+        }
+
+        async syncLinkedDiff(diffItem) {
+            try {
+                await this._applyTargetsAndDynSl(
+                    diffItem.targetAccountId,
+                    diffItem.targetTicket,
+                    diffItem.targetTrade.symbol,
+                    diffItem.targetIsPending,
+                    diffItem.sourceTargets,
+                    diffItem.link.link_type || 'copied',
+                    {
+                        sourceAccountId: diffItem.sourceAccountId,
+                        sourceTicket: diffItem.sourceTicket,
+                        sourceSymbol: diffItem.link.source_symbol || diffItem.targetTrade.symbol
+                    }
+                );
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`✓ Synced #${diffItem.targetTicket} with ${diffItem.sourceAccountLabel} #${diffItem.sourceTicket}`, 'success');
+                }
+                this.refreshUI();
+            } catch (e) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Sync failed: ${e.message}`, 'error');
+                }
+            }
+        }
+
+        async mirrorCloseLinked(diffItem) {
+            try {
+                const api = window.MT5API;
+                if (!api || !window.TradingEngine) return;
+                await api.ensureAutoTradingEnabled(diffItem.targetAccountId);
+                let res;
+                if (diffItem.targetIsPending) {
+                    res = await window.TradingEngine.cancelOrder({ ticket: diffItem.targetTicket, accountId: diffItem.targetAccountId });
+                } else {
+                    res = await window.TradingEngine.closePosition({ ticket: diffItem.targetTicket, accountId: diffItem.targetAccountId });
+                }
+                if (!res || res.success === false) {
+                    throw new Error((res && res.error) ? res.error : 'Close rejected');
+                }
+                await api.deleteCopierLink(diffItem.targetAccountId, diffItem.targetTicket);
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`✓ Mirror closed #${diffItem.targetTicket}`, 'success');
+                }
+                this.refreshUI();
+            } catch (e) {
+                if (window.FyersAPI && window.FyersAPI.showToast) {
+                    window.FyersAPI.showToast(`Mirror Close failed: ${e.message}`, 'error');
+                }
+            }
+        }
+    }
+
+    window.TVFleetMirror = new TVFleetMirror();
+})();
