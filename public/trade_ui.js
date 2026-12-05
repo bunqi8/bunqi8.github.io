@@ -416,6 +416,7 @@
                     this.syncNativeChartLines();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     this.updateBottomLauncherBadge();
+                    this._syncLiveAccountBalanceElements();
                 });
             }
             if (window.MT5API && typeof window.MT5API.onOrderUpdate === 'function') {
@@ -424,6 +425,7 @@
                     this.syncNativeChartLines();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                     this.updateBottomLauncherBadge();
+                    this._syncLiveAccountBalanceElements();
                 });
             }
             if (window.MT5API && typeof window.MT5API.onSymbolSpecUpdate === 'function') {
@@ -448,6 +450,8 @@
                     }
                     this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true });
                     this.renderOnChartWidget();
+                    this.updateBottomLauncherBadge();
+                    this._syncLiveAccountBalanceElements();
                     if (this.isOrderTicketOpen) this.renderSideOrderTicket();
                     if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
                 });
@@ -1277,6 +1281,21 @@
                     border-color: #2962ff !important;
                     background: #f8faff !important;
                 }
+                .tv-legend-acc-bal {
+                    padding-left: 5px !important;
+                    margin-left: 2px !important;
+                    border-left: 1px solid rgba(19, 23, 34, 0.14) !important;
+                    color: #089981 !important;
+                    font-weight: 700 !important;
+                    font-variant-numeric: tabular-nums !important;
+                    font-feature-settings: 'tnum' !important;
+                }
+                body.theme-dark .tv-legend-acc-bal,
+                [data-theme="dark"] .tv-legend-acc-bal,
+                .tv-dock-dark .tv-legend-acc-bal {
+                    border-left-color: rgba(255, 255, 255, 0.14) !important;
+                    color: #34d399 !important;
+                }
                 body.theme-dark .tv-legend-lot-wrap,
                 [data-theme="dark"] .tv-legend-lot-wrap,
                 body.theme-dark .tv-legend-acc-pill,
@@ -1810,19 +1829,13 @@
 
             this.syncPricesWithChart();
 
-            const isBrokerConnected = window.TradingEngine ? window.TradingEngine.isBrokerConnected(this.currentSymbol) : false;
-            const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol) : 'mt5';
+            const accDisp = this._getLiveAccountStatusDisplay();
+            const isBrokerConnected = accDisp.isBrokerConnected;
             const isOneClick = Boolean(this.settings.oneClickTrading);
             const isOrderGuard = this.settings.orderGuardEnabled !== false;
             const isGlobalStealth = this._isGlobalStealthEnabled();
             const volSpec = this._getSymbolVolumeSpec(this.currentSymbol);
-            const activeMt5Acc = (activeBrokerKey === 'mt5' && window.MT5API) ? window.MT5API.getActiveAccount() : null;
-            const multiAccCount = (activeBrokerKey === 'mt5' && window.MT5API && window.MT5API.multiAccountSelection) ? window.MT5API.multiAccountSelection.size : 0;
-            const accBadgeLabel = activeBrokerKey === 'mt5'
-                ? (multiAccCount > 1
-                    ? `Fleet ×${multiAccCount}`
-                    : (activeMt5Acc ? (activeMt5Acc.nickname || activeMt5Acc.broker || activeMt5Acc.server || `MT5 #${activeMt5Acc.login || ''}`).slice(0, 14) : 'MT5 Offline'))
-                : (isBrokerConnected ? activeBrokerKey.toUpperCase() : 'Offline');
+            const accBadgeLabel = accDisp.accBadgeLabel;
 
             const spreadPoints = this.getSpreadFormatted();
             const theme = this.getTheme();
@@ -1845,6 +1858,7 @@
                 const askDisp = widget.querySelector('#tv-native-ask-disp');
                 const spreadDisp = widget.querySelector('#tv-native-spread-disp');
                 const lotInput = widget.querySelector('#tv-native-lot-input');
+                this._syncLiveAccountBalanceElements(iframeDoc, accDisp);
 
                 if (bidDisp && askDisp && spreadDisp) {
                     bidDisp.innerHTML = this.formatPipPriceHtml(this.currentBid);
@@ -1940,9 +1954,10 @@
                                 <rect x="3" y="3" width="18" height="18" rx="3" ry="3"/><line x1="15" y1="3" x2="15" y2="21"/>
                             </svg>
                         </button>
-                        <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect'}">
+                        <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${this._escHtml(accDisp.liveTitle)}">
                             <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                             <span>${this._escHtml(accBadgeLabel)}</span>
+                            <span id="tv-native-acc-bal" class="tv-legend-acc-bal" style="display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
                             <span style="opacity:0.65;font-size:9px;margin-left:1px;">▾</span>
                         </button>
                     </div>
@@ -1994,9 +2009,10 @@
                                     <input id="tv-native-lot-input" type="text" class="tv-legend-lot-input" value="${this.lots}" aria-label="Order Lots">
                                     <button id="tv-native-lot-inc" type="button" class="tv-legend-lot-step" title="Increase by ${volSpec.lot_step}">+</button>
                                 </div>
-                                <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect'}">
+                                <button id="tv-native-acc-pill" type="button" class="tv-legend-acc-pill" title="${this._escHtml(accDisp.liveTitle)}">
                                     <span style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
                                     <span>${this._escHtml(accBadgeLabel)}</span>
+                                    <span id="tv-native-acc-bal" class="tv-legend-acc-bal" style="display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
                                     <span style="opacity:0.65;font-size:8.5px;margin-left:1px;">▾</span>
                                 </button>
                             </div>
@@ -4255,6 +4271,87 @@
             return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlFormatted}`;
         }
 
+        _getLiveAccountStatusDisplay() {
+            const isBrokerConnected = window.TradingEngine ? window.TradingEngine.isBrokerConnected(this.currentSymbol) : false;
+            const activeBrokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(this.currentSymbol) : 'mt5';
+            const activeMt5Acc = (activeBrokerKey === 'mt5' && window.MT5API) ? window.MT5API.getActiveAccount() : null;
+            const multiAccCount = (activeBrokerKey === 'mt5' && window.MT5API && window.MT5API.multiAccountSelection) ? window.MT5API.multiAccountSelection.size : 0;
+            const accBadgeLabel = activeBrokerKey === 'mt5'
+                ? (multiAccCount > 1
+                    ? `Fleet ×${multiAccCount}`
+                    : (activeMt5Acc ? (activeMt5Acc.nickname || activeMt5Acc.broker || activeMt5Acc.server || `MT5 #${activeMt5Acc.login || ''}`).slice(0, 14) : 'MT5 Offline'))
+                : (isBrokerConnected ? activeBrokerKey.toUpperCase() : 'Offline');
+
+            let balance = null;
+            let equity = null;
+            let currency = 'USD';
+            if (activeBrokerKey === 'mt5') {
+                if (multiAccCount > 1 && window.MT5API && Array.isArray(window.MT5API.accounts)) {
+                    const selSet = window.MT5API.multiAccountSelection;
+                    const selAccs = window.MT5API.accounts.filter(a => a && selSet.has(String(a.id)));
+                    if (selAccs.length > 0) {
+                        balance = selAccs.reduce((s, a) => s + Number(a.balance || 0), 0);
+                        equity = selAccs.reduce((s, a) => s + Number(a.equity != null ? a.equity : (a.balance || 0)), 0);
+                        currency = String(selAccs[0].currency || 'USD');
+                    }
+                } else if (activeMt5Acc && Number.isFinite(Number(activeMt5Acc.balance))) {
+                    balance = Number(activeMt5Acc.balance);
+                    equity = Number.isFinite(Number(activeMt5Acc.equity)) ? Number(activeMt5Acc.equity) : balance;
+                    if (activeMt5Acc.currency) currency = String(activeMt5Acc.currency);
+                }
+            } else {
+                const ctx = this._getAccountBalanceContext();
+                if (ctx && Number.isFinite(Number(ctx.balance))) {
+                    balance = Number(ctx.balance);
+                    equity = Number(ctx.equity);
+                    currency = ctx.currency || 'USD';
+                }
+            }
+            const currencySym = currency === 'INR' ? '₹' : '$';
+            const balanceText = balance != null
+                ? `${currencySym}${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : '';
+            const equityText = equity != null
+                ? `${currencySym}${equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : '';
+            const openPnl = (balance != null && equity != null) ? (equity - balance) : 0;
+            const liveTitle = balance != null
+                ? `${accBadgeLabel} · Bal: ${balanceText}${Math.abs(openPnl) >= 0.01 ? ` · Eq: ${equityText} (${openPnl >= 0 ? '+' : '-'}${currencySym}${Math.abs(openPnl).toFixed(2)})` : ''} · Click to switch account`
+                : (isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect');
+            return { isBrokerConnected, activeBrokerKey, activeMt5Acc, accBadgeLabel, balance, equity, currencySym, balanceText, equityText, openPnl, liveTitle };
+        }
+
+        _syncLiveAccountBalanceElements(iframeDocOverride = null, precomputed = null) {
+            try {
+                const accDisp = precomputed || this._getLiveAccountStatusDisplay();
+                const doc = this._resolveIframeDoc(iframeDocOverride);
+                if (doc) {
+                    const pill = doc.getElementById('tv-native-acc-pill');
+                    if (pill && pill.getAttribute('title') !== accDisp.liveTitle) {
+                        pill.setAttribute('title', accDisp.liveTitle);
+                    }
+                    const balEl = doc.getElementById('tv-native-acc-bal');
+                    if (balEl) {
+                        if (balEl.textContent !== accDisp.balanceText) balEl.textContent = accDisp.balanceText;
+                        balEl.style.display = accDisp.balanceText ? 'inline' : 'none';
+                    }
+                }
+                const bottomChip = typeof document !== 'undefined' ? document.getElementById('tv-bottom-acc-chip') : null;
+                if (bottomChip) {
+                    if (bottomChip.getAttribute('title') !== accDisp.liveTitle) bottomChip.setAttribute('title', accDisp.liveTitle);
+                    const dot = bottomChip.querySelector('#tv-bottom-acc-dot');
+                    if (dot) dot.style.background = accDisp.isBrokerConnected ? '#089981' : '#f23645';
+                    const nameEl = bottomChip.querySelector('#tv-bottom-acc-name');
+                    if (nameEl && nameEl.textContent !== accDisp.accBadgeLabel) nameEl.textContent = accDisp.accBadgeLabel;
+                    const balEl = bottomChip.querySelector('#tv-bottom-acc-bal');
+                    if (balEl) {
+                        if (balEl.textContent !== accDisp.balanceText) balEl.textContent = accDisp.balanceText;
+                        balEl.style.display = accDisp.balanceText ? 'inline' : 'none';
+                    }
+                }
+            } catch (_) {}
+        }
+
         _getAccountBalanceContext() {
             let balance = 0;
             let equity = 0;
@@ -5429,6 +5526,7 @@
                 const localX = e.clientX - rect.left;
                 const localY = e.clientY - rect.top;
                 let foundTicket = null;
+                let hoverSource = null;
                 let hoveredQtyTarget = null;
                 let foundStealthTarget = null;
 
@@ -5473,6 +5571,7 @@
 
                     if (tpHit.inPill || slHit.inPill || dynSlHit.inPill || posHit.inPill || tpArmHit.inPill || slArmHit.inPill) {
                         foundTicket = ticket;
+                        hoverSource = 'pill';
                     }
                     if (!foundStealthTarget && posLike) {
                         if (tpHit.inPill || tpArmHit.inPill) {
@@ -5516,6 +5615,7 @@
                                 bestDist = d;
                                 if (foundTicket === null) {
                                     foundTicket = ticket;
+                                    hoverSource = 'line';
                                 }
                                 if (posLike && (role === 'tp' || role === 'tp_arm') && this._resolveStealthTriggerLineInfo(posLike, 'tp')) {
                                     foundStealthTarget = { ticket, field: 'tp' };
@@ -5558,7 +5658,7 @@
                     }, 220);
                 }
 
-                // Require pointer to settle (~350ms dwell without sweeping >12px) before activating hover isolation
+                // Require longer stillness on full-width lines (~1100ms) vs label pills (~350ms) so crosshair sweeps don't flicker
                 const nextTicketStr = foundTicket != null ? String(foundTicket) : '';
                 const curTicketStr = this._hoveredOrderTicket != null ? String(this._hoveredOrderTicket) : '';
                 const nextStealthKey = foundStealthTarget ? `${foundStealthTarget.ticket}:${foundStealthTarget.field}` : '';
@@ -5573,16 +5673,25 @@
                     this._clearOrderHoverDwell();
                     this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc);
                 } else {
+                    const effSource = hoverSource || 'line';
+                    const dwellMs = effSource === 'pill' ? 350 : 1100;
+                    const maxJitter = effSource === 'pill' ? 12 : 8;
                     const p = this._orderHoverPending;
                     const movedDist = p ? Math.hypot(localX - p.anchorX, localY - p.anchorY) : Infinity;
-                    const sameCandidate = Boolean(p && p.ticketStr === nextTicketStr && p.stealthKey === nextStealthKey);
-                    if (!sameCandidate || movedDist > 12) {
+                    const sameCandidate = Boolean(
+                        p &&
+                        p.ticketStr === nextTicketStr &&
+                        p.stealthKey === nextStealthKey &&
+                        p.hoverSource === effSource
+                    );
+                    if (!sameCandidate || movedDist > maxJitter) {
                         this._clearOrderHoverDwell();
                         const snapTicket = foundTicket;
                         const snapStealth = foundStealthTarget;
                         this._orderHoverPending = {
                             ticketStr: nextTicketStr,
                             stealthKey: nextStealthKey,
+                            hoverSource: effSource,
                             anchorX: localX,
                             anchorY: localY,
                         };
@@ -5593,7 +5702,7 @@
                                 return;
                             }
                             this._applyChartHoverState(snapTicket, snapStealth, iframeDoc);
-                        }, 350);
+                        }, dwellMs);
                     }
                 }
             } catch (_) {}
@@ -16171,6 +16280,7 @@
             }
 
             const theme = this.getTheme();
+            const accDisp = this._getLiveAccountStatusDisplay();
             const curPositions = (window.PaperTrading && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'paper')) 
                 ? window.PaperTrading.getPositions() 
                 : (this.positions || []);
@@ -16180,6 +16290,7 @@
             const curOpenAttr = bar.getAttribute('data-is-open');
             const curThemeAttr = bar.getAttribute('data-theme-dark');
             if (curPosCountAttr === String(posCount) && curOpenAttr === String(this.isBottomPanelOpen) && curThemeAttr === String(theme.isDark)) {
+                this._syncLiveAccountBalanceElements(null, accDisp);
                 return;
             }
             bar.setAttribute('data-pos-count', String(posCount));
@@ -16199,6 +16310,11 @@
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                 pointer-events: auto;
             `;
+
+            const chipBg = theme.isDark ? '#1e222d' : '#ffffff';
+            const chipFg = theme.isDark ? '#d1d4dc' : '#131722';
+            const chipBalCol = theme.isDark ? '#34d399' : '#089981';
+            const chipSepCol = theme.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(19,23,34,0.16)';
 
             bar.innerHTML = `
                 <button id="tv-bottom-launcher-btn" type="button" style="
@@ -16241,11 +16357,42 @@
                         ">${posCount}</span>
                     ` : ''}
                 </button>
+                <button id="tv-bottom-acc-chip" type="button" title="${this._escHtml(accDisp.liveTitle)}" style="
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 6px;
+                    height: 24px;
+                    padding: 0 9px;
+                    background: ${chipBg};
+                    color: ${chipFg};
+                    border: 1px solid ${theme.border};
+                    border-radius: 4px;
+                    font-size: 11px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+                    white-space: nowrap;
+                ">
+                    <span id="tv-bottom-acc-dot" style="width: 6.5px; height: 6.5px; border-radius: 50%; background: ${accDisp.isBrokerConnected ? '#089981' : '#f23645'}; flex-shrink: 0;"></span>
+                    <span id="tv-bottom-acc-name">${this._escHtml(accDisp.accBadgeLabel)}</span>
+                    <span id="tv-bottom-acc-bal" style="padding-left: 6px; border-left: 1px solid ${chipSepCol}; color: ${chipBalCol}; font-weight: 700; font-variant-numeric: tabular-nums; display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
+                </button>
             `;
 
             const btn = bar.querySelector('#tv-bottom-launcher-btn');
             if (btn) {
                 btn.onclick = () => this.toggleBottomPanel();
+            }
+            const accChip = bar.querySelector('#tv-bottom-acc-chip');
+            if (accChip) {
+                accChip.onclick = () => {
+                    this.bottomActiveTab = 'balance';
+                    if (!this.isBottomPanelOpen) {
+                        this.toggleBottomPanel();
+                    } else {
+                        this.renderBottomTradingPanel();
+                    }
+                };
             }
         }
 
@@ -16970,17 +17117,19 @@
             const bidHtml = this.formatPipPriceHtml(this.currentBid);
             const askHtml = this.formatPipPriceHtml(this.currentAsk);
 
-            // 1. Instantly update on-chart legend widget inside iframe
+            // 1. Instantly update on-chart legend widget & live account balance inside iframe/bottom bar
             try {
                 const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
-                if (iframe && iframe.contentDocument) {
-                    const bidDisp = iframe.contentDocument.getElementById('tv-native-bid-disp');
-                    const askDisp = iframe.contentDocument.getElementById('tv-native-ask-disp');
-                    const spreadDisp = iframe.contentDocument.getElementById('tv-native-spread-disp');
+                const iframeDoc = iframe ? (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document)) : null;
+                if (iframeDoc) {
+                    const bidDisp = iframeDoc.getElementById('tv-native-bid-disp');
+                    const askDisp = iframeDoc.getElementById('tv-native-ask-disp');
+                    const spreadDisp = iframeDoc.getElementById('tv-native-spread-disp');
                     if (bidDisp) bidDisp.innerHTML = bidHtml;
                     if (askDisp) askDisp.innerHTML = askHtml;
                     if (spreadDisp) spreadDisp.innerText = spreadPoints;
                 }
+                this._syncLiveAccountBalanceElements(iframeDoc);
             } catch (_) {}
 
             // 2. Update side ticket drawer
