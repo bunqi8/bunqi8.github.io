@@ -25,6 +25,20 @@ jobs:
       - name: Run Secret & Zero-Credential Guard
         run: python3 scripts/secret_guard.py --all
 
+      - name: Run Chart-First Performance Guard
+        run: python3 scripts/perf_guard.py --all
+
+      - name: Setup Node.js for Boot Perf Gate
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Playwright Cold & Heavy Dead-Tunnel Boot Gate
+        run: |
+          npm install --prefix /tmp/pw-ci --no-save playwright
+          /tmp/pw-ci/node_modules/.bin/playwright install chromium
+          PLAYWRIGHT_MODULE=/tmp/pw-ci/node_modules/playwright/index.mjs node scripts/boot_perf_ci.mjs
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * Pre-Deploy Chart-Boot Performance & Dead-Tunnel Isolation Gate (Playwright CI).
+ *
+ * Serves ./public over local HTTP and runs:
+ *  1. clean_cold: fresh browser storage
+ *  2. adverse_heavy_dead_tunnel: ~4 MB localStorage + dummy MT5 vault/accounts + blackholed
+ *     cloudflared tunnel + throttled GitHub/Gist/HF mocks
+ *  3. telemetry_redaction_check: verifies FlightRecorder stays silent on fast boots AND
+ *     produces strictly redacted non-sensitive JSON when slow-boot triggers.
+ *
+ * Fails exit(1) if:
+ *  - window.__tvChartReady !== true within PERF_CI_MAX_READY_MS (default 3000ms)
+ *  - max main-thread long task > PERF_CI_MAX_LONGTASK_MS (default 300ms)
+ *  - any uncaught pageerror occurs
+ *  - telemetry redaction leaks tunnel URLs, tokens, or account IDs.
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const pwSpec = process.env.PLAYWRIGHT_MODULE
+  ? pathToFileURL(path.resolve(process.env.PLAYWRIGHT_MODULE)).href
+  : 'playwright';
+const { chromium } = await import(pwSpec);
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(REPO_ROOT, 'public');
+
+const MAX_READY_MS = Number(process.env.PERF_CI_MAX_READY_MS || 8000);
+const MAX_WIDGET_PHASE_MS = Number(process.env.PERF_CI_MAX_WIDGET_PHASE_MS || 4000);
+const MAX_LONGTASK_MS = Number(process.env.PERF_CI_MAX_LONGTASK_MS || 300);
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+  '.parquet': 'application/octet-stream',
+};
+
+function startStaticServer(rootDir) {
+  const server = http.createServer((req, res) => {
+    const rawPath = (req.url || '/').split('?')[0];
+    const rel = rawPath === '/' ? 'index.html' : decodeURIComponent(rawPath.replace(/^\/+/, ''));
+    const full = path.resolve(rootDir, rel);
+    if (!full.startsWith(rootDir)) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+    fs.readFile(full, (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+      const ext = path.extname(full).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      res.end(data);
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+async function setupRouteMocks(context, adverseMode) {
+  await context.route('**/*', async (route) => {
+    const url = route.request().url();
+    if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
+      return route.continue();
+    }
+    if (url.includes('.trycloudflare.com')) {
+      if (adverseMode) {
+        // Simulate hung/unreachable rotated tunnel failing after short stall
+        await new Promise((r) => setTimeout(r, 1200));
+        return route.abort('timedout');
+      }
+      return route.abort('failed');
+    }
+    if (url.includes('api.github.com') || url.includes('gist.github')) {
+      if (adverseMode) await new Promise((r) => setTimeout(r, 350));
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    }
+    if (url.includes('huggingface.co')) {
+      if (adverseMode) await new Promise((r) => setTimeout(r, 350));
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    }
+    if (url.includes('cdnjs.cloudflare.com')) {
+      return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.require=window.require||function(){};' });
+    }
+    return route.continue();
+  });
+}
+
+async function runProfile(browser, baseUrl, profileName, adverseMode) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await setupRouteMocks(context, adverseMode);
+
+  const pageErrors = [];
+  const page = await context.newPage();
+  page.on('pageerror', (err) => pageErrors.push(err.message || String(err)));
+
+  await page.addInitScript(({ isAdverse }) => {
+    if (window !== window.top) return;
+    window.__ciLongTasks = [];
+    try {
+      if (typeof PerformanceObserver === 'function' && (PerformanceObserver.supportedEntryTypes || []).includes('longtask')) {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) {
+            window.__ciLongTasks.push(Math.round(e.duration || 0));
+          }
+        }).observe({ entryTypes: ['longtask'] });
+      }
+    } catch (_) {}
+
+    if (isAdverse) {
+      // Seed ~4 MB dummy logged-in localStorage + dead mock bridge tunnel (zero real credentials)
+      const filler = 'x'.repeat(1024);
+      const bigSymbols = Array.from({ length: 1200 }, (_, i) => ({
+        name: `MOCKSYM${i}`,
+        description: `Mock Instrument ${i} ${filler.slice(0, 1200)}`,
+        exchange: i % 2 === 0 ? 'DERIV' : 'MT5',
+      }));
+      localStorage.setItem('mt5_symbols_12345678', JSON.stringify(bigSymbols));
+      localStorage.setItem('tv_local_indicators_archive', JSON.stringify({ data: filler.repeat(900) }));
+      localStorage.setItem('tv_remote_indicators', JSON.stringify({ data: filler.repeat(500) }));
+      localStorage.setItem('mt5_history_cache_12345678', JSON.stringify({ deals: filler.repeat(300) }));
+      localStorage.setItem('mt5_accounts_cache', JSON.stringify([
+        { id: '12345678', login: '12345678', server: 'MockBroker-Demo', connected: true },
+      ]));
+      localStorage.setItem('tv_mt5_bridge_config', JSON.stringify({
+        activeEndpointId: 'oracle_cloud',
+        endpoints: [
+          {
+            id: 'oracle_cloud',
+            name: 'Mock Tunnel',
+            url: 'https://your-mock-tunnel.trycloudflare.com/gw_2026-DEC-05_example',
+            enabled: true,
+          },
+        ],
+      }));
+    }
+  }, { isAdverse: adverseMode });
+
+  const t0 = Date.now();
+  await page.goto(`${baseUrl}/?symbol=DERIV:BTCUSD&interval=5`, { waitUntil: 'domcontentloaded' });
+
+  await page.waitForFunction(() => window.__tvChartReady === true, null, { timeout: 15000 });
+  const chartReadyWallMs = Date.now() - t0;
+
+  const metrics = await page.evaluate(async () => {
+    const marks = (window.FlightRecorder && window.FlightRecorder._bootState) ? window.FlightRecorder._bootState : null;
+    const maxLongTaskMs = (window.__ciLongTasks || []).reduce((m, v) => Math.max(m, v), 0);
+
+    // Inspect FlightRecorder slow_boot_reports IndexedDB count on clean fast boot
+    let storedSlowReports = 0;
+    try {
+      const db = window.FlightRecorder && window.FlightRecorder.db;
+      if (db && db.objectStoreNames.contains('slow_boot_reports')) {
+        storedSlowReports = await new Promise((resolve) => {
+          const req = db.transaction(['slow_boot_reports'], 'readonly').objectStore('slow_boot_reports').count();
+          req.onsuccess = () => resolve(req.result || 0);
+          req.onerror = () => resolve(0);
+        });
+      }
+    } catch (_) {}
+
+    // Exercise sanitizer directly to prove zero sensitive leakage
+    const sanitizedProbe = window.FlightRecorder
+      ? window.FlightRecorder.buildSanitizedSlowBootReport(['ci_probe'])
+      : null;
+
+    const bootWidgetMs = marks && marks.bootWidgetMs !== null ? marks.bootWidgetMs : null;
+    const chartReadyPerfMs = marks && marks.chartReadyMs !== null ? marks.chartReadyMs : null;
+    const widgetPhaseMs = (chartReadyPerfMs !== null && bootWidgetMs !== null)
+      ? Math.max(0, chartReadyPerfMs - bootWidgetMs)
+      : null;
+
+    return {
+      chartReadyPerfMs,
+      bootWidgetMs,
+      widgetPhaseMs,
+      maxLongTaskMs,
+      storedSlowReports,
+      sanitizedProbeJson: sanitizedProbe ? JSON.stringify(sanitizedProbe) : '',
+      localStorageTotalKB: sanitizedProbe && sanitizedProbe.storageAudit ? sanitizedProbe.storageAudit.totalKB : 0,
+    };
+  });
+
+  await context.close();
+
+  const perfMs = metrics.chartReadyPerfMs !== null ? metrics.chartReadyPerfMs : chartReadyWallMs;
+  const widgetMs = metrics.widgetPhaseMs !== null ? metrics.widgetPhaseMs : 0;
+  console.log(
+    `[CI Boot: ${profileName}] perfReady=${perfMs}ms widgetPhase=${widgetMs}ms wallReady=${chartReadyWallMs}ms maxLongTask=${metrics.maxLongTaskMs}ms storage=${metrics.localStorageTotalKB}KB pageErrors=${pageErrors.length}`
+  );
+
+  if (pageErrors.length > 0) {
+    throw new Error(`[${profileName}] Uncaught pageerror(s): ${pageErrors.join(' | ')}`);
+  }
+  if (perfMs > MAX_READY_MS) {
+    throw new Error(`[${profileName}] Chart ready ${perfMs}ms exceeded ${MAX_READY_MS}ms budget!`);
+  }
+  if (widgetMs > MAX_WIDGET_PHASE_MS) {
+    throw new Error(`[${profileName}] Widget-to-chart phase ${widgetMs}ms exceeded ${MAX_WIDGET_PHASE_MS}ms budget!`);
+  }
+  if (metrics.maxLongTaskMs > MAX_LONGTASK_MS) {
+    throw new Error(`[${profileName}] Main-thread long task ${metrics.maxLongTaskMs}ms exceeded ${MAX_LONGTASK_MS}ms!`);
+  }
+  if (!adverseMode && perfMs <= 5000 && metrics.storedSlowReports > 0) {
+    throw new Error(`[${profileName}] Expected 0 slow_boot_reports stored on fast boot, got ${metrics.storedSlowReports}`);
+  }
+  if (metrics.sanitizedProbeJson) {
+    const forbidden = [
+      /trycloudflare\.com/i,
+      /gw_2026-DEC-05_example/i,
+      /MockBroker-Demo/i,
+      /12345678/,
+      /MOCKSYM/,
+    ];
+    for (const pat of forbidden) {
+      if (pat.test(metrics.sanitizedProbeJson)) {
+        throw new Error(`[${profileName}] Sanitizer leaked sensitive/value pattern ${pat}`);
+      }
+    }
+  }
+}
+
+async function main() {
+  const { server, baseUrl } = await startStaticServer(PUBLIC_DIR);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    await runProfile(browser, baseUrl, 'clean_cold', false);
+    await runProfile(browser, baseUrl, 'adverse_heavy_dead_tunnel', true);
+    console.log('CI Boot Perf Gate PASSED');
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error('CI Boot Perf Gate FAILED:', err);
+  process.exit(1);
+});

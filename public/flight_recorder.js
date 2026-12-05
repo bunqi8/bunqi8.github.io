@@ -24,8 +24,13 @@
     const STORAGE_KEY_ERRORS = 'tv_fr_errors_ring';
     const STORAGE_KEY_SETTINGS = 'tv_fr_settings';
     const DB_NAME = 'TV_FlightRecorder_DB';
-    const DB_VERSION = 1;
+    const DB_VERSION = 2;
     const STORE_CHECKPOINTS = 'hourly_checkpoints';
+    const STORE_SLOW_BOOTS = 'slow_boot_reports';
+    const SLOW_BOOT_CHART_READY_MS = 5000;
+    const SLOW_BOOT_WIDGET_STALL_MS = 2000;
+    const SLOW_BOOT_FREEZE_MS = 300;
+    const SLOW_BOOT_SAFETY_CHECK_MS = 12000;
 
     const HEARTBEAT_INTERVAL_MS = 5000;         // 5 seconds
     const TIMELINE_MAX_ITEMS = 1440;             // 2 hours at 5s interval
@@ -51,9 +56,23 @@
             this.hudPill = null;
             this.inspectorModal = null;
             this.autopsyModal = null;
+            this._pendingSlowBootReport = null;
+            this._bootState = {
+                marks: [],
+                longTasks: [],
+                maxLongTaskMs: 0,
+                chartReadyMs: null,
+                bootWidgetMs: null,
+                slowBootSaved: false,
+                lastReport: null,
+                longTaskObserver: null
+            };
 
             // Initialize IndexedDB in background
             this.initIndexedDB();
+
+            // Monitor initial chart boot passively (saves ONLY on significant delay)
+            this.initSlowBootMonitor();
 
             // Intercept console & window errors
             this.installErrorInterceptors();
@@ -106,9 +125,17 @@
                     if (!db.objectStoreNames.contains(STORE_CHECKPOINTS)) {
                         db.createObjectStore(STORE_CHECKPOINTS, { keyPath: 'id' });
                     }
+                    if (!db.objectStoreNames.contains(STORE_SLOW_BOOTS)) {
+                        db.createObjectStore(STORE_SLOW_BOOTS, { keyPath: 'id' });
+                    }
                 };
                 req.onsuccess = (e) => {
                     this.db = e.target.result;
+                    if (this._pendingSlowBootReport) {
+                        const pending = this._pendingSlowBootReport;
+                        this._pendingSlowBootReport = null;
+                        this.saveSlowBootToIndexedDB(pending);
+                    }
                 };
             } catch (_) {}
         }
@@ -120,6 +147,324 @@
                 const store = tx.objectStore(STORE_CHECKPOINTS);
                 store.put(checkpoint);
             } catch (_) {}
+        }
+
+        // ==========================================
+        // 1b. Non-Sensitive Slow-Boot Only Recorder
+        // ==========================================
+
+        _perfNow() {
+            try {
+                return (window.performance && typeof window.performance.now === 'function')
+                    ? Math.round(window.performance.now())
+                    : Math.max(0, Date.now() - this.startTime);
+            } catch (_) {
+                return 0;
+            }
+        }
+
+        _maskSensitiveText(str, maxLen = 48) {
+            if (typeof str !== 'string') return '';
+            return str
+                .replace(/https?:\/\/[^/\s]+\.trycloudflare\.com/gi, 'https://<tunnel-redacted>')
+                .replace(/\b(?:ghp|gho|ghs|ghu|hf)_[A-Za-z0-9_-]{8,}\b/g, '<token-redacted>')
+                .replace(/\bgithub_pat_[A-Za-z0-9_]{8,}\b/g, '<token-redacted>')
+                .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '<jwt-redacted>')
+                .replace(/\bgw_\d{4}-[A-Za-z]{3}-\d{2}_[A-Za-z0-9_-]+/g, '<gw-redacted>')
+                .replace(/\b\d{6,}\b/g, '<id>')
+                .slice(0, maxLen);
+        }
+
+        _sanitizeBootMeta(meta) {
+            if (!meta || typeof meta !== 'object') return undefined;
+            const out = {};
+            const keys = Object.keys(meta).slice(0, 6);
+            for (const k of keys) {
+                const v = meta[k];
+                if (typeof v === 'number' && Number.isFinite(v)) {
+                    out[k] = Math.round(v);
+                } else if (typeof v === 'boolean') {
+                    out[k] = v;
+                } else if (typeof v === 'string' && v.length <= 36 && /^[A-Za-z0-9_.:/\- ]+$/.test(v)) {
+                    out[k] = this._maskSensitiveText(v, 36);
+                }
+            }
+            return Object.keys(out).length ? out : undefined;
+        }
+
+        _sanitizeResourceName(rawUrl) {
+            try {
+                const u = new URL(String(rawUrl), window.location.origin);
+                if (u.origin === window.location.origin) {
+                    const cleanPath = this._maskSensitiveText(u.pathname.replace(/^\/+/, ''), 64);
+                    return cleanPath || 'index.html';
+                }
+                const host = u.hostname.toLowerCase();
+                if (host.endsWith('.trycloudflare.com')) {
+                    return `https://<tunnel-redacted>${this._maskSensitiveText(u.pathname, 32)}`;
+                }
+                if (host.includes('github.com') || host.includes('githubusercontent.com')) {
+                    return `https://${host}/<path-redacted>`;
+                }
+                if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+                    return `http://<private-host>${this._maskSensitiveText(u.pathname, 24)}`;
+                }
+                return `${u.protocol}//${host}${this._maskSensitiveText(u.pathname, 32)}`;
+            } catch (_) {
+                return '<resource>';
+            }
+        }
+
+        _sanitizeStorageAudit() {
+            const topKeys = [];
+            let totalBytes = 0;
+            let keyCount = 0;
+            try {
+                keyCount = localStorage.length;
+                for (let i = 0; i < keyCount; i++) {
+                    const k = localStorage.key(i);
+                    if (!k) continue;
+                    const v = localStorage.getItem(k) || '';
+                    const bytes = k.length + v.length;
+                    totalBytes += bytes;
+                    if (bytes >= 4096) {
+                        topKeys.push({
+                            key: this._maskSensitiveText(k, 48),
+                            kb: +(bytes / 1024).toFixed(1)
+                        });
+                    }
+                }
+                topKeys.sort((a, b) => b.kb - a.kb);
+            } catch (_) {}
+            return {
+                keyCount,
+                totalKB: +(totalBytes / 1024).toFixed(1),
+                topKeys: topKeys.slice(0, 10)
+            };
+        }
+
+        _getUserAgentFamily() {
+            const ua = (navigator.userAgent || '').toLowerCase();
+            if (ua.includes('edg/')) return 'Edge';
+            if (ua.includes('chrome/') || ua.includes('chromium/')) return 'Chromium';
+            if (ua.includes('firefox/')) return 'Firefox';
+            if (ua.includes('safari/')) return 'Safari';
+            return 'Other';
+        }
+
+        initSlowBootMonitor() {
+            try {
+                if (typeof PerformanceObserver === 'function') {
+                    const supported = PerformanceObserver.supportedEntryTypes || [];
+                    if (supported.includes('longtask')) {
+                        const obs = new PerformanceObserver((list) => {
+                            if (this._bootState.chartReadyMs !== null) return;
+                            for (const entry of list.getEntries()) {
+                                const dur = Math.round(entry.duration || 0);
+                                if (dur > this._bootState.maxLongTaskMs) {
+                                    this._bootState.maxLongTaskMs = dur;
+                                }
+                                if (dur >= 100 && this._bootState.longTasks.length < 20) {
+                                    this._bootState.longTasks.push({
+                                        startMs: Math.round(entry.startTime || 0),
+                                        durationMs: dur
+                                    });
+                                }
+                            }
+                        });
+                        obs.observe({ entryTypes: ['longtask'] });
+                        this._bootState.longTaskObserver = obs;
+                    }
+                }
+            } catch (_) {}
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => this.markBootPhase('dom_content_loaded'), { once: true });
+            } else {
+                this.markBootPhase('dom_content_loaded');
+            }
+
+            setTimeout(() => {
+                if (this._bootState.chartReadyMs === null && !this._bootState.slowBootSaved) {
+                    this.maybeRecordSlowBoot('watchdog_timeout');
+                }
+            }, SLOW_BOOT_SAFETY_CHECK_MS);
+        }
+
+        markBootPhase(name, meta) {
+            if (!name || !this._bootState) return;
+            const atMs = this._perfNow();
+            const safeMeta = this._sanitizeBootMeta(meta);
+            if (this._bootState.marks.length < 40) {
+                this._bootState.marks.push(safeMeta ? { name: String(name).slice(0, 40), atMs, meta: safeMeta } : { name: String(name).slice(0, 40), atMs });
+            }
+            if (name === 'bootWidget_call' && this._bootState.bootWidgetMs === null) {
+                this._bootState.bootWidgetMs = atMs;
+            }
+            if (name === 'chart_ready' && this._bootState.chartReadyMs === null) {
+                this._bootState.chartReadyMs = atMs;
+                if (this._bootState.longTaskObserver) {
+                    try { this._bootState.longTaskObserver.disconnect(); } catch (_) {}
+                    this._bootState.longTaskObserver = null;
+                }
+                this.maybeRecordSlowBoot('chart_ready');
+            }
+        }
+
+        buildSanitizedSlowBootReport(reasons) {
+            const p = window.performance;
+            const nav = (p && typeof p.getEntriesByType === 'function') ? p.getEntriesByType('navigation')[0] : null;
+            const resources = (p && typeof p.getEntriesByType === 'function') ? p.getEntriesByType('resource') : [];
+            const slowResources = [];
+            for (const r of resources) {
+                const dur = Math.round(r.duration || 0);
+                if (dur >= 150 || r.initiatorType === 'script') {
+                    slowResources.push({
+                        name: this._sanitizeResourceName(r.name),
+                        type: String(r.initiatorType || 'other').slice(0, 16),
+                        durationMs: dur,
+                        ttfbMs: Math.max(0, Math.round((r.responseStart || 0) - (r.requestStart || 0))),
+                        dlMs: Math.max(0, Math.round((r.responseEnd || 0) - (r.responseStart || 0))),
+                        transferKB: r.transferSize ? +(r.transferSize / 1024).toFixed(1) : 0
+                    });
+                }
+            }
+            slowResources.sort((a, b) => b.durationMs - a.durationMs);
+
+            const chartReadyMs = this._bootState.chartReadyMs;
+            const bootWidgetMs = this._bootState.bootWidgetMs;
+            const widgetPhaseMs = (chartReadyMs !== null && bootWidgetMs !== null)
+                ? Math.max(0, chartReadyMs - bootWidgetMs)
+                : null;
+
+            return {
+                id: 'slow_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                schema: 'tv_slow_boot_v1',
+                recordedAt: new Date().toISOString(),
+                reasons: reasons.slice(0, 6),
+                summary: {
+                    chartReadyMs,
+                    elapsedMs: this._perfNow(),
+                    domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd || 0) : null,
+                    bootWidgetMs,
+                    widgetPhaseMs,
+                    maxLongTaskMs: this._bootState.maxLongTaskMs,
+                    longTaskCount: this._bootState.longTasks.length,
+                    navType: nav ? String(nav.type || 'unknown') : 'unknown',
+                    ttfbMs: nav ? Math.max(0, Math.round((nav.responseStart || 0) - (nav.requestStart || 0))) : null,
+                    htmlDownloadMs: nav ? Math.max(0, Math.round((nav.responseEnd || 0) - (nav.responseStart || 0))) : null
+                },
+                milestones: this._bootState.marks.slice(),
+                slowResources: slowResources.slice(0, 25),
+                longTasks: this._bootState.longTasks.slice(0, 15),
+                storageAudit: this._sanitizeStorageAudit(),
+                userAgentFamily: this._getUserAgentFamily()
+            };
+        }
+
+        maybeRecordSlowBoot(triggerSource) {
+            if (!this._bootState || this._bootState.slowBootSaved) return;
+            const elapsedMs = this._perfNow();
+            const chartReadyMs = this._bootState.chartReadyMs;
+            const widgetPhaseMs = (chartReadyMs !== null && this._bootState.bootWidgetMs !== null)
+                ? Math.max(0, chartReadyMs - this._bootState.bootWidgetMs)
+                : null;
+            const reasons = [];
+            if (chartReadyMs !== null && chartReadyMs > SLOW_BOOT_CHART_READY_MS) {
+                reasons.push(`chart_ready_${chartReadyMs}ms_gt_${SLOW_BOOT_CHART_READY_MS}ms`);
+            }
+            if (widgetPhaseMs !== null && widgetPhaseMs > SLOW_BOOT_WIDGET_STALL_MS) {
+                reasons.push(`widget_stall_${widgetPhaseMs}ms_gt_${SLOW_BOOT_WIDGET_STALL_MS}ms`);
+            }
+            if (this._bootState.maxLongTaskMs > SLOW_BOOT_FREEZE_MS) {
+                reasons.push(`freeze_${this._bootState.maxLongTaskMs}ms_gt_${SLOW_BOOT_FREEZE_MS}ms`);
+            }
+            if (chartReadyMs === null && triggerSource === 'watchdog_timeout') {
+                reasons.push(`chart_not_ready_after_${elapsedMs}ms`);
+            }
+            if (!reasons.length) return;
+
+            this._bootState.slowBootSaved = true;
+            const report = this.buildSanitizedSlowBootReport(reasons);
+            this._bootState.lastReport = report;
+            this.saveSlowBootToIndexedDB(report);
+
+            const showToast = () => this.showSlowBootToast(report);
+            if (document.body) {
+                showToast();
+            } else {
+                document.addEventListener('DOMContentLoaded', showToast, { once: true });
+            }
+        }
+
+        saveSlowBootToIndexedDB(report) {
+            if (!this.db) {
+                this._pendingSlowBootReport = report;
+                return;
+            }
+            try {
+                const tx = this.db.transaction([STORE_SLOW_BOOTS], 'readwrite');
+                const store = tx.objectStore(STORE_SLOW_BOOTS);
+                store.put(report);
+                const keysReq = store.getAllKeys();
+                keysReq.onsuccess = () => {
+                    const keys = (keysReq.result || []).sort();
+                    while (keys.length > 30) {
+                        const oldest = keys.shift();
+                        if (oldest !== undefined) store.delete(oldest);
+                    }
+                };
+            } catch (_) {}
+        }
+
+        downloadSlowBootReport(report) {
+            const target = report || this._bootState.lastReport;
+            if (!target) return;
+            try {
+                const blob = new Blob([JSON.stringify(target, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `tv_slow_boot_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } catch (_) {}
+        }
+
+        showSlowBootToast(report) {
+            if (!document.body || !report) return;
+            const old = document.getElementById('tv-fr-slowboot-toast');
+            if (old) old.remove();
+            const ms = report.summary.chartReadyMs !== null ? report.summary.chartReadyMs : report.summary.elapsedMs;
+            const sec = (ms / 1000).toFixed(1);
+            const toast = document.createElement('div');
+            toast.id = 'tv-fr-slowboot-toast';
+            toast.style.cssText = 'position:fixed;bottom:48px;right:12px;z-index:999999;background:#1e222d;border:1px solid rgba(245,158,11,0.55);border-radius:8px;padding:10px 12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:12px;color:#f3f4f6;box-shadow:0 8px 24px rgba(0,0,0,0.5);display:flex;align-items:center;gap:8px;max-width:390px;';
+            toast.innerHTML = `
+                <span style="color:#f59e0b;font-weight:700;">Slow boot (${sec}s)</span>
+                <span style="color:#9ca3af;font-size:11px;">Sanitized log saved</span>
+                <button id="tv-fr-sb-copy" type="button" style="background:#2962ff;color:#fff;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;">Copy</button>
+                <button id="tv-fr-sb-dl" type="button" style="background:rgba(255,255,255,0.1);color:#fff;border:none;border-radius:4px;padding:4px 8px;font-size:11px;cursor:pointer;">Download</button>
+                <button id="tv-fr-sb-close" type="button" style="background:none;color:#9ca3af;border:none;font-size:13px;cursor:pointer;padding:0 2px;">✕</button>
+            `;
+            document.body.appendChild(toast);
+            const jsonStr = JSON.stringify(report, null, 2);
+            const copyBtn = document.getElementById('tv-fr-sb-copy');
+            if (copyBtn) {
+                copyBtn.onclick = async () => {
+                    try {
+                        await navigator.clipboard.writeText(jsonStr);
+                        copyBtn.textContent = 'Copied';
+                    } catch (_) {}
+                };
+            }
+            const dlBtn = document.getElementById('tv-fr-sb-dl');
+            if (dlBtn) dlBtn.onclick = () => this.downloadSlowBootReport(report);
+            const closeBtn = document.getElementById('tv-fr-sb-close');
+            if (closeBtn) closeBtn.onclick = () => toast.remove();
+            setTimeout(() => { if (toast.parentNode) toast.remove(); }, 10000);
         }
 
         // ==========================================
@@ -1283,6 +1628,10 @@
                         <button id="tv-fr-btn-dl-now" style="background:#2962ff; color:#fff; border:none; border-radius:6px; padding:8px; font-weight:600; font-size:12px; cursor:pointer;">
                             📥 Export Current Flight Log (.json)
                         </button>
+                        ${this._bootState && this._bootState.lastReport ? `
+                        <button id="tv-fr-btn-dl-slowboot" style="background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(245,158,11,0.35); border-radius:6px; padding:6px; font-weight:600; font-size:11px; cursor:pointer;">
+                            🐢 Download Sanitized Slow-Boot Log (.json)
+                        </button>` : ''}
                         <button id="tv-fr-btn-test-crash" style="background:rgba(255,255,255,0.06); color:#9ca3af; border:1px solid rgba(255,255,255,0.1); border-radius:6px; padding:6px; font-size:11px; cursor:pointer;">
                             🧪 Preview Crash Autopsy Modal (Test Mode)
                         </button>
@@ -1302,6 +1651,10 @@
             document.getElementById('tv-fr-btn-dl-now').onclick = () => {
                 this.exportAndDownloadLog('manual');
             };
+            const slowBootBtn = document.getElementById('tv-fr-btn-dl-slowboot');
+            if (slowBootBtn) {
+                slowBootBtn.onclick = () => this.downloadSlowBootReport(this._bootState.lastReport);
+            }
             document.getElementById('tv-fr-btn-test-crash').onclick = () => {
                 modal.remove();
                 const mockSession = {

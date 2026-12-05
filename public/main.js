@@ -461,6 +461,11 @@ function bootWidget() {
     };
 
     window.__tvChartReady = false;
+    try {
+        if (window.FlightRecorder && typeof window.FlightRecorder.markBootPhase === 'function') {
+            window.FlightRecorder.markBootPhase('bootWidget_call', { symbol: urlSymbol, interval: urlInterval });
+        }
+    } catch (_) {}
     const widget = new TradingView.widget(widgetOptions);
     window.tvWidget = widget;
     
@@ -648,6 +653,16 @@ function bootWidget() {
         const finishReadySync = () => {
             if (window.__tvChartReady) return;
             window.__tvChartReady = true;
+            try {
+                if (window.FlightRecorder && typeof window.FlightRecorder.markBootPhase === 'function') {
+                    window.FlightRecorder.markBootPhase('chart_ready');
+                }
+            } catch (_) {}
+            try {
+                window.dispatchEvent(new CustomEvent('tv:chartReady', {
+                    detail: { chartReadyMs: Math.round((window.performance && performance.now) ? performance.now() : 0) }
+                }));
+            } catch (_) {}
             updateUrl();
             if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
                 try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
@@ -762,7 +777,47 @@ window.onload = function() {
         return (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined');
     };
 
+    window.TVOnChartReady = window.TVOnChartReady || function(fn) {
+        if (typeof fn !== 'function') return;
+        if (window.__tvChartReady) {
+            try { fn(); } catch (err) { console.error('[TVOnChartReady]', err); }
+            return;
+        }
+        window.addEventListener('tv:chartReady', () => {
+            try { fn(); } catch (err) { console.error('[TVOnChartReady]', err); }
+        }, { once: true });
+    };
+
+    window.TVLazyLoadFeature = window.TVLazyLoadFeature || function(relPath) {
+        const clean = String(relPath || '').replace(/^\/+/, '');
+        if (!clean) return Promise.reject(new Error('Invalid feature script path'));
+        window.__tvLazyLoadedScripts = window.__tvLazyLoadedScripts || new Map();
+        if (window.__tvLazyLoadedScripts.has(clean)) return window.__tvLazyLoadedScripts.get(clean);
+        const promise = new Promise((resolve, reject) => {
+            const run = () => {
+                const sc = document.createElement('script');
+                sc.src = clean;
+                sc.async = true;
+                sc.onload = () => resolve(clean);
+                sc.onerror = () => reject(new Error(`Failed to load lazy feature: ${clean}`));
+                document.head.appendChild(sc);
+            };
+            if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(() => run(), { timeout: 1500 });
+            } else {
+                setTimeout(run, 0);
+            }
+        });
+        window.__tvLazyLoadedScripts.set(clean, promise);
+        return promise;
+    };
+
     const bootWhenReady = async () => {
+        try {
+            if (window.FlightRecorder && typeof window.FlightRecorder.markBootPhase === 'function') {
+                window.FlightRecorder.markBootPhase('bootWhenReady_start');
+            }
+        } catch (_) {}
         console.log("Waiting for DuckDB-WASM and SyncManager...");
         
         // Wait for DuckDB
