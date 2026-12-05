@@ -76,9 +76,11 @@
         }
 
         init() {
+            const initT0 = performance.now();
             this.loadState();
             this.injectStyles();
             this.ensureDrawerDOM();
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('watchlist:init', `dur=${Math.round(performance.now() - initT0)}ms lists=${Array.isArray(this.lists) ? this.lists.length : 0}`); } catch (_) {}
 
             // Auto-mount button into TradingView iframe toolbar
             if (document.readyState === 'loading') {

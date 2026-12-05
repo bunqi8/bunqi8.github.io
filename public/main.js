@@ -162,11 +162,13 @@ function stripTransientTradingPrimitives(rawContent) {
     }
 }
 
+const bootMark = (name, detail) => {
+    try { if (window.__tvBootTrace && typeof window.__tvBootTrace.mark === 'function') window.__tvBootTrace.mark(name, detail); } catch (_) {}
+};
+
 const localSaveLoadAdapter = {
-    // ==========================================================
-    // CHARTS
-    // ==========================================================
     getAllCharts: function() {
+        const t0 = performance.now();
         return new Promise((resolve) => {
             const charts = safeGet('charts');
             const urlParams = new URLSearchParams(window.location.search);
@@ -189,6 +191,7 @@ const localSaveLoadAdapter = {
                     timestamp: ts
                 };
             });
+            bootMark('adapter:getAllCharts', `count=${metaInfo.length} dur=${Math.round(performance.now() - t0)}ms`);
             resolve(metaInfo);
         });
     },
@@ -255,10 +258,14 @@ const localSaveLoadAdapter = {
     },
 
     getChartContent: function(chartId) {
+        const t0 = performance.now();
         return new Promise((resolve) => {
             const charts = safeGet('charts');
             const chart = charts.find(c => String(c.id) === String(chartId));
-            if (!chart) return resolve(null);
+            if (!chart) {
+                bootMark('adapter:getChartContent', `id=${chartId} miss dur=${Math.round(performance.now() - t0)}ms`);
+                return resolve(null);
+            }
             if (chart.content) {
                 const stripped = stripTransientTradingPrimitives(chart.content);
                 if (stripped.changed) {
@@ -266,6 +273,7 @@ const localSaveLoadAdapter = {
                     safeSet('charts', charts);
                 }
             }
+            bootMark('adapter:getChartContent', `id=${chartId} len=${chart.content ? chart.content.length : 0} dur=${Math.round(performance.now() - t0)}ms`);
             resolve(chart.content || null);
         });
     },
@@ -277,6 +285,7 @@ const localSaveLoadAdapter = {
         return new Promise((resolve) => {
             const templates = safeGet('study_templates');
             const metaInfo = templates.map(t => ({ name: t.name }));
+            bootMark('adapter:getAllCharts', `count=${metaInfo.length} dur=${Math.round(performance.now() - t0)}ms`);
             resolve(metaInfo);
         });
     },
@@ -404,7 +413,10 @@ function bootWidget() {
         debug: false,
         
         custom_indicators_getter: function (PineJS) {
-            return window.getCustomIndicators(PineJS);
+            const t0 = performance.now();
+            const list = window.getCustomIndicators(PineJS);
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:custom_indicators_getter', `count=${Array.isArray(list) ? list.length : 0} dur=${Math.round(performance.now() - t0)}ms`); } catch (_) {}
+            return list;
         },
         
         // Let the engine natively pull the chart from the adapter without manual JSON parsing!
@@ -469,6 +481,7 @@ function bootWidget() {
     };
 
     window.__tvChartReady = false;
+    try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:new_tv_widget', `sym=${urlSymbol} intv=${urlInterval} layout=${urlLayoutId || 'none'}`); } catch (_) {}
     const widget = new TradingView.widget(widgetOptions);
     window.tvWidget = widget;
     
@@ -478,6 +491,7 @@ function bootWidget() {
     }
 
     widget.chartReady().then(() => {
+        try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:widget_chartReady'); } catch (_) {}
         console.log("[App] Chart is fully ready and fluid.");
 
         // Guard chart.removeEntity to silently ignore IDs already removed by TradingView template switches
@@ -658,7 +672,12 @@ function bootWidget() {
             window.__tvChartReady = true;
             try {
                 const bootMs = window.__tvBootStartTs ? Math.round(performance.now() - window.__tvBootStartTs) : 0;
-                console.log(`[Boot] Chart ready & fluid in ${bootMs}ms.`);
+                const totalNavMs = Math.round(performance.now());
+                console.log(`[Boot] Chart ready & fluid in ${totalNavMs}ms total (widgetPhase=${bootMs}ms).`);
+                if (window.__tvBootTrace) {
+                    window.__tvBootTrace.mark('main:chart_ready_fluid', `fromNav=${totalNavMs}ms widgetPhase=${bootMs}ms`);
+                    window.__tvBootTrace.dumpSummary('chart_ready');
+                }
             } catch (_) {}
             try { window.dispatchEvent(new Event('tv_chart_ready')); } catch (_) {}
             updateUrl();
@@ -751,10 +770,13 @@ function bootWidget() {
 }
 
 (function () {
+    window.__tvMainExecuted = true;
+    try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:eval_iife', `readyState=${document.readyState}`); } catch (_) {}
     let _bootTriggered = false;
     const startAppBoot = () => {
         if (_bootTriggered) return;
         _bootTriggered = true;
+        try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:startAppBoot', `readyState=${document.readyState}`); } catch (_) {}
 
         const ensureDatafeedReady = async () => {
             if (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined') return true;
@@ -788,7 +810,9 @@ function bootWidget() {
         const bootWhenReady = async () => {
             const bootT0 = performance.now();
             window.__tvBootStartTs = bootT0;
-            console.log("[Boot] Scripts evaluated; waiting for DuckDB-WASM and SyncManager (up to 2500ms)...");
+            const navElapsed0 = Math.round(bootT0);
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:bootWhenReady_start', `fromNav=${navElapsed0}ms`); } catch (_) {}
+            console.log(`[Boot] Scripts evaluated at +${navElapsed0}ms; waiting for DuckDB-WASM and SyncManager (up to 2500ms)...`);
 
             const waits = [];
             if (!window.db) {
@@ -800,14 +824,18 @@ function bootWidget() {
             if (waits.length > 0) {
                 await withTimeout(Promise.all(waits), 2500);
             }
-            console.log(`[Boot] Data gate settled in ${Math.round(performance.now() - bootT0)}ms; initializing chart widget...`);
+            const gateWaitMs = Math.round(performance.now() - bootT0);
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:data_gate_settled', `wait=${gateWaitMs}ms db=${Boolean(window.db)}`); } catch (_) {}
+            console.log(`[Boot] Data gate settled in ${gateWaitMs}ms (fromNav=+${Math.round(performance.now())}ms); initializing chart widget...`);
 
             const dfReady = await ensureDatafeedReady();
             if (!dfReady) {
+                try { if (window.__tvBootTrace) window.__tvBootTrace.mark('err:datafeed_unavailable'); } catch (_) {}
                 console.error("[Boot] Datafeed failed to load after retries (transient 503). Please refresh the page.");
                 return;
             }
 
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('main:bootWidget_call'); } catch (_) {}
             bootWidget();
         };
 

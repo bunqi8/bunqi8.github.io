@@ -12,6 +12,218 @@
             location.replace('https:' + location.href.substring(location.protocol.length));
         }
     </script>
+    <script>
+        // Unified Page-Reload Boot Tracer, Main-Thread Freeze Watchdog & Resource/Fetch Profiler
+        (function () {
+            if (window.__tvBootTrace) return;
+            const p = window.performance;
+            const nowMs = () => (p && typeof p.now === 'function' ? p.now() : Date.now());
+            const pad2 = (n) => String(n).padStart(2, '0');
+            const pad3 = (n) => String(n).padStart(3, '0');
+            const wall = () => {
+                const d = new Date();
+                return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`;
+            };
+            const headT0 = nowMs();
+            const marks = [];
+            const longTasks = [];
+            const scriptLoads = [];
+            const slowFetches = [];
+            const inFlightFetches = new Map();
+            let fetchSeq = 0;
+            let lastMarkName = 'head:start';
+            let lastScriptSrc = 'none';
+            let prevScriptMs = headT0;
+            let summaryDumped = false;
+
+            const mark = (name, detail) => {
+                const t = Math.round(nowMs());
+                lastMarkName = name;
+                const entry = { t, wall: wall(), name, detail: detail || '' };
+                marks.push(entry);
+                if (name.startsWith('main:') || name.startsWith('script:') || name.startsWith('freeze:') || name.startsWith('err:') || detail) {
+                    console.log(`[BootDebug ${entry.wall} +${t}ms] ${name}${detail ? ' | ' + detail : ''}`);
+                }
+                return entry;
+            };
+
+            const navEntry = (p && typeof p.getEntriesByType === 'function') ? p.getEntriesByType('navigation')[0] : null;
+            const navInfo = navEntry
+                ? `type=${navEntry.type} dns=${Math.round(navEntry.domainLookupEnd - navEntry.domainLookupStart)}ms tcp=${Math.round(navEntry.connectEnd - navEntry.connectStart)}ms ttfb=${Math.round(navEntry.responseStart - navEntry.requestStart)}ms htmlDl=${Math.round(navEntry.responseEnd - navEntry.responseStart)}ms`
+                : 'nav=unavailable';
+            mark('head:start', navInfo);
+
+            // Audit localStorage footprint + ServiceWorker presence at t=0 (reveals logged-in storage bloat)
+            try {
+                let totalBytes = 0;
+                const bigKeys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    const v = k ? (localStorage.getItem(k) || '') : '';
+                    const bytes = k.length + v.length;
+                    totalBytes += bytes;
+                    if (bytes >= 15360) bigKeys.push({ k, kb: +(bytes / 1024).toFixed(1) });
+                }
+                bigKeys.sort((a, b) => b.kb - a.kb);
+                const swActive = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+                const bigStr = bigKeys.slice(0, 6).map(x => `${x.k}=${x.kb}KB`).join(', ');
+                mark('head:storage_audit', `keys=${localStorage.length} totalKB=${(totalBytes / 1024).toFixed(1)} sw=${swActive}${bigStr ? ' top=[' + bigStr + ']' : ''}`);
+            } catch (_) {}
+
+            // Capture EVERY <script> completion & error via capture-phase load/error listener
+            document.addEventListener('load', (e) => {
+                const el = e && e.target;
+                if (!el || el.tagName !== 'SCRIPT') return;
+                const t = nowMs();
+                const dt = Math.round(t - prevScriptMs);
+                prevScriptMs = t;
+                const src = (el.getAttribute('src') || 'inline').split('?')[0];
+                lastScriptSrc = src;
+                scriptLoads.push({ t: Math.round(t), dt, src, wall: wall() });
+                if (dt >= 80 || /main\.js|trade_ui\.js|mt5_api\.js|mt5_ui\.js|datafeed\.js|watchlist_ui\.js|core\.standalone\.js/i.test(src)) {
+                    console.log(`[BootDebug ${wall()} +${Math.round(t)}ms] script:loaded ${src} (+${dt}ms since prev) | readyState=${document.readyState}`);
+                }
+            }, true);
+
+            document.addEventListener('error', (e) => {
+                const el = e && e.target;
+                if (!el || el.tagName !== 'SCRIPT') return;
+                mark('err:script_load_failed', (el.getAttribute('src') || 'unknown'));
+            }, true);
+
+            document.addEventListener('DOMContentLoaded', () => mark('dom:DOMContentLoaded', `lastScript=${lastScriptSrc}`), { once: true });
+            window.addEventListener('load', () => mark('dom:window_load', `lastScript=${lastScriptSrc}`), { once: true });
+
+            // Main-thread LongTask observer (>= 120ms) until chart ready
+            try {
+                if (typeof PerformanceObserver === 'function') {
+                    const ltObs = new PerformanceObserver((list) => {
+                        if (window.__tvChartReady) {
+                            try { ltObs.disconnect(); } catch (_) {}
+                            return;
+                        }
+                        for (const entry of list.getEntries()) {
+                            if (entry.duration >= 120) {
+                                const rec = {
+                                    start: Math.round(entry.startTime),
+                                    dur: Math.round(entry.duration),
+                                    wall: wall(),
+                                    after: lastMarkName,
+                                    lastScript: lastScriptSrc
+                                };
+                                longTasks.push(rec);
+                                console.warn(`[BootDebug][LONGTASK ${rec.wall}] +${rec.start}ms blocked for ${rec.dur}ms | after=${rec.after} | lastScript=${rec.lastScript}`);
+                            }
+                        }
+                    });
+                    ltObs.observe({ entryTypes: ['longtask'] });
+                }
+            } catch (_) {}
+
+            // Event-loop stall heartbeat every 250ms + live wait-state diagnostics at 5s/12s/20s/35s/50s
+            let prevBeatMs = nowMs();
+            let prevBeatWall = wall();
+            const diagCheckpoints = [5000, 12000, 20000, 35000, 50000];
+            let nextDiagIdx = 0;
+
+            const heartbeatId = setInterval(() => {
+                const curMs = nowMs();
+                const curWall = wall();
+                const gap = Math.round(curMs - prevBeatMs);
+                if (gap >= 650) {
+                    console.warn(`[BootDebug][FREEZE ${curWall}] Event loop stalled for ${gap}ms (${prevBeatWall} -> ${curWall}) | after=${lastMarkName} | lastScript=${lastScriptSrc} | readyState=${document.readyState}`);
+                }
+                prevBeatMs = curMs;
+                prevBeatWall = curWall;
+
+                if (window.__tvChartReady) {
+                    clearInterval(heartbeatId);
+                    return;
+                }
+
+                if (nextDiagIdx < diagCheckpoints.length && curMs >= diagCheckpoints[nextDiagIdx]) {
+                    const elapsed = Math.round(curMs);
+                    nextDiagIdx++;
+                    const inflight = Array.from(inFlightFetches.values()).map(f => `${f.url.slice(0, 75)}(${Math.round(curMs - f.start)}ms)`).join(', ');
+                    let slowRes = '';
+                    try {
+                        slowRes = (p.getEntriesByType('resource') || [])
+                            .filter(r => r.duration >= 400)
+                            .sort((a, b) => b.duration - a.duration)
+                            .slice(0, 6)
+                            .map(r => `${String(r.name).split('/').pop().split('?')[0]}=${Math.round(r.duration)}ms`)
+                            .join(', ');
+                    } catch (_) {}
+                    console.warn(`[BootDebug][STALL_CHECK +${elapsed}ms] Waiting... readyState=${document.readyState} lastMark=${lastMarkName} lastScript=${lastScriptSrc} mainRun=${Boolean(window.__tvMainExecuted)} widgetInit=${Boolean(window.tvWidget)} inflight=[${inflight || 'none'}] slowRes=[${slowRes || 'none'}]`);
+                }
+            }, 250);
+
+            // Track slow/in-flight fetch() during boot only
+            if (typeof window.fetch === 'function') {
+                const rawFetch = window.fetch.bind(window);
+                window.fetch = function (input, init) {
+                    if (window.__tvChartReady) return rawFetch(input, init);
+                    const id = ++fetchSeq;
+                    const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : String(input || ''));
+                    const start = nowMs();
+                    inFlightFetches.set(id, { url: urlStr, start });
+                    return rawFetch(input, init).then((res) => {
+                        inFlightFetches.delete(id);
+                        const dur = Math.round(nowMs() - start);
+                        if (dur >= 450 && !window.__tvChartReady) {
+                            slowFetches.push({ url: urlStr, dur, status: res ? res.status : 0 });
+                            console.warn(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms HTTP ${res ? res.status : '?'} ${urlStr.slice(0, 110)}`);
+                        }
+                        return res;
+                    }, (err) => {
+                        inFlightFetches.delete(id);
+                        const dur = Math.round(nowMs() - start);
+                        if (dur >= 450 && !window.__tvChartReady) {
+                            slowFetches.push({ url: urlStr, dur, err: err && err.message ? err.message : 'failed' });
+                            console.warn(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms FAILED ${urlStr.slice(0, 110)} (${err && err.message})`);
+                        }
+                        throw err;
+                    });
+                };
+            }
+
+            const dumpSummary = (reason = 'chart_ready') => {
+                if (summaryDumped && reason === 'chart_ready') return;
+                summaryDumped = true;
+                const totalMs = Math.round(nowMs());
+                let resList = [];
+                try {
+                    resList = (p && typeof p.getEntriesByType === 'function' ? p.getEntriesByType('resource') : [])
+                        .map(r => ({
+                            name: String(r.name).split('?')[0].split('/').slice(-2).join('/'),
+                            dur: Math.round(r.duration),
+                            wait: Math.round((r.responseStart || r.startTime) - r.startTime),
+                            dl: Math.round(r.responseEnd - (r.responseStart || r.startTime)),
+                            kb: r.transferSize ? +(r.transferSize / 1024).toFixed(1) : 0
+                        }))
+                        .filter(r => r.dur >= 150)
+                        .sort((a, b) => b.dur - a.dur)
+                        .slice(0, 10);
+                } catch (_) {}
+
+                console.log(`[BootDebug][SUMMARY ${wall()}] reason=${reason} totalNavMs=${totalMs}ms | longTasks=${longTasks.length} | slowFetches=${slowFetches.length}`);
+                if (marks.length) {
+                    console.log('[BootDebug] Milestones:', marks.map(m => `${m.name}@+${m.t}ms`).join(' -> '));
+                }
+                if (resList.length) {
+                    console.log('[BootDebug] Slowest Resources (>=150ms):', resList.map(r => `${r.name}:${r.dur}ms(ttfb=${r.wait}ms,dl=${r.dl}ms,${r.kb}KB)`).join(' | '));
+                }
+                if (longTasks.length) {
+                    console.log('[BootDebug] Main-Thread LongTasks (>=120ms):', longTasks.map(l => `${l.dur}ms@+${l.start}ms(after=${l.after})`).join(' | '));
+                }
+                if (slowFetches.length) {
+                    console.log('[BootDebug] Slow Boot Fetches (>=450ms):', slowFetches);
+                }
+            };
+
+            window.__tvBootTrace = { mark, dumpSummary, marks, longTasks, scriptLoads, slowFetches };
+        })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="alternate icon" type="image/x-icon" href="favicon.ico">
     <style>
@@ -104,11 +316,11 @@
     <script defer src="dataset_timing.js?v=20261129mcxfix3"></script>
     <script defer src="bar_limit_ui.js?v=20261023tvbtn5"></script>
     <script defer src="mt5_parquet.js?v=20261205hfdisabled1"></script>
-    <script defer src="datafeed.js?v=20261205fastboot3"></script>
+    <script defer src="datafeed.js?v=20261205trace1"></script>
     <script defer src="cache.js?v=20261129mcxfix1"></script>
     <script type="module" src="options_chain.js?v=20261129mcxfix2"></script>
     <script defer src="preseeded_indicators.js?v=20261021a"></script>
-    <script defer src="script_repo_manager.js?v=20261205ghpat1"></script>
+    <script defer src="script_repo_manager.js?v=20261205trace1"></script>
     <script defer src="custom_indicators.js?v=20261021b"></script>
     <script defer src="custom_indicators_ui.js?v=20261021d"></script>
     <script defer src="strategy_engine.js?v=20261125exec1"></script>
@@ -121,7 +333,7 @@
     <script defer src="fyers_ui.js?v=20261021zb"></script>
 
     <!-- MetaTrader 5 (MT5) Cloud Bridge & Multi-Account Fleet -->
-    <script defer src="mt5_api.js?v=20261205fastboot3"></script>
+    <script defer src="mt5_api.js?v=20261205trace1"></script>
     <script defer src="mt5_ui.js?v=20261205sync1"></script>
     <script defer src="build_status.js?v=20261205fastboot2"></script>
 
@@ -131,12 +343,12 @@
     <!-- Broker-Agnostic Interactive On-Chart Trading Suite -->
     <script defer src="trade_manager.js?v=20261205orders1"></script>
     <script defer src="fleet_mirror.js?v=20261205fleetui1"></script>
-    <script defer src="trade_ui.js?v=20261205syncowner1"></script>
+    <script defer src="trade_ui.js?v=20261205trace1"></script>
 
     <!-- TradingView-Style Multi-Watchlist Suite -->
-    <script defer src="watchlist_ui.js?v=20261125exec1"></script>
+    <script defer src="watchlist_ui.js?v=20261205trace1"></script>
 
-    <script defer src="main.js?v=20261205fastboot2"></script>
+    <script defer src="main.js?v=20261205trace1"></script>
 </head>
 <body>
     <div id="tv_chart_container"></div>

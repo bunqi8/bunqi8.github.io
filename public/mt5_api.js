@@ -1428,7 +1428,9 @@
             // Decrypt secrets first, then connect immediately using cached endpoints while checking Gist in parallel
             // so initial chart WS/REST calls do not stall behind GitHub Gist latency.
             this._bootGistGateSettled = false;
+            const secT0 = performance.now();
             const bootPipeline = this.ensureSecretsDecrypted().then(async () => {
+                try { if (window.__tvBootTrace) window.__tvBootTrace.mark('mt5:secrets_decrypted', `dur=${Math.round(performance.now() - secT0)}ms`); } catch (_) {}
                 this._bootGistGateSettled = true;
                 const hasCachedUrl = (this.endpoints || []).some(e => e && e.enabled && e.url && !this._isPlaceholderEndpointUrl(e.url));
                 const hasGistConfigured = (this.endpoints || []).some(e => e.enabled && e.gistId && this.getEndpointGistToken(e.id));

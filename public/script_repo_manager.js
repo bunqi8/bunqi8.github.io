@@ -660,6 +660,8 @@
         async syncAll(force = false) {
             if (this.isSyncing) return;
             this.isSyncing = true;
+            const syncT0 = performance.now();
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('srm:syncAll_start', `repos=${this.repos.length}`); } catch (_) {}
             window.dispatchEvent(new CustomEvent('tv_sync_started'));
 
             const results = [];
@@ -671,6 +673,7 @@
             }
 
             this.isSyncing = false;
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('srm:syncAll_end', `dur=${Math.round(performance.now() - syncT0)}ms repos=${results.length}`); } catch (_) {}
             window.dispatchEvent(new CustomEvent('tv_sync_completed', { detail: results }));
 
             // Check if any updated script is currently applied on chart -> trigger hot-swap

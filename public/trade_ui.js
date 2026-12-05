@@ -390,12 +390,15 @@
         }
 
         boot() {
+            const bootT0 = performance.now();
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('tradeui:boot_start', `sym=${this.currentSymbol}`); } catch (_) {}
             if (window.MT5API && typeof window.MT5API.syncActiveAccountForSymbolExchange === 'function') {
                 window.MT5API.syncActiveAccountForSymbolExchange(this.currentSymbol);
             }
             this.syncPricesWithChart();
             this.injectCSS();
             this.mount();
+            try { if (window.__tvBootTrace) window.__tvBootTrace.mark('tradeui:boot_mounted', `dur=${Math.round(performance.now() - bootT0)}ms`); } catch (_) {}
 
             // Hydrate immediately from persisted active-account positions/orders so reloads/restarts never blink empty or mix accounts
             const initActiveId = (window.MT5API && window.MT5API.activeAccountId) ? String(window.MT5API.activeAccountId) : '';

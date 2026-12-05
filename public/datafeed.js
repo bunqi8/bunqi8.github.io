@@ -1301,8 +1301,9 @@ const Datafeed = {
                     fetchSymP,
                     new Promise(r => setTimeout(() => r(symInfo), 1500))
                 ]).then(fetched => {
-                    const dt = Math.round(performance.now() - symT0);
-                    if (dt > 500) console.log(`[Boot] resolveSymbol(${cleanSym}) settled in ${dt}ms${fetched ? '' : ' (soft fallback)'}`);
+                const dt = Math.round(performance.now() - symT0);
+                try { if (window.__tvBootTrace) window.__tvBootTrace.mark('df:resolveSymbol_fetch', `sym=${cleanSym} dur=${dt}ms hit=${Boolean(fetched)}`); } catch (_) {}
+                if (dt > 500) console.log(`[Boot] resolveSymbol(${cleanSym}) settled in ${dt}ms${fetched ? '' : ' (soft fallback)'}`);
                     proceedWithSymbol(fetched || symInfo);
                 }).catch(() => {
                     proceedWithSymbol(symInfo);
@@ -1958,7 +1959,9 @@ const Datafeed = {
                     const barsT0 = performance.now();
                     mt5Bars = await window.MT5API.fetchBars(cleanSym, resolution, rawFrom, rawTo, fallbackCount, accId);
                     if (firstDataRequest) {
-                        console.log(`[Boot] Initial getBars(${cleanSym}, ${resolution}, n=${fallbackCount}) returned ${Array.isArray(mt5Bars) ? mt5Bars.length : 0} bars in ${Math.round(performance.now() - barsT0)}ms`);
+                        const barsDt = Math.round(performance.now() - barsT0);
+                        try { if (window.__tvBootTrace) window.__tvBootTrace.mark('df:initial_getBars', `sym=${cleanSym} res=${resolution} bars=${Array.isArray(mt5Bars) ? mt5Bars.length : 0} dur=${barsDt}ms`); } catch (_) {}
+                        console.log(`[Boot] Initial getBars(${cleanSym}, ${resolution}, n=${fallbackCount}) returned ${Array.isArray(mt5Bars) ? mt5Bars.length : 0} bars in ${barsDt}ms`);
                     }
 
                     // Enqueue background archival only when MT5 HF Sync is explicitly enabled
