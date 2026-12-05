@@ -840,22 +840,29 @@
                 width: ${Math.round(cRect.width)}px;
                 height: ${Math.round(cRect.height)}px;
                 display: block;
-                overflow: visible;
+                overflow: hidden;
             `;
 
+            const paneH = Math.max(0, Math.round(cRect.height));
             const renderSide = (list, laneTotal, isLeftSide) => list.map((s) => {
+                const rawTop = Math.round(s.minY);
+                const rawBot = Math.round(s.maxY);
+                if (rawBot < 0 || rawTop > paneH) return '';
                 const stepPx = 9;
                 const x = isLeftSide
                     ? Math.max(4, Math.min(Math.round(cRect.width - 8), (laneTotal <= 1 ? (s.leftEdges.length ? Math.min(...s.leftEdges) - 8 : 8) : (4 + (laneTotal - 1 - s.lane) * stepPx))))
                     : Math.min(Math.round(cRect.width - 4), Math.max(20, (laneTotal <= 1 ? (s.rightEdges.length ? Math.max(...s.rightEdges) + 6 : cRect.width - 10) : (cRect.width - 5 - s.lane * stepPx))));
-                const h = Math.max(2, Math.round(s.maxY - s.minY));
-                const top = Math.round(s.minY);
+                const top = Math.max(0, rawTop);
+                const bot = Math.min(paneH, rawBot);
+                const h = Math.max(2, bot - top);
                 const multiRailOp = (isolateTarget == null && specs.length > 1 && !s.isPrimary && primaryT != null) ? 0.86 : 1;
                 const lineW = (s.isPrimary || specs.length === 1) ? 1.5 : 1;
-                const dotsHtml = s.dots.map((d) => {
-                    const dy = Math.round(d.y - s.minY);
-                    return `<span style="position:absolute;left:-3px;top:${dy - 3}px;width:6px;height:6px;border-radius:50%;background:${d.color};box-shadow:0 0 0 1px ${s.sideColor},0 0 0 2px ${haloBg};"></span>`;
-                }).join('');
+                const dotsHtml = s.dots
+                    .filter((d) => d.y >= -4 && d.y <= paneH + 4)
+                    .map((d) => {
+                        const dy = Math.round(d.y - top);
+                        return `<span style="position:absolute;left:-3px;top:${dy - 3}px;width:6px;height:6px;border-radius:50%;background:${d.color};box-shadow:0 0 0 1px ${s.sideColor},0 0 0 2px ${haloBg};"></span>`;
+                    }).join('');
                 return `<div style="position:absolute;left:${Math.round(x)}px;top:${top}px;width:2px;height:${h}px;opacity:${multiRailOp};">
                     <div style="position:absolute;left:0;top:0;bottom:0;width:${lineW}px;background:${s.sideColor};"></div>
                     ${dotsHtml}

@@ -457,7 +457,14 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const railHost = bracketDoc.getElementById('tv-order-group-bracket');
                     const rails = railHost ? Array.from(railHost.children) : [];
                     const xs = rails.map((el) => parseInt(el.style.left || '0', 10));
-                    multiRailOk = rails.length === 2 && xs.length === 2 && Math.abs(xs[0] - xs[1]) >= 8 && (mockMultiUi._tvRightRailReserve || 0) >= 24 && posB.getLineLength() >= 24;
+                    // Verify rail clips cleanly inside chart pane even when TP/SL sits off-screen above/below
+                    const tpOffTop = makeMockAdapter(16, true, { y: -180, w: 96 });
+                    const offEntries = [[7333, { pos: { ticket: 7333, type: 'BUY', open_time: 4 }, posLine: posA, tpLine: tpOffTop }]];
+                    const mockOffUi = { ...mockMultiUi, _getAllChartGroupEntries: () => offEntries };
+                    hps.renderOrderGroupBrackets(mockOffUi, bracketDoc, 7333);
+                    const offRailEl = railHost?.firstElementChild;
+                    const offClipOk = Boolean(railHost && railHost.style.overflow === 'hidden' && offRailEl && parseInt(offRailEl.style.top || '0', 10) >= 0 && (parseInt(offRailEl.style.top || '0', 10) + parseInt(offRailEl.style.height || '0', 10)) <= 500);
+                    multiRailOk = rails.length === 2 && xs.length === 2 && Math.abs(xs[0] - xs[1]) >= 8 && (mockMultiUi._tvRightRailReserve || 0) >= 24 && posB.getLineLength() >= 24 && offClipOk;
                   } catch (_) {}
                   squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk && hoverRestoresNormalOk && expandedCorrOk && multiRailOk);
                 } catch (_) {}
