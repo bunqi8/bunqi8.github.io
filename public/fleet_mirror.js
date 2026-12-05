@@ -911,6 +911,78 @@
             }
         }
 
+        _extractStagedSyncTargets(p, ui, desiredTargets) {
+            if (!p) return null;
+            const curOrd = (p.data && p.data.ord) || p.ord || null;
+            const curPos = (p.data && p.data.pos) || p.fallbackPos || null;
+            const curDyn = (ui && typeof ui._getDynamicSlRuleForPos === 'function')
+                ? (curOrd ? ui._getDynamicSlRuleForPos(ui._asPositionLikeForOrd(curOrd)) : (curPos ? ui._getDynamicSlRuleForPos(curPos) : null))
+                : null;
+            const normDyn = (r) => (r && Number(r.trigger_price) > 0) ? r : null;
+            if (p.actionType === 'edit_pending_order') {
+                const tp = Number(p.nextTp || 0);
+                const sl = Number(p.nextSl || 0);
+                return {
+                    kind: 'pending',
+                    entry: Number(p.nextPrice || 0),
+                    lots: Number(p.nextLots || (curOrd && curOrd.lots) || 0),
+                    tp: tp > 0 ? tp : 0,
+                    sl: sl > 0 ? sl : 0,
+                    hideTp: tp > 0 ? Boolean(p.hideTp) : false,
+                    hideSl: sl > 0 ? Boolean(p.hideSl) : false,
+                    dynRule: p.stagedDynRule !== undefined ? normDyn(p.stagedDynRule) : normDyn(curDyn)
+                };
+            }
+            if (p.actionType === 'edit_both') {
+                const tp = Number(p.nextTp || 0);
+                const sl = Number(p.nextSl || 0);
+                return {
+                    kind: 'position',
+                    entry: desiredTargets ? Number(desiredTargets.entry || 0) : Number((curPos && curPos.open_price) || 0),
+                    lots: Number((curPos && curPos.lots) || (desiredTargets && desiredTargets.lots) || 0),
+                    tp: tp > 0 ? tp : 0,
+                    sl: sl > 0 ? sl : 0,
+                    hideTp: tp > 0 ? Boolean(p.hideTp) : false,
+                    hideSl: sl > 0 ? Boolean(p.hideSl) : false,
+                    dynRule: p.stagedDynRule !== undefined ? normDyn(p.stagedDynRule) : normDyn(curDyn)
+                };
+            }
+            return null;
+        }
+
+        getStagedSyncStatus(targetTicket, desiredTargets, decimals = 2, peerQtyChanged = false) {
+            const ui = this._getTradeUI();
+            const p = ui && ui._pendingTargetConfirm;
+            if (!p || targetTicket == null || String(p.ticket) !== String(targetTicket)) return 'none';
+            if (p.actionType !== 'edit_pending_order' && p.actionType !== 'edit_both') return 'none';
+            if (p.status === 'sending') return 'sending';
+            if (p.status === 'done') return 'done';
+            if (p.status !== 'idle') return 'none';
+            if (!desiredTargets) return 'none';
+
+            const staged = this._extractStagedSyncTargets(p, ui, desiredTargets);
+            if (!staged) return 'none';
+            const diffs = this._computeSnapshotDiff(desiredTargets, staged, decimals);
+            if (peerQtyChanged && desiredTargets.lots > 0 && Math.abs(staged.lots - Number(desiredTargets.lots)) > 1e-6) {
+                diffs.push('lots');
+            }
+            return diffs.length === 0 ? 'ready' : 'modified';
+        }
+
+        confirmStagedSync() {
+            const ui = this._getTradeUI();
+            const p = ui && ui._pendingTargetConfirm;
+            if (!ui || !p || p.status !== 'idle') return;
+            this.isPopoverOpen = false;
+            const pop = document.getElementById('tv-fleet-mirror-popover');
+            if (pop) pop.style.display = 'none';
+            if (p.actionType === 'edit_pending_order' && typeof ui._applyPendingOrderInlineConfirm === 'function') {
+                ui._applyPendingOrderInlineConfirm();
+            } else if (p.actionType === 'edit_both' && typeof ui._applyInlineBothConfirm === 'function') {
+                ui._applyInlineBothConfirm();
+            }
+        }
+
         _getActiveDraftOrStagedKeys(ui) {
             const keys = new Set();
             if (!ui) return keys;
@@ -1077,6 +1149,10 @@
             const ovStr = Array.from(this.qtyOverrides.entries()).map(([k, v]) => `${k}=${v}`).sort().join(',');
             const filtAccKey = this.filterAccounts === null ? 'ALL' : Array.from(this.filterAccounts).sort().join(',');
             const filtTypeKey = `${this.filterTypes.pending ? 1 : 0}:${this.filterTypes.executed ? 1 : 0}:${this.filterSync}`;
+            const pConf = ui && ui._pendingTargetConfirm;
+            const stagedSig = (pConf && (pConf.actionType === 'edit_pending_order' || pConf.actionType === 'edit_both'))
+                ? `${pConf.ticket}:${pConf.status}:${Number(pConf.nextPrice || 0)}:${Number(pConf.nextLots || 0)}:${Number(pConf.nextTp || 0)}:${Number(pConf.nextSl || 0)}:${pConf.hideTp ? 1 : 0}:${pConf.hideSl ? 1 : 0}:${this._dynRuleSig(pConf.stagedDynRule)}`
+                : '';
             const popKey = JSON.stringify({
                 sym: st.canonSym,
                 acc: st.activeAccId,
@@ -1086,6 +1162,7 @@
                 dark: isDark,
                 ghost: ghostStateStr,
                 blkG: blockedGhostStr,
+                stg: stagedSig,
                 ov: ovStr,
                 avail: (st.availableAccounts || []).map(a => `${a.accountId}:${a.totalCount}:${a.isConnected ? 1 : 0}`),
                 diffs: st.linkedDiffs.map(d => d.sig),
@@ -1111,22 +1188,29 @@
             if (st.linkedDiffs.length > 0) {
                 sectionsHtml += `<div style="margin-bottom:10px;">
                     <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#f59e0b;letter-spacing:0.4px;margin-bottom:5px;">⚠ Linked Trade Updates (${st.linkedDiffs.length})</div>
-                    ${st.linkedDiffs.map(d => `
+                    ${st.linkedDiffs.map(d => {
+                        const stgState = d.isClosed ? 'none' : this.getStagedSyncStatus(d.targetTicket, d.sourceTargets, d.decimals, Boolean(d.peerQtyChanged));
+                        const actBtn = d.isClosed
+                            ? `<button type="button" class="tv-fm-mirror-close-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#f23645;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
+                            : (stgState === 'ready'
+                                ? `<button type="button" class="tv-fm-confirm-staged-btn" title="Staged line matches synced state · Click to Confirm & execute on MT5" style="padding:2px 8px;border-radius:4px;border:none;background:#10b981;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">✓ Confirm</button>`
+                                : (stgState === 'sending'
+                                    ? `<button type="button" disabled style="padding:2px 8px;border-radius:4px;border:none;background:#3b82f6;color:#fff;font-size:10px;font-weight:800;opacity:0.85;cursor:wait;">⏳ Saving…</button>`
+                                    : `<button type="button" class="tv-fm-sync-diff-btn" data-sig="${this._esc(d.sig)}" title="Stage synced state onto #${d.targetTicket} on chart" style="padding:2px 7px;border-radius:4px;border:none;background:#d97706;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">↻ Sync #${d.targetTicket}</button>`));
+                        return `
                         <div style="background:${isDark ? 'rgba(245,158,11,0.10)' : '#fffbeb'};border:1px solid rgba(245,158,11,0.45);border-radius:7px;padding:7px 9px;margin-bottom:6px;">
                             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                                 <span style="font-weight:800;font-size:11px;">#${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
                                 <div style="display:flex;gap:4px;">
                                     ${!d.isClosed ? renderGhostBtn(`${d.sourceAccountId}:${d.sourceTicket}`) : ''}
-                                    ${d.isClosed
-                                        ? `<button type="button" class="tv-fm-mirror-close-btn" data-sig="${this._esc(d.sig)}" style="padding:2px 7px;border-radius:4px;border:none;background:#f23645;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
-                                        : `<button type="button" class="tv-fm-sync-diff-btn" data-sig="${this._esc(d.sig)}" title="Click 1: Plot Ghost + Draft change on chart for visual check; Click 2: Approve ✓ or Reject ↩" style="padding:2px 7px;border-radius:4px;border:none;background:#d97706;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">📝 Draft on Chart</button>`}
+                                    ${actBtn}
                                     <button type="button" class="tv-fm-unlink-btn" data-tacc="${this._esc(d.targetAccountId)}" data-ttkt="${d.targetTicket}" style="padding:2px 6px;border-radius:4px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;cursor:pointer;">Unlink</button>
                                 </div>
                             </div>
                             <div style="font-size:10.5px;color:${isDark ? '#fde68a' : '#92400e'};line-height:1.35;">${d.diffs.map(x => this._esc(x)).join(' · ')}</div>
                             ${d.qtyNote ? `<div style="font-size:10px;color:${d.peerQtyChanged ? '#fbbf24' : muted};margin-top:2px;">${this._esc(d.qtyNote)}</div>` : ''}
-                        </div>
-                    `).join('')}
+                        </div>`;
+                    }).join('')}
                 </div>`;
             }
 
@@ -1140,7 +1224,18 @@
                                 <span style="font-weight:800;font-size:11px;">My #${g.curTicket} · <span style="color:#10b981;">${g.memberCount} accounts linked</span> · Lots ${g.curTargets.lots}</span>
                                 <button type="button" class="tv-fm-unlink-btn" data-tacc="${this._esc(g.curAccountId)}" data-ttkt="${g.curTicket}" title="Remove this trade from the linked group (does not close trade)" style="padding:2px 6px;border-radius:4px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;cursor:pointer;">Unlink</button>
                             </div>
-                            ${g.peers.map(p => `
+                            ${g.peers.map(p => {
+                                const grpStg = (!p.isClosed && p.diffs && p.diffs.length > 0)
+                                    ? this.getStagedSyncStatus(g.curTicket, p.desiredTargets || p.targets, dec, Boolean(p.peerQtyChanged))
+                                    : 'none';
+                                const grpBtnHtml = (p.diffs && p.diffs.length > 0)
+                                    ? (grpStg === 'ready'
+                                        ? `<button type="button" class="tv-fm-confirm-staged-btn" style="padding:2px 8px;border-radius:4px;border:none;background:#10b981;color:#fff;font-size:10px;font-weight:800;cursor:pointer;">✓ Confirm #${g.curTicket}</button>`
+                                        : (grpStg === 'sending'
+                                            ? `<button type="button" disabled style="padding:2px 8px;border-radius:4px;border:none;background:#3b82f6;color:#fff;font-size:10px;font-weight:800;opacity:0.85;cursor:wait;">⏳ Saving…</button>`
+                                            : `<button type="button" class="tv-fm-group-stage-btn" data-grp="${this._esc(g.groupId)}" data-curtkt="${g.curTicket}" data-pkey="${this._esc(p.peerKey)}" style="padding:2px 7px;border-radius:4px;border:none;background:${p.curMatchesLastState ? '#2962ff' : '#d97706'};color:#fff;font-size:10px;font-weight:800;cursor:pointer;">${p.curMatchesLastState ? `↻ Pull to #${g.curTicket}` : `↻ Sync My #${g.curTicket}`}</button>`))
+                                    : '';
+                                return `
                                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'};">
                                     <div style="min-width:0;">
                                         <div style="font-size:10.5px;font-weight:700;">${this._esc(p.accountLabel)} #${p.ticket} <span style="color:${muted};font-weight:500;">${p.isClosed ? '(Closed/Exited)' : `· ${p.targets ? p.targets.lots : ''} lots`}</span></div>
@@ -1148,10 +1243,10 @@
                                     </div>
                                     ${!p.isClosed ? `<div style="display:flex;gap:4px;flex-shrink:0;">
                                         ${(p.diffs && p.diffs.length > 0) ? renderGhostBtn(p.peerKey, 'Hover: Preview peer update · Click: Pin Ghost') : ''}
-                                        ${p.diffs && p.diffs.length > 0 ? `<button type="button" class="tv-fm-group-stage-btn" data-grp="${this._esc(g.groupId)}" data-curtkt="${g.curTicket}" data-pkey="${this._esc(p.peerKey)}" style="padding:2px 7px;border-radius:4px;border:none;background:${p.curMatchesLastState ? '#2962ff' : '#d97706'};color:#fff;font-size:10px;font-weight:800;cursor:pointer;">${p.curMatchesLastState ? `↻ Pull to #${g.curTicket}` : `↻ Sync My #${g.curTicket}`}</button>` : ''}
+                                        ${grpBtnHtml}
                                     </div>` : ''}
-                                </div>
-                            `).join('')}
+                                </div>`;
+                            }).join('')}
                         </div>
                     `).join('')}
                 </div>`;
@@ -1240,8 +1335,16 @@
                                         ${it.lastUpdatedByLabel ? `<span style="font-size:9.5px;color:${muted};">Latest by ${this._esc(it.lastUpdatedByLabel)}</span>` : ''}
                                       </div>`
                                     : '';
+                                const itStg = (it.isSyncedToActive && it.hasOutOfSync)
+                                    ? this.getStagedSyncStatus(it.syncedToTicket, it.lastStateTargets || it.targets, dec)
+                                    : 'none';
+                                const syncExistingBtnHtml = itStg === 'ready'
+                                    ? `<button type="button" class="tv-fm-confirm-staged-btn" title="Chart line matches synced state · Click to Confirm & execute on MT5" style="height:24px;padding:0 10px;border-radius:5px;border:none;background:#10b981;color:#fff;font-size:10.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">✓ Confirm #${it.syncedToTicket}</button>`
+                                    : (itStg === 'sending'
+                                        ? `<button type="button" disabled style="height:24px;padding:0 10px;border-radius:5px;border:none;background:#3b82f6;color:#fff;font-size:10.5px;font-weight:800;opacity:0.85;cursor:wait;">⏳ Saving…</button>`
+                                        : `<button type="button" class="tv-fm-sync-existing-btn" data-key="${this._esc(it.key)}" title="${it.curMatchesLastState ? `Preview & pull ${it.accountLabel} #${it.ticket} onto My #${it.syncedToTicket}` : `Update My #${it.syncedToTicket} on current chart to match latest state`}" style="height:24px;padding:0 10px;border-radius:5px;border:none;background:${it.curMatchesLastState ? '#2962ff' : '#d97706'};color:#fff;font-size:10.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">${it.curMatchesLastState ? `↻ Pull to #${it.syncedToTicket}` : `↻ Sync My #${it.syncedToTicket}`}</button>`);
                                 const actionBtnsHtml = (it.isSyncedToActive && it.hasOutOfSync)
-                                    ? `<button type="button" class="tv-fm-sync-existing-btn" data-key="${this._esc(it.key)}" title="${it.curMatchesLastState ? `Preview & pull ${it.accountLabel} #${it.ticket} onto My #${it.syncedToTicket}` : `Update My #${it.syncedToTicket} on current chart to match latest state`}" style="height:24px;padding:0 10px;border-radius:5px;border:none;background:${it.curMatchesLastState ? '#2962ff' : '#d97706'};color:#fff;font-size:10.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">${it.curMatchesLastState ? `↻ Pull to #${it.syncedToTicket}` : `↻ Sync My #${it.syncedToTicket}`}</button>
+                                    ? `${syncExistingBtnHtml}
                                        <button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Stage a brand new separate Draft order instead of updating My #${it.syncedToTicket}" style="height:24px;padding:0 7px;border-radius:5px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;font-weight:700;cursor:pointer;">+New</button>`
                                     : (it.isSyncedToActive
                                         ? `<button type="button" class="tv-fm-clone-btn" data-key="${this._esc(it.key)}" title="Already synced with My #${it.syncedToTicket} · Click only to stage an extra Draft order" style="height:24px;padding:0 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${muted};font-size:10px;font-weight:700;cursor:pointer;">+Draft</button>`
@@ -1484,6 +1587,9 @@
                     if (item) this.syncLinkedItemToCurrentChart(item);
                 };
             });
+            pop.querySelectorAll('.tv-fm-confirm-staged-btn').forEach(btn => {
+                btn.onclick = () => this.confirmStagedSync();
+            });
             pop.querySelectorAll('.tv-fm-clone-btn').forEach(btn => {
                 btn.onclick = () => {
                     const key = btn.getAttribute('data-key');
@@ -1575,7 +1681,8 @@
             const blockedGhost = this._getBlockedGhostKeys(st, this._getTradeUI());
             const canGhostBanner = !d.isClosed && !blockedGhost.has(ghostKey);
             const ghostOn = canGhostBanner && this.plottedGhosts.has(ghostKey);
-            const diffKey = `${d.sig}|${extraCount}|${ghostOn ? 1 : 0}|${canGhostBanner ? 1 : 0}|${d.isClosed ? 1 : 0}|${d.qtyNote || ''}`;
+            const stageState = d.isClosed ? 'none' : this.getStagedSyncStatus(d.targetTicket, d.sourceTargets, d.decimals, Boolean(d.peerQtyChanged));
+            const diffKey = `${d.sig}|${extraCount}|${ghostOn ? 1 : 0}|${canGhostBanner ? 1 : 0}|${d.isClosed ? 1 : 0}|${d.qtyNote || ''}|${stageState}`;
             banner._currentDiffItem = d;
             banner._currentGhostKey = ghostKey;
             if (banner._isShown && banner.style.display === 'flex' && banner._lastDiffKey === diffKey && banner.innerHTML) {
@@ -1608,14 +1715,20 @@
             banner.style.display = 'flex';
             banner._isShown = true;
 
+            const syncActionBtn = d.isClosed
+                ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
+                : (stageState === 'ready'
+                    ? `<button id="tv-fdiff-confirm" type="button" title="Chart line matches latest synced state · Click to Confirm & execute on MT5" style="background:#10b981;color:#ffffff;border:none;border-radius:4px;padding:3px 9px;font-size:10.5px;font-weight:800;cursor:pointer;">✓ Confirm</button>`
+                    : (stageState === 'sending'
+                        ? `<button id="tv-fdiff-confirm" type="button" disabled style="background:#3b82f6;color:#ffffff;border:none;border-radius:4px;padding:3px 9px;font-size:10.5px;font-weight:800;opacity:0.85;cursor:wait;">⏳ Saving…</button>`
+                        : `<button id="tv-fdiff-sync" type="button" title="Update existing #${d.targetTicket} on chart to match latest synced state (confirm ✓ or cancel)" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">↻ Sync #${d.targetTicket}</button>`));
+
             banner.innerHTML = `
                 <span style="font-weight:800;">⚠️ Linked #${d.targetTicket} ↔ ${this._esc(d.sourceAccountLabel)} #${d.sourceTicket}</span>
                 <span style="color:#fde68a;font-weight:600;">${this._esc(d.diffs.join(' · '))}${extraCount > 0 ? ` (+${extraCount} more)` : ''}</span>
                 ${d.qtyNote && !d.peerQtyChanged ? `<span style="color:#e5e7eb;font-size:10.5px;">(${this._esc(d.qtyNote)})</span>` : ''}
                 ${canGhostBanner ? `<button id="tv-fdiff-ghost" type="button" title="Hover: Instant ghost preview · Click: Pin Ghost lines on chart" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);border-radius:4px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">${ghostOn ? '👁 On' : '👁 Ghost'}</button>` : ''}
-                ${d.isClosed
-                    ? `<button id="tv-fdiff-close" type="button" style="background:#ffffff;color:#991b1b;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">Confirm Close ✕</button>`
-                    : `<button id="tv-fdiff-sync" type="button" title="Update existing #${d.targetTicket} on chart to match latest synced state (confirm ✓ or cancel)" style="background:#f59e0b;color:#111827;border:none;border-radius:4px;padding:3px 8px;font-size:10.5px;font-weight:800;cursor:pointer;">↻ Sync #${d.targetTicket}</button>`}
+                ${syncActionBtn}
                 <button id="tv-fdiff-unlink" type="button" style="background:rgba(255,255,255,0.12);color:#e5e7eb;border:none;border-radius:4px;padding:3px 7px;font-size:10.5px;cursor:pointer;">Unlink</button>
                 <button id="tv-fdiff-dismiss" type="button" title="Dismiss until value changes" style="background:none;border:none;color:rgba(255,255,255,0.8);font-size:12px;cursor:pointer;">✕</button>
             `;
@@ -1640,6 +1753,8 @@
             }
             const sBtn = banner.querySelector('#tv-fdiff-sync');
             if (sBtn) sBtn.onclick = () => { closePop(); this.syncLinkedDiff(banner._currentDiffItem || d); };
+            const confBtn = banner.querySelector('#tv-fdiff-confirm');
+            if (confBtn) confBtn.onclick = () => { closePop(); this.confirmStagedSync(); };
             const cBtn = banner.querySelector('#tv-fdiff-close');
             if (cBtn) cBtn.onclick = () => { closePop(); this.mirrorCloseLinked(banner._currentDiffItem || d); };
             const uBtn = banner.querySelector('#tv-fdiff-unlink');
@@ -2002,6 +2117,7 @@
                 const curOrdLots = Number(ordObj.lots || 0);
                 const peerLots = Number(srcTargets.lots || curOrdLots);
                 const opts = {
+                    force: true,
                     nextPrice: srcTargets.entry,
                     nextTp: srcTargets.tp || 0,
                     nextSl: srcTargets.sl || 0,
@@ -2022,6 +2138,7 @@
                 const curPosLots = Number(posObj.lots || 0);
                 const peerLots = Number(srcTargets.lots || curPosLots);
                 ui._openInlineProtectionEditor(posData, posObj, posData && posData.posLine, {
+                    force: true,
                     nextTp: srcTargets.tp || 0,
                     nextSl: srcTargets.sl || 0,
                     hideTp: Boolean(srcTargets.hideTp),
@@ -2032,6 +2149,7 @@
                 });
             }
             this.syncGhostLines(ui);
+            this.refreshUI();
         }
 
         pasteMatchTargets(matchItem) {

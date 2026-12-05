@@ -8036,6 +8036,9 @@
                             if (slEl) slEl.value = nextPrice.toFixed(decimals);
                         }
                         activePend._activePendField = targetType;
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                            window.TVFleetMirror.refreshUI();
+                        }
                     }
 
                     const skipRrForDyn = Boolean(
@@ -8583,6 +8586,9 @@
                     ? 'Replacing Qty & saving…'
                     : 'Updating order…');
             this._renderTargetConfirmBar();
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
+            }
 
             (async () => {
                 const wantHideTp = nextTp > 0 ? Boolean(pending.hideTp) : false;
@@ -8938,6 +8944,9 @@
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
+            }
 
             try {
                 const t0 = Date.now();
@@ -9323,6 +9332,9 @@
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
+            }
 
             (async () => {
                 const prevTp = Number(curPos.tp || 0);
@@ -10187,6 +10199,9 @@
                         pending.nextSl = parseFloat((slInput || {}).value) || 0;
                         pending.hideTp = !pending.hideTp;
                         this._renderTargetConfirmBar();
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                            window.TVFleetMirror.refreshUI();
+                        }
                     };
                 }
                 if (btnHideSl) {
@@ -10195,6 +10210,9 @@
                         pending.nextSl = parseFloat((slInput || {}).value) || 0;
                         pending.hideSl = !pending.hideSl;
                         this._renderTargetConfirmBar();
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                            window.TVFleetMirror.refreshUI();
+                        }
                     };
                 }
                 const btnDynModal = bar.querySelector('#tv-prot-inline-dyn');
@@ -10216,7 +10234,18 @@
                     };
                     inp.oninput = () => {
                         pending._activeBothField = fieldName;
+                        if (tpInput) {
+                            const tv = parseFloat(tpInput.value);
+                            pending.nextTp = (String(tpInput.value || '').trim() && Number.isFinite(tv) && tv > 0) ? tv : 0;
+                        }
+                        if (slInput) {
+                            const sv = parseFloat(slInput.value);
+                            pending.nextSl = (String(slInput.value || '').trim() && Number.isFinite(sv) && sv > 0) ? sv : 0;
+                        }
                         this._syncRRGuidesForPending(pending);
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                            window.TVFleetMirror.refreshUI();
+                        }
                     };
                     inp.onkeydown = (ev) => {
                         if (ev.key === 'Enter') {
@@ -10441,6 +10470,9 @@
                     pending.data.pendingSlCancel = false;
                     pending.data.pendingSlPrice = pending.nextSl > 0 ? pending.nextSl : 0;
                     this.syncNativeChartLines();
+                    if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                        window.TVFleetMirror.refreshUI();
+                    }
                 };
 
                 if (btnLotDec && lotsInput) {
@@ -11223,6 +11255,9 @@
             pending.status = 'sending';
             pending.statusText = statusMsg;
             this._renderTargetConfirmBar();
+            if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                window.TVFleetMirror.refreshUI();
+            }
 
             const lineObj = isTpEdit ? data.tpLine : data.slLine;
             const patch = isTpEdit ? { tp: nextPrice } : { sl: nextPrice };
@@ -12614,6 +12649,20 @@
                         const curOrd = data.ord || ord;
                         if (curOrd && curOrd.isDraft) {
                             syncDraftEntryLine(false);
+                        } else if (curOrd) {
+                            const activePend = this._pendingTargetConfirm;
+                            const mvPx = line.getPrice();
+                            const dec = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+                            const rPx = (mvPx > 0) ? (this._roundTargetPrice(mvPx, curOrd.symbol || this.currentSymbol) || Number(mvPx.toFixed(dec))) : 0;
+                            if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket) && rPx > 0) {
+                                activePend.nextPrice = rPx;
+                                const pxEl = document.getElementById('tv-pend-inline-price');
+                                if (pxEl && document.activeElement !== pxEl) pxEl.value = rPx.toFixed(dec);
+                                this._syncRRGuidesForPending(activePend);
+                                if (window.TVFleetMirror && typeof window.TVFleetMirror.refreshUI === 'function') {
+                                    window.TVFleetMirror.refreshUI();
+                                }
+                            }
                         }
                     })
                     .onMove(async () => {
