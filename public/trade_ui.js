@@ -2441,7 +2441,7 @@
                     const pr = effPill.getBoundingClientRect();
                     const ir = effIframe ? effIframe.getBoundingClientRect() : { top: 0, left: 0 };
                     topPx = Math.max(44, Math.round(ir.top + pr.bottom + 6));
-                    leftPx = Math.max(12, Math.min(window.innerWidth - 360, Math.round(ir.left + pr.left)));
+                    leftPx = Math.max(12, Math.min(window.innerWidth - 392, Math.round(ir.left + pr.left)));
                 }
             } catch (_) {}
 
@@ -2449,7 +2449,7 @@
                 'position: fixed',
                 `top: ${topPx}px`,
                 `left: ${leftPx}px`,
-                'width: 344px',
+                'width: 376px',
                 'max-width: calc(100vw - 24px)',
                 'max-height: calc(100vh - 96px)',
                 'overflow-y: auto',
@@ -2487,6 +2487,17 @@
             const supported = items.filter(it => it.supportsSymbol);
             const unsupported = items.filter(it => !it.supportsSymbol);
 
+            const buildAccountTabUrl = (chosen) => {
+                const u = new URL(window.location.href);
+                u.searchParams.set('account_id', String(chosen.account.id));
+                if (chosen.exchange && chosen.supportsSymbol) {
+                    u.searchParams.set('symbol', `${chosen.exchange}:${cleanSym}`);
+                } else if (!chosen.supportsSymbol) {
+                    u.searchParams.delete('symbol');
+                }
+                return u.toString();
+            };
+
             const renderRow = (it, disabled = false) => {
                 const a = it.account;
                 const nick = this._escHtml(a.nickname || a.server || `#${a.login || a.id}`);
@@ -2503,8 +2514,8 @@
                     : 'MT5';
                 const switchHint = !sameEx && it.supportsSymbol ? `↔ Chart ${this._escHtml(it.exchange)}:${this._escHtml(cleanSym)}` : '';
                 return `
-                    <button type="button" class="tv-acc-sw-row" data-acc-id="${this._escHtml(a.id)}" ${disabled ? 'disabled' : ''} style="width:100%;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;margin-bottom:5px;border-radius:7px;border:1px solid ${rowBorder};background:${rowBg};color:${fg};cursor:${disabled ? 'not-allowed' : 'pointer'};opacity:${disabled ? '0.5' : '1'};">
-                        <div style="min-width:0;">
+                    <div class="tv-acc-sw-row" data-acc-id="${this._escHtml(a.id)}" data-disabled="${disabled ? '1' : '0'}" role="button" tabindex="${disabled ? '-1' : '0'}" style="width:100%;box-sizing:border-box;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;margin-bottom:5px;border-radius:7px;border:1px solid ${rowBorder};background:${rowBg};color:${fg};cursor:${disabled ? 'default' : 'pointer'};">
+                        <div style="min-width:0;opacity:${disabled ? '0.55' : '1'};">
                             <div style="display:flex;align-items:center;gap:6px;font-weight:800;font-size:11.5px;">
                                 <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
                                 <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${nick}</span>
@@ -2512,11 +2523,14 @@
                             </div>
                             <div style="font-size:10px;color:${muted};margin-top:2px;">${srv} · #${loginStr}${switchHint ? ` · <span style="color:#60a5fa;">${switchHint}</span>` : ''}</div>
                         </div>
-                        <div style="text-align:right;flex-shrink:0;">
-                            <div style="font-weight:800;font-size:11px;font-variant-numeric:tabular-nums;">${balTxt}</div>
-                            <div style="font-size:9.5px;color:${it.supportsSymbol ? '#10b981' : '#f87171'};margin-top:1px;">${symTag}</div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                            <div style="text-align:right;opacity:${disabled ? '0.55' : '1'};">
+                                <div style="font-weight:800;font-size:11px;font-variant-numeric:tabular-nums;">${balTxt}</div>
+                                <div style="font-size:9.5px;color:${it.supportsSymbol ? '#10b981' : '#f87171'};margin-top:1px;">${symTag}</div>
+                            </div>
+                            <button type="button" class="tv-acc-sw-newtab" data-acc-id="${this._escHtml(a.id)}" title="Open ${nick} in a new browser tab" style="display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 7px;border-radius:5px;border:1px solid ${border};background:${bg};color:${fg};font-size:10px;font-weight:700;cursor:pointer;white-space:nowrap;">↗<span>Tab</span></button>
                         </div>
-                    </button>
+                    </div>
                 `;
             };
 
@@ -2524,7 +2538,7 @@
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding-bottom:6px;border-bottom:1px solid ${border};">
                     <div>
                         <div style="font-weight:800;font-size:12px;">Execution Account · ${this._escHtml(cleanSym)}</div>
-                        <div style="font-size:10px;color:${muted};">Trades & chart orders strictly isolate to active account</div>
+                        <div style="font-size:10px;color:${muted};">Click to switch here · ↗ Tab (or Ctrl/Cmd+Click) opens a new tab</div>
                     </div>
                     <button id="tv-acc-sw-close" type="button" style="background:none;border:none;color:${muted};font-size:13px;cursor:pointer;padding:0 3px;">✕</button>
                 </div>
@@ -2546,9 +2560,35 @@
                     }
                 };
             }
+            const openAccountInNewTab = (targetId) => {
+                if (!targetId) return;
+                const chosen = items.find(x => String(x.account.id) === String(targetId));
+                if (!chosen) return;
+                pop.style.display = 'none';
+                window.open(buildAccountTabUrl(chosen), '_blank', 'noopener');
+            };
+            pop.querySelectorAll('.tv-acc-sw-newtab').forEach(tabBtn => {
+                tabBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    openAccountInNewTab(tabBtn.getAttribute('data-acc-id'));
+                };
+            });
             pop.querySelectorAll('.tv-acc-sw-row').forEach(btn => {
-                btn.onclick = async () => {
+                btn.onauxclick = (e) => {
+                    if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openAccountInNewTab(btn.getAttribute('data-acc-id'));
+                    }
+                };
+                btn.onclick = async (e) => {
                     const targetId = btn.getAttribute('data-acc-id');
+                    if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+                        e.preventDefault();
+                        openAccountInNewTab(targetId);
+                        return;
+                    }
+                    if (btn.getAttribute('data-disabled') === '1') return;
                     pop.style.display = 'none';
                     if (!api || !targetId) return;
                     const chosen = items.find(x => String(x.account.id) === String(targetId));
