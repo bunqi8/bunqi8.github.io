@@ -598,6 +598,7 @@
             window.addEventListener('keydown', (e) => {
                 if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
                 if (e.key === 'Escape') {
+                    this.closeExitAllConfirmModal();
                     this.hideKeypad();
                 } else if (e.shiftKey && e.key.toUpperCase() === 'B') {
                     e.preventDefault();
@@ -2011,8 +2012,8 @@
                             <span id="tv-native-acc-bal" class="tv-legend-acc-bal ${accDisp.pnlSign === 'neg' ? 'tv-legend-acc-bal-neg' : ''}" style="display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(accDisp.balanceText)}</span>
                             <span style="opacity:0.65;font-size:9px;margin-left:1px;">▾</span>
                         </button>
-                        <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${accDisp.openPosCount > 0 ? 'tv-legend-exit-btn-active' : ''}" ${accDisp.openPosCount > 0 ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
-                            <span>✕ Exit${accDisp.openPosCount > 0 ? ` (${accDisp.openPosCount})` : ''}</span>
+                        <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'tv-legend-exit-btn-active' : ''}" ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
+                            <span>${accDisp.openPosCount > 0 ? `✕ Exit (${accDisp.openPosCount})` : (accDisp.pendingOrderCount > 0 ? `✕ Orders (${accDisp.pendingOrderCount})` : '✕ Exit')}</span>
                         </button>
                     </div>
                     <div id="${this.tooltipId}" class="tv-legend-tooltip"></div>
@@ -2088,8 +2089,8 @@
                                         <rect x="3" y="3" width="18" height="18" rx="3" ry="3"/><line x1="15" y1="3" x2="15" y2="21"/>
                                     </svg>
                                 </button>
-                                <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${accDisp.openPosCount > 0 ? 'tv-legend-exit-btn-active' : ''}" ${accDisp.openPosCount > 0 ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
-                                    <span>✕ Exit${accDisp.openPosCount > 0 ? ` (${accDisp.openPosCount})` : ''}</span>
+                                <button id="tv-native-btn-exit-all" type="button" class="tv-legend-exit-btn ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'tv-legend-exit-btn-active' : ''}" ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}">
+                                    <span>${accDisp.openPosCount > 0 ? `✕ Exit (${accDisp.openPosCount})` : (accDisp.pendingOrderCount > 0 ? `✕ Orders (${accDisp.pendingOrderCount})` : '✕ Exit')}</span>
                                 </button>
                             </div>
                         </div>
@@ -2443,15 +2444,17 @@
                     const st = this._getLiveAccountStatusDisplay();
                     showTooltip(
                         btnExitAll,
-                        st.openPosCount > 0 ? `Exit all ${st.openPosCount} running trade(s) at market` : 'No running trades',
-                        st.openPosCount > 0 ? 'Shift: +Cancel Pending' : ''
+                        st.openPosCount > 0
+                            ? `Review & Exit ${st.openPosCount} running trade(s)`
+                            : (st.pendingOrderCount > 0 ? `Review & Cancel ${st.pendingOrderCount} pending order(s)` : 'No active trades or orders'),
+                        (st.openPosCount > 0 && st.pendingOrderCount > 0) ? 'Shift: +Cancel Pending' : ''
                     );
                 };
                 btnExitAll.onmouseleave = hideTooltip;
-                btnExitAll.onclick = async (e) => {
+                btnExitAll.onclick = (e) => {
                     e.stopPropagation();
                     hideTooltip();
-                    await this.exitAllActivePositions({ includePending: Boolean(e && e.shiftKey) });
+                    this.openExitAllConfirmModal({ includePending: Boolean(e && e.shiftKey) });
                 };
             }
         }
@@ -4469,8 +4472,8 @@
                 ? `${accBadgeLabel} · Live Bal: ${balanceText}${hasOpenPos ? ` (Closed: ${closedText} · Run P&L: ${openPnl >= 0 ? '+' : '-'}${fmtMoney(openPnl)})` : ''} · Click to switch account`
                 : (isBrokerConnected ? 'Active execution account (click to switch account / server)' : 'MT5 Offline — click to switch or connect');
             const exitAllTitle = hasOpenPos
-                ? `Exit all ${openPositions.length} open trade(s) at current market price${pendingOrderCount > 0 ? ` · Shift+Click: also cancel ${pendingOrderCount} pending` : ''}`
-                : (pendingOrderCount > 0 ? `No running trades · Shift+Click to cancel ${pendingOrderCount} pending order(s)` : 'No open running trades to exit');
+                ? `Click to review & exit ${openPositions.length} running trade(s) at live market price${pendingOrderCount > 0 ? ` (Shift: pre-select ${pendingOrderCount} pending)` : ''}`
+                : (pendingOrderCount > 0 ? `Click to review & cancel ${pendingOrderCount} pending order(s)` : 'No open running trades to exit');
             return {
                 isBrokerConnected, activeBrokerKey, activeMt5Acc, accBadgeLabel,
                 balance: liveBalance, closedBalance, equity: liveBalance,
@@ -4486,7 +4489,10 @@
                 const chipBalCol = accDisp.pnlSign === 'neg'
                     ? (theme.isDark ? '#f87171' : '#f23645')
                     : (theme.isDark ? '#34d399' : '#089981');
-                const exitLabel = `✕ Exit${accDisp.openPosCount > 0 ? ` (${accDisp.openPosCount})` : ''}`;
+                const canExitAny = accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0;
+                const exitLabel = accDisp.openPosCount > 0
+                    ? `✕ Exit (${accDisp.openPosCount})`
+                    : (accDisp.pendingOrderCount > 0 ? `✕ Orders (${accDisp.pendingOrderCount})` : '✕ Exit');
                 const doc = this._resolveIframeDoc(iframeDocOverride);
                 if (doc) {
                     const pill = doc.getElementById('tv-native-acc-pill');
@@ -4503,8 +4509,8 @@
                     if (exitBtn) {
                         const span = exitBtn.querySelector('span');
                         if (span && span.textContent !== exitLabel) span.textContent = exitLabel;
-                        if (exitBtn.classList) exitBtn.classList.toggle('tv-legend-exit-btn-active', accDisp.openPosCount > 0);
-                        exitBtn.disabled = accDisp.openPosCount === 0 && !this._isExitingAll;
+                        if (exitBtn.classList) exitBtn.classList.toggle('tv-legend-exit-btn-active', canExitAny);
+                        exitBtn.disabled = !canExitAny && !this._isExitingAll;
                         if (exitBtn.getAttribute('title') !== accDisp.exitAllTitle) exitBtn.setAttribute('title', accDisp.exitAllTitle);
                     }
                 }
@@ -4527,32 +4533,367 @@
                 }
                 const bottomExitBtn = typeof document !== 'undefined' ? document.getElementById('tv-bottom-btn-exit-all') : null;
                 if (bottomExitBtn) {
-                    const exitBottomTxt = `✕ Exit All${accDisp.openPosCount > 0 ? ` (${accDisp.openPosCount})` : ''}`;
+                    const exitBottomTxt = accDisp.openPosCount > 0
+                        ? `✕ Exit All (${accDisp.openPosCount})`
+                        : (accDisp.pendingOrderCount > 0 ? `✕ Cancel Pending (${accDisp.pendingOrderCount})` : '✕ Exit All');
                     if (bottomExitBtn.textContent !== exitBottomTxt) bottomExitBtn.textContent = exitBottomTxt;
-                    bottomExitBtn.disabled = accDisp.openPosCount === 0 || Boolean(this._isExitingAll);
-                    bottomExitBtn.style.cursor = accDisp.openPosCount > 0 ? 'pointer' : 'not-allowed';
-                    bottomExitBtn.style.opacity = accDisp.openPosCount > 0 ? '1' : '0.45';
-                    bottomExitBtn.style.background = accDisp.openPosCount > 0 ? 'rgba(242, 54, 69, 0.14)' : (theme.isDark ? '#1e222d' : '#ffffff');
-                    bottomExitBtn.style.borderColor = accDisp.openPosCount > 0 ? 'rgba(242, 54, 69, 0.50)' : theme.border;
-                    bottomExitBtn.style.color = accDisp.openPosCount > 0 ? '#f23645' : (theme.isDark ? '#787b86' : '#787b86');
+                    bottomExitBtn.disabled = !canExitAny || Boolean(this._isExitingAll);
+                    bottomExitBtn.style.cursor = canExitAny ? 'pointer' : 'not-allowed';
+                    bottomExitBtn.style.opacity = canExitAny ? '1' : '0.45';
+                    bottomExitBtn.style.background = canExitAny ? 'rgba(242, 54, 69, 0.14)' : (theme.isDark ? '#1e222d' : '#ffffff');
+                    bottomExitBtn.style.borderColor = canExitAny ? 'rgba(242, 54, 69, 0.50)' : theme.border;
+                    bottomExitBtn.style.color = canExitAny ? '#f23645' : '#787b86';
                     if (bottomExitBtn.getAttribute('title') !== accDisp.exitAllTitle) bottomExitBtn.setAttribute('title', accDisp.exitAllTitle);
                 }
+                this._refreshExitAllConfirmModal(accDisp);
             } catch (_) {}
         }
 
-        async exitAllActivePositions({ includePending = false } = {}) {
+        _getActivePendingOrdersForExitModal(accDisp) {
+            const accId = accDisp && accDisp.activeMt5Acc ? accDisp.activeMt5Acc.id : null;
+            let raw = [];
+            if (accDisp && accDisp.activeBrokerKey === 'paper' && window.PaperTrading && typeof window.PaperTrading.getOrders === 'function') {
+                raw = window.PaperTrading.getOrders() || [];
+            } else if (Array.isArray(this.orders) && this.orders.length > 0) {
+                raw = this.orders;
+            } else if (accDisp && accDisp.activeBrokerKey === 'mt5' && window.MT5API && Array.isArray(window.MT5API.orders)) {
+                raw = window.MT5API.orders.filter(o => !accId || !o.account_id || String(o.account_id) === String(accId));
+            }
+            return raw.filter(o => o && !o.isDraft && String(o.ticket || o.id || '') !== '__DRAFT__');
+        }
+
+        openExitAllConfirmModal({ includePending = false } = {}) {
+            if (typeof document === 'undefined' || !document.body) return;
+            const accDisp = this._getLiveAccountStatusDisplay();
+            const pendingOrders = this._getActivePendingOrdersForExitModal(accDisp);
+            if (accDisp.openPosCount === 0 && pendingOrders.length === 0) {
+                if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                    window.FyersAPI.showToast('No active open trades or pending orders', 'info');
+                }
+                return;
+            }
+            this._exitAllIncludePending = Boolean(includePending || (accDisp.openPosCount === 0 && pendingOrders.length > 0));
+            let modal = document.getElementById('tv-exit-all-confirm-modal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'tv-exit-all-confirm-modal';
+                modal.onclick = (e) => {
+                    if (e.target === modal && !this._isExitingAll) {
+                        this.closeExitAllConfirmModal();
+                    }
+                };
+                document.body.appendChild(modal);
+            }
+            modal._structKey = null;
+            modal.style.display = 'flex';
+            this._refreshExitAllConfirmModal(accDisp);
+        }
+
+        closeExitAllConfirmModal() {
+            const modal = typeof document !== 'undefined' ? document.getElementById('tv-exit-all-confirm-modal') : null;
+            if (modal) {
+                modal.style.display = 'none';
+                modal._structKey = null;
+            }
+        }
+
+        _refreshExitAllConfirmModal(precomputed = null) {
+            const modal = typeof document !== 'undefined' ? document.getElementById('tv-exit-all-confirm-modal') : null;
+            if (!modal || modal.style.display === 'none') return;
+
+            const accDisp = precomputed || this._getLiveAccountStatusDisplay();
+            const openPositions = accDisp.openPositions || [];
+            const pendingOrders = this._getActivePendingOrdersForExitModal(accDisp);
+            if (openPositions.length === 0 && pendingOrders.length === 0 && !this._isExitingAll) {
+                this.closeExitAllConfirmModal();
+                return;
+            }
+            const includePending = Boolean(this._exitAllIncludePending);
+            const theme = this.getTheme ? this.getTheme() : { isDark: false };
+            const isDark = Boolean(theme && theme.isDark);
+            const bg = isDark ? '#131722' : '#ffffff';
+            const cardBg = isDark ? '#1a1f2e' : '#f8fafc';
+            const rowBg = isDark ? '#181c28' : '#ffffff';
+            const border = isDark ? '#2a2e39' : '#e2e8f0';
+            const fg = isDark ? '#e5e7eb' : '#131722';
+            const muted = isDark ? '#9ca3af' : '#64748b';
+            const accId = accDisp.activeMt5Acc ? accDisp.activeMt5Acc.id : accDisp.activeBrokerKey;
+
+            const chartSym = this._normalizeCleanSymbol(this.currentSymbol);
+            const liveBid = Number(this.currentBid || 0);
+            const liveAsk = Number(this.currentAsk || 0);
+            const liveMid = (liveBid > 0 && liveAsk > 0) ? (liveBid + liveAsk) / 2 : (liveBid || liveAsk || Number(this.currentLivePrice || 0));
+            const curSym = accDisp.currencySym || '$';
+            const fmtSignedMoney = (v) => `${v >= 0 ? '+' : '-'}${curSym}${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const fmtMoney = (v) => `${v < 0 ? '-' : ''}${curSym}${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+            const posRows = openPositions.map((p) => {
+                const isBuy = String(p.type || 'BUY').toUpperCase() === 'BUY';
+                const symClean = this._normalizeCleanSymbol(p.symbol || this.currentSymbol);
+                const dec = this._getSymbolDecimals(p.symbol || this.currentSymbol);
+                const openPx = Number(p.open_price || 0);
+                const exitPx = (chartSym && symClean === chartSym)
+                    ? ((isBuy ? liveBid : liveAsk) || Number(p.current_price || 0))
+                    : (Number(p.current_price || 0) || openPx);
+                const carry = Number(p.swap || 0) + Number(p.commission || 0);
+                const pnl = (chartSym && symClean === chartSym && exitPx > 0 && typeof this._estimatePositionPnlAtPrice === 'function')
+                    ? (this._estimatePositionPnlAtPrice(p, exitPx) + carry)
+                    : (Number(p.profit || 0) + carry);
+                const stTp = typeof this._resolveStealthTriggerLineInfo === 'function' ? this._resolveStealthTriggerLineInfo(p, 'tp') : null;
+                const stSl = typeof this._resolveStealthTriggerLineInfo === 'function' ? this._resolveStealthTriggerLineInfo(p, 'sl') : null;
+                const dynRule = typeof this._getDynamicSlRuleForPos === 'function' ? this._getDynamicSlRuleForPos(p) : null;
+                const effTp = Number(p.tp || 0) || (stTp ? Number(stTp.price || 0) : 0);
+                const effSl = Number(p.sl || 0) || (stSl ? Number(stSl.price || 0) : 0);
+                return {
+                    ticket: String(p.ticket),
+                    symbol: symClean || 'TRADE',
+                    isBuy,
+                    lots: Number(p.lots || 0),
+                    openStr: openPx > 0 ? openPx.toFixed(dec) : '—',
+                    exitStr: exitPx > 0 ? exitPx.toFixed(dec) : 'Market',
+                    pnl,
+                    pnlStr: fmtSignedMoney(pnl),
+                    statusText: pnl > 0.005 ? 'Running Profit' : (pnl < -0.005 ? 'Running Loss' : 'Break-Even'),
+                    tpTag: effTp > 0 ? `${stTp ? '🥷 ' : ''}TP ${effTp.toFixed(dec)}` : '',
+                    slTag: effSl > 0 ? `${stSl ? '🥷 ' : ''}SL ${effSl.toFixed(dec)}` : '',
+                    dynTag: dynRule && Number(dynRule.trigger_price || 0) > 0 ? `⚡ Dyn ${Number(dynRule.trigger_price).toFixed(dec)}` : '',
+                    stealthArmed: Boolean((stTp && stTp.mode === 'armed') || (stSl && stSl.mode === 'armed')),
+                };
+            });
+
+            const ordRows = pendingOrders.map((o) => {
+                const tkt = String(o.ticket || o.id || '');
+                const symClean = this._normalizeCleanSymbol(o.symbol || this.currentSymbol);
+                const dec = this._getSymbolDecimals(o.symbol || this.currentSymbol);
+                const rawType = String(o.mt5_type || o.type || 'LIMIT').toUpperCase().replace(/_/g, ' ');
+                const isBuy = rawType.includes('BUY');
+                const entryPx = Number(o.price || 0);
+                const distPct = (chartSym && symClean === chartSym && liveMid > 0 && entryPx > 0)
+                    ? (((entryPx - liveMid) / liveMid) * 100)
+                    : null;
+                const oLike = typeof this._asPositionLikeForOrd === 'function' ? this._asPositionLikeForOrd(o) : o;
+                const stTp = typeof this._resolveStealthTriggerLineInfo === 'function' ? this._resolveStealthTriggerLineInfo(oLike, 'tp') : null;
+                const stSl = typeof this._resolveStealthTriggerLineInfo === 'function' ? this._resolveStealthTriggerLineInfo(oLike, 'sl') : null;
+                const dynRule = typeof this._getDynamicSlRuleForPos === 'function' ? this._getDynamicSlRuleForPos(oLike) : null;
+                const effTp = Number(o.tp || 0) || (stTp ? Number(stTp.price || 0) : 0);
+                const effSl = Number(o.sl || 0) || (stSl ? Number(stSl.price || 0) : 0);
+                return {
+                    ticket: tkt,
+                    symbol: symClean || 'ORDER',
+                    kind: rawType,
+                    isBuy,
+                    lots: Number(o.lots || o.volume || 0),
+                    entryStr: entryPx > 0 ? entryPx.toFixed(dec) : '—',
+                    distStr: distPct != null ? `${distPct >= 0 ? '+' : ''}${distPct.toFixed(2)}% vs Mkt` : 'Pending',
+                    tpTag: effTp > 0 ? `${stTp ? '🥷 ' : ''}TP ${effTp.toFixed(dec)}` : '',
+                    slTag: effSl > 0 ? `${stSl ? '🥷 ' : ''}SL ${effSl.toFixed(dec)}` : '',
+                    dynTag: dynRule && Number(dynRule.trigger_price || 0) > 0 ? `⚡ Dyn ${Number(dynRule.trigger_price).toFixed(dec)}` : '',
+                };
+            });
+
+            const totalPosPnl = posRows.reduce((s, r) => s + r.pnl, 0);
+            const structKey = `${accId}|${posRows.map(r => r.ticket).join(',')}|${ordRows.map(r => r.ticket).join(',')}|${includePending ? 1 : 0}|${isDark ? 1 : 0}|${this._isExitingAll ? 1 : 0}`;
+
+            if (modal._structKey !== structKey) {
+                modal._structKey = structKey;
+                modal.style.cssText = [
+                    'position: fixed',
+                    'inset: 0',
+                    'z-index: 100060',
+                    'background: rgba(15, 23, 42, 0.56)',
+                    'backdrop-filter: blur(2px)',
+                    'display: flex',
+                    'align-items: center',
+                    'justify-content: center',
+                    'padding: 16px',
+                    'font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+                ].join(';');
+
+                const renderPosRow = (r) => `
+                    <div class="tv-exit-pos-row" data-ticket="${this._escHtml(r.ticket)}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;margin-bottom:6px;border-radius:8px;border:1px solid ${border};background:${rowBg};">
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span style="padding:1px 6px;border-radius:4px;font-size:10px;font-weight:800;background:${r.isBuy ? 'rgba(41,98,255,0.14)' : 'rgba(242,54,69,0.14)'};color:${r.isBuy ? '#2962ff' : '#f23645'};">${r.isBuy ? 'BUY' : 'SELL'}</span>
+                                <span style="font-weight:800;font-size:12px;color:${fg};">${this._escHtml(r.symbol)}</span>
+                                <span style="font-size:11px;font-weight:700;color:${muted};">${r.lots} lot</span>
+                                <span style="font-size:10.5px;color:${muted};">#${this._escHtml(r.ticket)}</span>
+                                ${r.stealthArmed ? `<span style="padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;background:rgba(139,92,246,0.14);color:#8b5cf6;">Arming</span>` : ''}
+                            </div>
+                            <div style="font-size:11px;color:${muted};margin-top:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span>Entry ${this._escHtml(r.openStr)} → Exit @ <strong data-exit-px style="color:${fg};font-variant-numeric:tabular-nums;">${this._escHtml(r.exitStr)}</strong></span>
+                                ${r.tpTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(8,153,129,0.12);color:#089981;font-size:10px;font-weight:700;">${this._escHtml(r.tpTag)}</span>` : ''}
+                                ${r.slTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(242,54,69,0.12);color:#f23645;font-size:10px;font-weight:700;">${this._escHtml(r.slTag)}</span>` : ''}
+                                ${r.dynTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(139,92,246,0.12);color:#8b5cf6;font-size:10px;font-weight:700;">${this._escHtml(r.dynTag)}</span>` : ''}
+                            </div>
+                        </div>
+                        <div style="text-align:right;flex-shrink:0;">
+                            <div data-row-pnl style="font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;color:${r.pnl >= 0 ? '#089981' : '#f23645'};">${this._escHtml(r.pnlStr)}</div>
+                            <div data-row-status style="font-size:10px;font-weight:700;color:${r.pnl > 0.005 ? '#089981' : (r.pnl < -0.005 ? '#f23645' : muted)};">${this._escHtml(r.statusText)}</div>
+                        </div>
+                    </div>
+                `;
+
+                const renderOrdRow = (r) => `
+                    <div class="tv-exit-ord-row" data-ticket="${this._escHtml(r.ticket)}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;margin-bottom:5px;border-radius:7px;border:1px solid ${border};background:${rowBg};opacity:${includePending ? '1' : '0.68'};">
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span style="padding:1px 6px;border-radius:4px;font-size:10px;font-weight:800;background:${r.isBuy ? 'rgba(41,98,255,0.12)' : 'rgba(242,54,69,0.12)'};color:${r.isBuy ? '#2962ff' : '#f23645'};">${this._escHtml(r.kind)}</span>
+                                <span style="font-weight:800;font-size:11.5px;color:${fg};">${this._escHtml(r.symbol)}</span>
+                                <span style="font-size:10.5px;color:${muted};">${r.lots} lot · @ ${this._escHtml(r.entryStr)}</span>
+                                <span style="font-size:10px;color:${muted};">#${this._escHtml(r.ticket)}</span>
+                            </div>
+                            ${(r.tpTag || r.slTag || r.dynTag) ? `
+                                <div style="margin-top:3px;display:flex;gap:5px;flex-wrap:wrap;">
+                                    ${r.tpTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(8,153,129,0.12);color:#089981;font-size:9.5px;font-weight:700;">${this._escHtml(r.tpTag)}</span>` : ''}
+                                    ${r.slTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(242,54,69,0.12);color:#f23645;font-size:9.5px;font-weight:700;">${this._escHtml(r.slTag)}</span>` : ''}
+                                    ${r.dynTag ? `<span style="padding:1px 5px;border-radius:4px;background:rgba(139,92,246,0.12);color:#8b5cf6;font-size:9.5px;font-weight:700;">${this._escHtml(r.dynTag)}</span>` : ''}
+                                </div>
+                            ` : ''}
+                        </div>
+                        <div style="text-align:right;flex-shrink:0;">
+                            <div style="font-size:10.5px;font-weight:800;color:${includePending ? '#f23645' : muted};">${includePending ? 'Will Cancel' : 'Keep Resting'}</div>
+                            <div data-pend-dist style="font-size:10px;color:${muted};font-variant-numeric:tabular-nums;">${this._escHtml(r.distStr)}</div>
+                        </div>
+                    </div>
+                `;
+
+                modal.innerHTML = `
+                    <div id="tv-exit-all-card" style="width:580px;max-width:100%;max-height:calc(100vh - 48px);display:flex;flex-direction:column;background:${bg};color:${fg};border:1px solid ${border};border-radius:12px;box-shadow:0 24px 56px rgba(0,0,0,0.45);overflow:hidden;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px;border-bottom:1px solid ${border};background:${cardBg};">
+                            <div>
+                                <div style="display:flex;align-items:center;gap:8px;">
+                                    <span style="font-size:14px;font-weight:800;color:#f23645;">Confirm Exit All at Market</span>
+                                    <span style="padding:2px 7px;border-radius:5px;font-size:10.5px;font-weight:700;background:${isDark ? '#23293a' : '#e2e8f0'};color:${fg};">${this._escHtml(accDisp.accBadgeLabel)}</span>
+                                </div>
+                                <div style="font-size:11px;color:${muted};margin-top:2px;">Live prices &amp; P&amp;L stream in real time while verifying</div>
+                            </div>
+                            <button id="tv-exit-all-x" type="button" style="background:none;border:none;color:${muted};font-size:16px;cursor:pointer;padding:2px 6px;">✕</button>
+                        </div>
+
+                        <div style="padding:12px 15px;overflow-y:auto;flex:1 1 auto;">
+                            ${posRows.length > 0 ? `
+                                <div style="font-size:10.5px;font-weight:800;color:${muted};letter-spacing:0.4px;text-transform:uppercase;margin-bottom:6px;">Running Open Trades to Close (${posRows.length})</div>
+                                ${posRows.map(renderPosRow).join('')}
+                            ` : `<div style="padding:10px 12px;border-radius:8px;border:1px solid ${border};background:${cardBg};font-size:11.5px;color:${muted};margin-bottom:10px;">No open running trades on ${this._escHtml(accDisp.accBadgeLabel)}.</div>`}
+
+                            ${ordRows.length > 0 ? `
+                                <div style="margin-top:10px;padding-top:10px;border-top:1px solid ${border};">
+                                    <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;cursor:pointer;user-select:none;">
+                                        <span style="display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:${fg};">
+                                            <input id="tv-exit-all-inc-pend" type="checkbox" ${includePending ? 'checked' : ''} style="width:14px;height:14px;cursor:pointer;accent-color:#f23645;" />
+                                            <span>Also cancel pending orders (${ordRows.length})</span>
+                                        </span>
+                                        <span style="font-size:10.5px;color:${includePending ? '#f23645' : muted};font-weight:700;">${includePending ? 'Pending orders WILL be cancelled' : 'Pending orders stay active'}</span>
+                                    </label>
+                                    ${ordRows.map(renderOrdRow).join('')}
+                                </div>
+                            ` : ''}
+                        </div>
+
+                        <div style="padding:11px 15px;border-top:1px solid ${border};background:${cardBg};display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                                <div>
+                                    <div style="font-size:10px;color:${muted};">Net Running P&amp;L</div>
+                                    <div id="tv-exit-modal-net-pnl" style="font-size:13.5px;font-weight:800;font-variant-numeric:tabular-nums;"></div>
+                                </div>
+                                <div>
+                                    <div style="font-size:10px;color:${muted};">Projected Balance</div>
+                                    <div id="tv-exit-modal-proj-bal" style="font-size:13.5px;font-weight:800;color:${fg};font-variant-numeric:tabular-nums;"></div>
+                                </div>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:8px;">
+                                <button id="tv-exit-all-cancel" type="button" style="height:32px;padding:0 13px;border-radius:6px;border:1px solid ${border};background:${rowBg};color:${fg};font-size:12px;font-weight:700;cursor:pointer;">Keep Open</button>
+                                <button id="tv-exit-all-confirm" type="button" ${this._isExitingAll ? 'disabled' : ''} style="height:32px;padding:0 14px;border-radius:6px;border:none;background:#f23645;color:#ffffff;font-size:12px;font-weight:800;cursor:${this._isExitingAll ? 'wait' : 'pointer'};opacity:${this._isExitingAll ? '0.7' : '1'};"></button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+
+                const card = modal.querySelector('#tv-exit-all-card');
+                if (card) card.onclick = (e) => e.stopPropagation();
+                const closeX = modal.querySelector('#tv-exit-all-x');
+                if (closeX) closeX.onclick = () => { if (!this._isExitingAll) this.closeExitAllConfirmModal(); };
+                const cancelBtn = modal.querySelector('#tv-exit-all-cancel');
+                if (cancelBtn) cancelBtn.onclick = () => { if (!this._isExitingAll) this.closeExitAllConfirmModal(); };
+                const incPendCb = modal.querySelector('#tv-exit-all-inc-pend');
+                if (incPendCb) {
+                    incPendCb.onchange = () => {
+                        this._exitAllIncludePending = Boolean(incPendCb.checked);
+                        this._refreshExitAllConfirmModal();
+                    };
+                }
+                const confirmBtn = modal.querySelector('#tv-exit-all-confirm');
+                if (confirmBtn) {
+                    confirmBtn.onclick = async () => {
+                        await this.exitAllActivePositions({
+                            includePending: Boolean(this._exitAllIncludePending),
+                            skipConfirm: true
+                        });
+                    };
+                }
+            }
+
+            // Always update live prices, P&L, projected balance, and confirm label in place
+            for (const r of posRows) {
+                const rowEl = modal.querySelector(`.tv-exit-pos-row[data-ticket="${r.ticket}"]`);
+                if (!rowEl) continue;
+                const pxEl = rowEl.querySelector('[data-exit-px]');
+                if (pxEl && pxEl.textContent !== r.exitStr) pxEl.textContent = r.exitStr;
+                const pnlEl = rowEl.querySelector('[data-row-pnl]');
+                if (pnlEl) {
+                    if (pnlEl.textContent !== r.pnlStr) pnlEl.textContent = r.pnlStr;
+                    pnlEl.style.color = r.pnl >= 0 ? '#089981' : '#f23645';
+                }
+                const stEl = rowEl.querySelector('[data-row-status]');
+                if (stEl) {
+                    if (stEl.textContent !== r.statusText) stEl.textContent = r.statusText;
+                    stEl.style.color = r.pnl > 0.005 ? '#089981' : (r.pnl < -0.005 ? '#f23645' : muted);
+                }
+            }
+            for (const r of ordRows) {
+                const rowEl = modal.querySelector(`.tv-exit-ord-row[data-ticket="${r.ticket}"]`);
+                if (!rowEl) continue;
+                const distEl = rowEl.querySelector('[data-pend-dist]');
+                if (distEl && distEl.textContent !== r.distStr) distEl.textContent = r.distStr;
+            }
+            const netEl = modal.querySelector('#tv-exit-modal-net-pnl');
+            if (netEl) {
+                const netTxt = posRows.length > 0 ? fmtSignedMoney(totalPosPnl) : '—';
+                if (netEl.textContent !== netTxt) netEl.textContent = netTxt;
+                netEl.style.color = posRows.length > 0 ? (totalPosPnl >= 0 ? '#089981' : '#f23645') : muted;
+            }
+            const projEl = modal.querySelector('#tv-exit-modal-proj-bal');
+            if (projEl) {
+                const projVal = accDisp.closedBalance != null ? (accDisp.closedBalance + totalPosPnl) : accDisp.balance;
+                const projTxt = projVal != null ? fmtMoney(projVal) : '—';
+                if (projEl.textContent !== projTxt) projEl.textContent = projTxt;
+            }
+            const confirmBtn = modal.querySelector('#tv-exit-all-confirm');
+            if (confirmBtn) {
+                const cancelN = includePending ? ordRows.length : 0;
+                const nextLabel = this._isExitingAll
+                    ? 'Closing Trades…'
+                    : (posRows.length > 0
+                        ? `Confirm Exit (${posRows.length}) · ${fmtSignedMoney(totalPosPnl)}${cancelN > 0 ? ` + ${cancelN} Pend` : ''}`
+                        : `Confirm Cancel (${cancelN} Pending)`);
+                if (confirmBtn.textContent !== nextLabel) confirmBtn.textContent = nextLabel;
+                confirmBtn.disabled = Boolean(this._isExitingAll || (posRows.length === 0 && cancelN === 0));
+                confirmBtn.style.opacity = confirmBtn.disabled ? '0.6' : '1';
+            }
+        }
+
+        async exitAllActivePositions({ includePending = false, skipConfirm = false } = {}) {
+            if (!skipConfirm) {
+                this.openExitAllConfirmModal({ includePending });
+                return { openedConfirm: true };
+            }
             if (this._isExitingAll || !window.TradingEngine) return { success: false, closed: 0, cancelled: 0 };
             const accDisp = this._getLiveAccountStatusDisplay();
             const openPositions = accDisp.openPositions || [];
             const accId = accDisp.activeMt5Acc ? accDisp.activeMt5Acc.id : null;
-            const rawOrders = includePending
-                ? ((Array.isArray(this.orders) && this.orders.length > 0)
-                    ? this.orders
-                    : (accDisp.activeBrokerKey === 'mt5' && window.MT5API && Array.isArray(window.MT5API.orders)
-                        ? window.MT5API.orders.filter(o => !accId || !o.account_id || String(o.account_id) === String(accId))
-                        : []))
-                : [];
+            const rawOrders = includePending ? this._getActivePendingOrdersForExitModal(accDisp) : [];
             if (openPositions.length === 0 && rawOrders.length === 0) {
+                this.closeExitAllConfirmModal();
                 if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                     window.FyersAPI.showToast('No active trades to exit', 'info');
                 }
@@ -4593,6 +4934,7 @@
                         typeof window.MT5API.syncAccounts === 'function' ? window.MT5API.syncAccounts(true) : Promise.resolve()
                     ]);
                 }
+                this.closeExitAllConfirmModal();
                 this.syncNativeChartLines();
                 this.renderOnChartWidget();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
@@ -16641,22 +16983,22 @@
                     <span id="tv-bottom-acc-name">${this._escHtml(accDisp.accBadgeLabel)}</span>
                     <span id="tv-bottom-acc-bal" style="padding-left: 6px; border-left: 1px solid ${chipSepCol}; color: ${chipBalCol}; font-weight: 700; font-variant-numeric: tabular-nums; display: ${accDisp.balanceText ? 'inline' : 'none'};">${this._escHtml(bottomBalText)}</span>
                 </button>
-                <button id="tv-bottom-btn-exit-all" type="button" ${accDisp.openPosCount > 0 ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}" style="
+                <button id="tv-bottom-btn-exit-all" type="button" ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '' : 'disabled'} title="${this._escHtml(accDisp.exitAllTitle)}" style="
                     display: inline-flex;
                     align-items: center;
                     height: 24px;
                     padding: 0 9px;
-                    background: ${accDisp.openPosCount > 0 ? 'rgba(242, 54, 69, 0.14)' : chipBg};
-                    color: ${accDisp.openPosCount > 0 ? '#f23645' : '#787b86'};
-                    border: 1px solid ${accDisp.openPosCount > 0 ? 'rgba(242, 54, 69, 0.50)' : theme.border};
+                    background: ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'rgba(242, 54, 69, 0.14)' : chipBg};
+                    color: ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '#f23645' : '#787b86'};
+                    border: 1px solid ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'rgba(242, 54, 69, 0.50)' : theme.border};
                     border-radius: 4px;
                     font-size: 11px;
                     font-weight: 700;
-                    cursor: ${accDisp.openPosCount > 0 ? 'pointer' : 'not-allowed'};
-                    opacity: ${accDisp.openPosCount > 0 ? '1' : '0.45'};
+                    cursor: ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? 'pointer' : 'not-allowed'};
+                    opacity: ${(accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0) ? '1' : '0.45'};
                     box-shadow: 0 1px 3px rgba(0,0,0,0.08);
                     white-space: nowrap;
-                ">✕ Exit All${accDisp.openPosCount > 0 ? ` (${accDisp.openPosCount})` : ''}</button>
+                ">${accDisp.openPosCount > 0 ? `✕ Exit All (${accDisp.openPosCount})` : (accDisp.pendingOrderCount > 0 ? `✕ Cancel Pending (${accDisp.pendingOrderCount})` : '✕ Exit All')}</button>
             `;
 
             const btn = bar.querySelector('#tv-bottom-launcher-btn');
@@ -16676,8 +17018,8 @@
             }
             const bottomExitBtn = bar.querySelector('#tv-bottom-btn-exit-all');
             if (bottomExitBtn) {
-                bottomExitBtn.onclick = async (e) => {
-                    await this.exitAllActivePositions({ includePending: Boolean(e && e.shiftKey) });
+                bottomExitBtn.onclick = (e) => {
+                    this.openExitAllConfirmModal({ includePending: Boolean(e && e.shiftKey) });
                 };
             }
         }
