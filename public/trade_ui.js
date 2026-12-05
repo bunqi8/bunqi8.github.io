@@ -4913,6 +4913,7 @@
         _hexWithAlpha(hex, alpha = 1) {
             const a = Number(alpha);
             if (!(a < 1)) return hex;
+            if (a <= 0.01) return 'rgba(0, 0, 0, 0)';
             const clean = String(hex || '').replace('#', '');
             if (clean.length !== 6) return hex;
             const r = parseInt(clean.slice(0, 2), 16);
@@ -4993,6 +4994,17 @@
                     for (const { r, isOrder } of targets) {
                         r._tvGroupMgr = this;
                         r._tvLineAdapter = adapter;
+                        if (typeof r.draw === 'function' && !r._tvPatchedDraw) {
+                            const origDraw = r.draw;
+                            r._tvPatchedDraw = true;
+                            r.draw = function () {
+                                try {
+                                    const la = this._tvLineAdapter;
+                                    if (la && Number.isFinite(la._tvGroupOpacity) && la._tvGroupOpacity <= 0.01) return;
+                                } catch (_) {}
+                                return origDraw.apply(this, arguments);
+                            };
+                        }
                         if (!r._tvPatchedDrawBodyText) {
                             const origDrawBodyText = r._drawBodyText;
                             r._tvPatchedDrawBodyText = true;
@@ -5000,11 +5012,12 @@
                                 try {
                                     const la = this._tvLineAdapter;
                                     const mgr = this._tvGroupMgr;
+                                    const op = (la && Number.isFinite(la._tvGroupOpacity)) ? la._tvGroupOpacity : 1;
+                                    if (op <= 0.01) return;
                                     const txt = (this._adapter && typeof this._adapter.getText === 'function') ? this._adapter.getText() : '';
                                     const match = typeof txt === 'string' ? txt.match(/^(Prev\s+)?●(\s+)(#[A-Za-z0-9_-]+)([\s\S]*)$/) : null;
                                     if (match && mgr && la && la._tvGroupTicket != null) {
                                         const baseColor = mgr._getOrderGroupColor(la._tvGroupTicket);
-                                        const op = Number.isFinite(la._tvGroupOpacity) ? la._tvGroupOpacity : 1;
                                         const badgeColor = op < 1 ? mgr._hexWithAlpha(baseColor, Math.max(0.50, op)) : baseColor;
                                         const bodyColor = this._adapter.getBodyTextColor();
                                         ctx.save();
@@ -5078,12 +5091,19 @@
             if (!lineObj) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
             const isDark = Boolean(theme && theme.isDark);
-            const pillBg = opacity < 1
-                ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
-                : (isDark ? '#1e222d' : '#ffffff');
+            const isHidden = Number(opacity) <= 0.01;
+            const pillBg = isHidden
+                ? 'rgba(0, 0, 0, 0)'
+                : (opacity < 1
+                    ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
+                    : (isDark ? '#1e222d' : '#ffffff'));
             const fgColor = this._hexWithAlpha(accentColor, opacity);
-            const txtColor = opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.50, opacity)) : accentColor;
-            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.88)' : '#ffffff';
+            const txtColor = isHidden
+                ? 'rgba(0, 0, 0, 0)'
+                : (opacity < 1 ? this._hexWithAlpha(accentColor, Math.max(0.50, opacity)) : accentColor);
+            const qtyTxt = isHidden
+                ? 'rgba(0, 0, 0, 0)'
+                : (opacity < 1 ? 'rgba(255, 255, 255, 0.88)' : '#ffffff');
             const call = (fn, arg) => {
                 if (typeof lineObj[fn] === 'function') lineObj[fn](arg);
             };
@@ -5111,15 +5131,21 @@
             if (!posLine) return;
             const theme = this.getTheme ? this.getTheme() : { isDark: false };
             const isDark = Boolean(theme && theme.isDark);
-            const pillBg = opacity < 1
-                ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
-                : (isDark ? '#1e222d' : '#ffffff');
+            const isHidden = Number(opacity) <= 0.01;
+            const pillBg = isHidden
+                ? 'rgba(0, 0, 0, 0)'
+                : (opacity < 1
+                    ? (isDark ? 'rgba(30, 34, 45, 0.94)' : 'rgba(255, 255, 255, 0.94)')
+                    : (isDark ? '#1e222d' : '#ffffff'));
             const baseHex = isBuy ? '#2962ff' : '#f23645';
             const fgColor = this._hexWithAlpha(baseHex, opacity);
-            const posText = this._hexWithAlpha('#089981', opacity < 1 ? Math.max(0.55, opacity) : 1);
-            const negText = this._hexWithAlpha('#f23645', opacity < 1 ? Math.max(0.55, opacity) : 1);
-            const neuText = this._hexWithAlpha('#787b86', opacity < 1 ? Math.max(0.55, opacity) : 1);
-            const qtyTxt = opacity < 1 ? 'rgba(255, 255, 255, 0.90)' : '#ffffff';
+            const textAlpha = isHidden ? 0 : (opacity < 1 ? Math.max(0.55, opacity) : 1);
+            const posText = this._hexWithAlpha('#089981', textAlpha);
+            const negText = this._hexWithAlpha('#f23645', textAlpha);
+            const neuText = this._hexWithAlpha('#787b86', textAlpha);
+            const qtyTxt = isHidden
+                ? 'rgba(0, 0, 0, 0)'
+                : (opacity < 1 ? 'rgba(255, 255, 255, 0.90)' : '#ffffff');
             const side = isBuy ? 'Buy' : 'Sell';
             const call = (fn, arg) => {
                 if (typeof posLine[fn] === 'function') posLine[fn](arg);
@@ -5376,10 +5402,20 @@
                 let hoveredQtyTarget = null;
                 let foundStealthTarget = null;
 
+                // While hovering an order, other orders are invisible — only hit-test the hovered order (+ Drafts)
+                const activeHoverTicket = this._hoveredOrderTicket != null ? String(this._hoveredOrderTicket) : null;
+                const hoverEntries = activeHoverTicket != null
+                    ? this._getAllChartGroupEntries().filter(([t, d]) => {
+                        const pl = d && (d.pos || (d.ord ? this._asPositionLikeForOrd(d.ord) : null));
+                        const draft = Boolean(pl && (pl.isDraft || String(pl.ticket) === '__DRAFT__'));
+                        return String(t) === activeHoverTicket || draft;
+                    })
+                    : this._getAllChartGroupEntries();
+
                 // Pass 1: exact badge/pill hit (check currently hovered order first so overlapping badges stay stable)
-                const pass1Entries = this._getAllChartGroupEntries();
-                if (this._hoveredOrderTicket != null) {
-                    pass1Entries.sort((a, b) => (String(a[0]) === String(this._hoveredOrderTicket) ? -1 : (String(b[0]) === String(this._hoveredOrderTicket) ? 1 : 0)));
+                const pass1Entries = [...hoverEntries];
+                if (activeHoverTicket != null) {
+                    pass1Entries.sort((a, b) => (String(a[0]) === activeHoverTicket ? -1 : (String(b[0]) === activeHoverTicket ? 1 : 0)));
                 }
                 for (const [ticket, data] of pass1Entries) {
                     if (!data || data.destroyed) continue;
@@ -5405,7 +5441,7 @@
                     const tpArmHit = hitBadge(data.tpArmLine);
                     const slArmHit = hitBadge(data.slArmLine);
 
-                    if (tpHit.inPill || slHit.inPill || dynSlHit.inPill || posHit.inPill) {
+                    if (tpHit.inPill || slHit.inPill || dynSlHit.inPill || posHit.inPill || tpArmHit.inPill || slArmHit.inPill) {
                         foundTicket = ticket;
                     }
                     if (!foundStealthTarget && posLike) {
@@ -5437,7 +5473,7 @@
                 // Pass 2: if not hovering over a pill, match hovering anywhere along a horizontal line
                 if ((foundTicket === null || foundStealthTarget === null) && localX >= 0 && localX <= rect.width) {
                     let bestDist = 7;
-                    for (const [ticket, data] of this._getAllChartGroupEntries()) {
+                    for (const [ticket, data] of hoverEntries) {
                         if (!data || data.destroyed) continue;
                         const entryAdapter = data.posLine || data.line;
                         const posLike = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
@@ -5448,7 +5484,7 @@
                             const d = Math.abs(localY - m.y);
                             if (d < bestDist) {
                                 bestDist = d;
-                                if (foundTicket === null && (role === 'pos' || role === 'tp' || role === 'sl' || role === 'dyn')) {
+                                if (foundTicket === null) {
                                     foundTicket = ticket;
                                 }
                                 if (posLike && (role === 'tp' || role === 'tp_arm') && this._resolveStealthTriggerLineInfo(posLike, 'tp')) {
@@ -5676,32 +5712,33 @@
                 let width = 1;
                 let opacity = 1;
 
-                if (multi && !isDraft) {
+                const isHovered = hoverTicket != null && String(ticket) === String(hoverTicket);
+                const isDragActive = dragActiveTicket != null && String(ticket) === String(dragActiveTicket);
+                const isolateTarget = hoverTicket ?? dragActiveTicket ?? null;
+                const hiddenByHover = Boolean(isolateTarget != null && !isDraft && String(ticket) !== String(isolateTarget));
+
+                if (hiddenByHover) {
+                    width = 1;
+                    opacity = 0;
+                } else if (multi && !isDraft) {
                     const primaryActive = dragActiveTicket ?? focusedTicket;
                     const isFocused = primaryActive != null && String(ticket) === String(primaryActive);
-                    const isHovered = hoverTicket != null && String(ticket) === String(hoverTicket);
-                    const hoveringOther = hoverTicket != null && String(hoverTicket) !== String(primaryActive);
-
-                    if (isHovered || (isFocused && !hoveringOther)) {
+                    if (isHovered || isDragActive || isFocused) {
                         width = 2;
                         opacity = 1;
-                    } else if (isFocused && hoveringOther) {
-                        width = 1;
-                        opacity = 0.28;
                     } else {
                         width = 1;
-                        opacity = hoveringOther ? 0.42 : 0.68;
+                        opacity = 0.68;
                     }
                 }
                 const isPend = Boolean(data.isPendingOrderData);
-                const tpNear = !isPend && multi && data.tpLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingTpPrice != null ? data.pendingTpPrice : posLike.tp, 'tp');
-                const slNear = !isPend && multi && data.slLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingSlPrice != null ? data.pendingSlPrice : posLike.sl, 'sl');
-                const dynNear = !isPend && multi && data.dynSlLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingDynSlPrice != null ? data.pendingDynSlPrice : (this._getDynamicSlRuleForPos(posLike)?.trigger_price || 0), 'dyn_sl');
-                const tpNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:tp`));
-                const slNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
-                const dynNext = Boolean(!isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
-                const isPendFocusOrHover = Boolean(isPend && !isDraft && ((hoverTicket != null && String(ticket) === String(hoverTicket)) || (dragActiveTicket != null && String(ticket) === String(dragActiveTicket))));
-                if (isPendFocusOrHover) {
+                const tpNear = !hiddenByHover && !isPend && multi && data.tpLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingTpPrice != null ? data.pendingTpPrice : posLike.tp, 'tp');
+                const slNear = !hiddenByHover && !isPend && multi && data.slLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingSlPrice != null ? data.pendingSlPrice : posLike.sl, 'sl');
+                const dynNear = !hiddenByHover && !isPend && multi && data.dynSlLine && posLike && this._isTargetNearMarketPrice(posLike, data.pendingDynSlPrice != null ? data.pendingDynSlPrice : (this._getDynamicSlRuleForPos(posLike)?.trigger_price || 0), 'dyn_sl');
+                const tpNext = Boolean(!hiddenByHover && !isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:tp`));
+                const slNext = Boolean(!hiddenByHover && !isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
+                const dynNext = Boolean(!hiddenByHover && !isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
+                if (!isDraft && (isHovered || isDragActive)) {
                     width = 2;
                     opacity = 1;
                 }
@@ -5710,7 +5747,6 @@
                 if (data._groupVisKey !== visKey) {
                     data._groupVisKey = visKey;
                     const isBuy = String((posLike && posLike.type) || 'BUY').toUpperCase() === 'BUY';
-                    const hoveringOtherBg = Boolean(multi && !isDraft && hoverTicket != null && String(ticket) !== String(hoverTicket));
                     try {
                         if (data.posLine) {
                             if (typeof data.posLine.setLineWidth === 'function') data.posLine.setLineWidth(width);
@@ -5722,15 +5758,17 @@
                             if (typeof data.line.setLineWidth === 'function') data.line.setLineWidth(width);
                             this._styleOrderTargetLine(data.line, isBuy ? '#2962ff' : '#f23645', opacity);
                             // Soft tinted body distinguishes Pending Entry lines from plain white Target (TP/SL) lines
-                            const pendPillBg = isDark
-                                ? (isBuy ? 'rgba(30, 58, 138, 0.42)' : 'rgba(127, 29, 29, 0.42)')
-                                : (isBuy ? 'rgba(239, 246, 255, 0.96)' : 'rgba(254, 242, 242, 0.96)');
+                            const pendPillBg = opacity <= 0.01
+                                ? 'rgba(0, 0, 0, 0)'
+                                : (isDark
+                                    ? (isBuy ? 'rgba(30, 58, 138, 0.42)' : 'rgba(127, 29, 29, 0.42)')
+                                    : (isBuy ? 'rgba(239, 246, 255, 0.96)' : 'rgba(254, 242, 242, 0.96)'));
                             if (typeof data.line.setBodyBackgroundColor === 'function') data.line.setBodyBackgroundColor(pendPillBg);
                             this._patchLineOrderIdCanvasRenderer(data.line, ticket, opacity);
                             this._forceLineRedraw(data.line);
                         }
-                        const tpOp = tpNear ? 1 : (tpNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
-                        const slOp = slNear ? 1 : (slNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
+                        const tpOp = hiddenByHover ? 0 : (tpNear ? 1 : (tpNext ? 0.95 : opacity));
+                        const slOp = hiddenByHover ? 0 : (slNear ? 1 : (slNext ? 0.95 : opacity));
                         if (data.tpLine) {
                             const tpW = tpNear ? 2 : width;
                             if (typeof data.tpLine.setLineWidth === 'function') data.tpLine.setLineWidth(tpW);
@@ -5747,21 +5785,21 @@
                         }
                         if (data.dynSlLine) {
                             const dynW = dynNear ? 2 : width;
-                            const dynOp = dynNear ? 1 : (dynNext ? (hoveringOtherBg ? Math.max(0.45, opacity) : 0.95) : opacity);
+                            const dynOp = hiddenByHover ? 0 : (dynNear ? 1 : (dynNext ? 0.95 : opacity));
                             if (typeof data.dynSlLine.setLineWidth === 'function') data.dynSlLine.setLineWidth(dynW);
                             this._styleOrderTargetLine(data.dynSlLine, '#8b5cf6', dynOp);
                             this._patchLineOrderIdCanvasRenderer(data.dynSlLine, ticket, dynOp);
                             this._forceLineRedraw(data.dynSlLine);
                         }
                         if (data.projTpLine) {
-                            const projOp = Math.min(0.82, Math.max(0.32, opacity * 0.85));
+                            const projOp = hiddenByHover ? 0 : Math.min(0.82, Math.max(0.32, opacity * 0.85));
                             if (typeof data.projTpLine.setLineWidth === 'function') data.projTpLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.projTpLine, '#0d9488', projOp);
                             this._patchLineOrderIdCanvasRenderer(data.projTpLine, ticket, projOp);
                             this._forceLineRedraw(data.projTpLine);
                         }
                         if (data.tpArmLine) {
-                            const tpArmOp = Math.min(0.88, Math.max(0.32, tpOp * 0.85));
+                            const tpArmOp = (hiddenByHover || tpOp <= 0.01) ? 0 : Math.min(0.88, Math.max(0.32, tpOp * 0.85));
                             const tpArmAccent = data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9';
                             if (typeof data.tpArmLine.setLineWidth === 'function') data.tpArmLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.tpArmLine, tpArmAccent, tpArmOp);
@@ -5769,7 +5807,7 @@
                             this._forceLineRedraw(data.tpArmLine);
                         }
                         if (data.slArmLine) {
-                            const slArmOp = Math.min(0.88, Math.max(0.32, slOp * 0.85));
+                            const slArmOp = (hiddenByHover || slOp <= 0.01) ? 0 : Math.min(0.88, Math.max(0.32, slOp * 0.85));
                             const slArmAccent = data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b';
                             if (typeof data.slArmLine.setLineWidth === 'function') data.slArmLine.setLineWidth(1);
                             this._styleOrderTargetLine(data.slArmLine, slArmAccent, slArmOp);
