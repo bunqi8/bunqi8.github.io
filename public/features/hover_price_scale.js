@@ -1224,6 +1224,20 @@
                 return origHit.call(this, pt);
             };
         }
+        if (isOrder) {
+            const proto = Object.getPrototypeOf(r);
+            if (proto && proto !== Object.prototype && typeof proto._drawImpl === 'function' && !proto._tvSs2ProtoHooked) {
+                proto._tvSs2ProtoHooked = true;
+                const protoOrigDraw = proto._drawImpl;
+                proto._drawImpl = function (target) {
+                    if (!this._tvPatchedRoundedCard && this._adapter) {
+                        patchRoundedCardRenderer(this);
+                        if (this._tvPatchedRoundedCard) return this._drawImpl(target);
+                    }
+                    return protoOrigDraw.apply(this, arguments);
+                };
+            }
+        }
         return true;
     }
 

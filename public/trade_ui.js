@@ -5715,8 +5715,34 @@
             try {
                 const src = adapter._line;
                 if (!src || typeof src.paneViews !== 'function') return false;
+                if (typeof src._setPaneViews === 'function' && !src._tvHookedSetPaneViews) {
+                    src._tvHookedSetPaneViews = true;
+                    const origSetPvs = src._setPaneViews;
+                    const mgr = this;
+                    src._setPaneViews = function () {
+                        const out = origSetPvs.apply(this, arguments);
+                        try {
+                            if (mgr._patchLineOrderIdCanvasRenderer(adapter, adapter._tvGroupTicket, adapter._tvGroupOpacity, adapter._tvCardRole)) {
+                                mgr._forceLineRedraw(adapter);
+                            }
+                        } catch (_) {}
+                        return out;
+                    };
+                }
                 const pvs = src.paneViews();
-                if (!Array.isArray(pvs) || pvs.length === 0) return false;
+                if (!Array.isArray(pvs) || pvs.length === 0) {
+                    if (!adapter._tvPatchRetryScheduled && (adapter._tvPatchRetryCount || 0) < 60) {
+                        adapter._tvPatchRetryScheduled = true;
+                        adapter._tvPatchRetryCount = (adapter._tvPatchRetryCount || 0) + 1;
+                        requestAnimationFrame(() => {
+                            adapter._tvPatchRetryScheduled = false;
+                            if (this._patchLineOrderIdCanvasRenderer(adapter, adapter._tvGroupTicket, adapter._tvGroupOpacity, adapter._tvCardRole)) {
+                                this._forceLineRedraw(adapter);
+                            }
+                        });
+                    }
+                    return false;
+                }
                 let patchedAny = false;
                 for (const pv of pvs) {
                     if (!pv) continue;
@@ -5855,7 +5881,7 @@
                 if (patchedAny) {
                     adapter._tvOrderRendererPatched = true;
                     adapter._tvPatchRetryScheduled = false;
-                } else if (!adapter._tvPatchRetryScheduled && (adapter._tvPatchRetryCount || 0) < 12) {
+                } else if (!adapter._tvPatchRetryScheduled && (adapter._tvPatchRetryCount || 0) < 60) {
                     adapter._tvPatchRetryScheduled = true;
                     adapter._tvPatchRetryCount = (adapter._tvPatchRetryCount || 0) + 1;
                     requestAnimationFrame(() => {
@@ -6593,6 +6619,13 @@
                             this._styleOrderTargetLine(data.slArmLine, slArmAccent, slArmOp);
                             this._patchLineOrderIdCanvasRenderer(data.slArmLine, ticket, slArmOp, 'sl');
                             this._forceLineRedraw(data.slArmLine);
+                        }
+                        for (const [decoyAd, decoyColor, decoyRole] of [[data.tpDecoyLine, '#089981', 'tp'], [data.slDecoyLine, '#f97316', 'sl'], [data.dynSlDecoyLine, '#8b5cf6', 'sl']]) {
+                            if (decoyAd && !decoyAd._tvOrderRendererPatched) {
+                                this._styleOrderTargetLine(decoyAd, decoyColor, 0.58);
+                                this._patchLineOrderIdCanvasRenderer(decoyAd, ticket, 0.58, decoyRole);
+                                this._forceLineRedraw(decoyAd);
+                            }
                         }
                     } catch (_) {}
                 }
@@ -7588,7 +7621,7 @@
                 this._markLineNonPersistent(decoy);
                 data[lineKey] = decoy;
                 const isBuy = String(latestPos.type || 'BUY').toUpperCase() === 'BUY';
-                const ghostColor = isTp ? 'rgba(8, 153, 129, 0.5)' : (isDyn ? 'rgba(139, 92, 246, 0.5)' : 'rgba(242, 54, 69, 0.5)');
+                const ghostColor = isTp ? '#089981' : (isDyn ? '#8b5cf6' : '#f97316');
                 const txt = isTp
                     ? `Prev ${this._formatTpText(latestPos, latestOrig)}`
                     : (isDyn ? `Prev ${this._formatDynSlText(latestPos, latestRule, latestOrig)}` : `Prev ${this._formatSlText(latestPos, latestOrig)}`);
@@ -7605,8 +7638,8 @@
                         .setEditable(false)
                         .setTooltip(isDyn ? 'Previous Dynamic SL level before edit' : 'Original level before edit');
                     try { if (typeof decoy.setLineLength === 'function') decoy.setLineLength(16, 'pixel'); } catch (_) {}
-                    this._styleOrderTargetLine(decoy, ghostColor, 0.72);
-                    this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.72, isTp ? 'tp' : 'sl');
+                    this._styleOrderTargetLine(decoy, ghostColor, 0.58);
+                    this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.58, isTp ? 'tp' : 'sl');
                     this._forceLineRedraw(decoy);
                 } catch (_) {}
             }).catch(() => {

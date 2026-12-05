@@ -320,6 +320,28 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const tpLine = ui.nativeLines?.get(paperPos.ticket)?.tpLine;
                   const targetDottedOk = (!slLine || slLine.getLineStyle?.() === 1) && (!tpLine || tpLine.getLineStyle?.() === 1);
                   const targetCompactOk = (!slLine || (slLine._tvCompactTarget === true && String(slLine.getBodyFont?.()).includes('9px'))) && (!tpLine || (tpLine._tvCompactTarget === true && String(tpLine.getBodyFont?.()).includes('9px')));
+                  // Verify target edit decoy ("Prev") line gets ss2 renderer patched cleanly
+                  let decoyPatchedOk = true;
+                  try {
+                    const nlForDecoy = ui.nativeLines?.get(paperPos.ticket);
+                    if (nlForDecoy && slLine) {
+                      ui._isDraggingTargetLine = true;
+                      ui._ensureTargetDecoyLine(nlForDecoy, nlForDecoy.pos || paperPos, 'sl');
+                      await new Promise((r) => setTimeout(r, 350));
+                      const dec = nlForDecoy.slDecoyLine;
+                      const decPvs = dec?._line?.paneViews?.();
+                      const decR = decPvs?.[0] && (decPvs[0]._orderRenderer || decPvs[0]._renderer);
+                      decoyPatchedOk = Boolean(dec && dec._tvOrderRendererPatched && decR?._tvPatchedRoundedCard && decR?._tvSs2Layout);
+                      if (!decoyPatchedOk) {
+                        throw new Error(`decoyPatchedOk=false hasDec=${Boolean(dec)} flag=${Boolean(dec?._tvOrderRendererPatched)} pvsLen=${decPvs?.length} rPat=${Boolean(decR?._tvPatchedRoundedCard)} retry=${dec?._tvPatchRetryCount} qty=${dec?.getQuantity?.()} txt=${dec?.getText?.()}`);
+                      }
+                      ui._removeTargetDecoyLine(nlForDecoy, 'sl');
+                      ui._isDraggingTargetLine = false;
+                    }
+                  } catch (dErr) {
+                    ui._isDraggingTargetLine = false;
+                    throw dErr;
+                  }
                   const estA = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43000, profit: 3.10 }, 45231.467);
                   const estB = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43001, profit: 3.25 }, 45231.467);
                   const estStableOk = Math.abs(estA - estB) < 0.0001;
@@ -576,11 +598,48 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                       hoverProjSs2Ok = true;
                     }
                   } catch (_) {}
+                  // Verify prototype-level OrderPaneView self-patch + src._setPaneViews auto-patch when paneViews() resolves lazily
+                  let latePatchHookOk = false;
+                  try {
+                    class FakeOrdRenderer {
+                      constructor(ad) { this._data = { width: 900, points: [{ x: 100, y: 100 }] }; this._cache = {}; this._adapter = ad; }
+                      _height() { return 16; }
+                      _bodyWidth() { return 80; }
+                      _quantityWidth() { return 24; }
+                      _cancelButtonWidth() { return 16; }
+                      _getQuantity() { return '0.01'; }
+                      _drawLines() {}
+                      _drawBodyText() {}
+                      _drawQuantityText() {}
+                      _drawCancelButton() {}
+                      _drawImpl() {}
+                      hitTest() { return { hit: true }; }
+                    }
+                    const rProto1 = new FakeOrdRenderer(ordR._adapter);
+                    const rProto2 = new FakeOrdRenderer(ordR._adapter);
+                    hps.patchRoundedCardRenderer(rProto1);
+                    rProto2._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
+                    const protoSelfPatched = Boolean(FakeOrdRenderer.prototype._tvSs2ProtoHooked && rProto2._tvPatchedRoundedCard && rProto2._tvSs2Layout);
+
+                    let lazyPvs = [];
+                    const lazyAdapter = {
+                      _line: {
+                        paneViews: () => lazyPvs,
+                        _setPaneViews: (arr) => { lazyPvs = arr; },
+                      },
+                      getText: () => 'Prev SL',
+                      setText: () => {},
+                    };
+                    const initPatch = ui._patchLineOrderIdCanvasRenderer(lazyAdapter, 6930, 0.58, 'sl');
+                    const lazyR = new FakeOrdRenderer(ordR._adapter);
+                    lazyAdapter._line._setPaneViews([{ _orderRenderer: lazyR }]);
+                    latePatchHookOk = protoSelfPatched && initPatch === false && Boolean(lazyAdapter._tvOrderRendererPatched && lazyR._tvPatchedRoundedCard);
+                  } catch (_) {}
                   roundedCardOk = mainR._tvPatchedRoundedCard && ordR._tvPatchedRoundedCard
                     && unhoveredCloseW === 0 && unhoveredCancelW === 0
                     && hoveredCloseW === 20 && hoveredCancelW === 16
                     && mainHovW === mainUnhovW + 20 && ordHovW === ordUnhovW + 16
-                    && mainQtyLeftOk && mainArcsOk && ordChevronOk && hoverProjSs2Ok;
+                    && mainQtyLeftOk && mainArcsOk && ordChevronOk && hoverProjSs2Ok && latePatchHookOk;
                 } catch (_) {}
                 hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && roundedCardOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
