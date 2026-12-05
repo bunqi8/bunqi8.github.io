@@ -261,7 +261,9 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             hoverRow.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
             const hoveredOut = ui._hoveredOrderTicket == null;
             ui._hoveredOrderTicket = prevHover;
-            hoverFocused = hoveredIn && hoveredOut && minTxt === '+$12.50' && hovTxt.includes('BUY +$12.50') && minQty === '+0.1' && minSellQty === '-0.1';
+            const posEntry = ui.nativeLines?.get(paperPos.ticket)?.posLine;
+            const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1) : true;
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && minTxt === '+$12.50' && hovTxt.includes('BUY +$12.50') && minQty === '+0.1' && minSellQty === '-0.1';
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();

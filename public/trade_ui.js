@@ -6216,35 +6216,7 @@
                     if (foundTicket !== null) break;
                 }
 
-                // Pass 2: if not hovering over a pill, match hovering anywhere along a horizontal line
-                if ((foundTicket === null || foundStealthTarget === null) && localX >= 0 && localX <= rect.width) {
-                    let bestDist = 7;
-                    for (const [ticket, data] of hoverEntries) {
-                        if (!data || data.destroyed) continue;
-                        const entryAdapter = data.posLine || data.line;
-                        const posLike = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
-                        for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
-                            if (!adapter) continue;
-                            const m = this._getLineCanvasHitMetrics(adapter);
-                            if (!m || !Number.isFinite(m.y)) continue;
-                            const d = Math.abs(localY - m.y);
-                            if (d < bestDist) {
-                                bestDist = d;
-                                if (foundTicket === null) {
-                                    foundTicket = ticket;
-                                    hoverSource = 'line';
-                                }
-                                if (posLike && (role === 'tp' || role === 'tp_arm') && this._resolveStealthTriggerLineInfo(posLike, 'tp')) {
-                                    foundStealthTarget = { ticket, field: 'tp' };
-                                } else if (posLike && (role === 'sl' || role === 'dyn' || role === 'sl_arm') && this._resolveStealthTriggerLineInfo(posLike, 'sl')) {
-                                    foundStealthTarget = { ticket, field: 'sl' };
-                                } else if (role === 'pos') {
-                                    foundStealthTarget = null;
-                                }
-                            }
-                        }
-                    }
-                }
+                // Line hover disabled: only card-pill hover (Pass 1) or double-click / panel row hover triggers detail focus
 
                 // Keep projection stable while cursor stays/jitters inside the same quantity cell; hide once cursor leaves
                 const prevHover = this._hoveredLineTarget;
@@ -6275,7 +6247,7 @@
                     }, 220);
                 }
 
-                // Require longer stillness on full-width lines (~1100ms) vs label pills (~350ms) so crosshair sweeps don't flicker
+                // Require short dwell on card pills (150ms) so crosshair sweeps don't flicker
                 const nextTicketStr = foundTicket != null ? String(foundTicket) : '';
                 const curTicketStr = this._hoveredOrderTicket != null ? String(this._hoveredOrderTicket) : '';
                 const nextStealthKey = foundStealthTarget ? `${foundStealthTarget.ticket}:${foundStealthTarget.field}` : '';
@@ -6290,9 +6262,9 @@
                     this._clearOrderHoverDwell();
                     this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc);
                 } else {
-                    const effSource = hoverSource || 'line';
-                    const dwellMs = effSource === 'pill' ? 350 : 1100;
-                    const maxJitter = effSource === 'pill' ? 12 : 8;
+                    const effSource = hoverSource || 'pill';
+                    const dwellMs = 150;
+                    const maxJitter = 12;
                     const p = this._orderHoverPending;
                     const movedDist = p ? Math.hypot(localX - p.anchorX, localY - p.anchorY) : Infinity;
                     const sameCandidate = Boolean(
@@ -6509,7 +6481,7 @@
                     const primaryActive = dragActiveTicket ?? focusedTicket;
                     const isFocused = primaryActive != null && String(ticket) === String(primaryActive);
                     if (isHovered || isDragActive || isFocused) {
-                        width = 2;
+                        width = 1;
                         opacity = 1;
                     } else {
                         width = 1;
@@ -6524,7 +6496,7 @@
                 const slNext = Boolean(!hiddenByHover && !isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:sl`));
                 const dynNext = Boolean(!hiddenByHover && !isPend && multi && this._nearestTargetKeys && this._nearestTargetKeys.has(`${ticket}:dyn_sl`));
                 if (!isDraft && (isHovered || isDragActive)) {
-                    width = 2;
+                    width = 1;
                     opacity = 1;
                 }
                 const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isPend ? 1 : 0}:${isDark ? 1 : 0}`;
@@ -6609,9 +6581,7 @@
                 ? dragActiveTicket
                 : ((hoverTicket != null && this.nativeOrderLines && this.nativeOrderLines.has(hoverTicket)) ? hoverTicket : null);
             const bracketTicket = activePendingTicket
-                ?? (multi
-                    ? (dragActiveTicket ?? hoverTicket ?? focusedTicket ?? null)
-                    : (this._hoveredStealthTarget ? this._hoveredStealthTarget.ticket : null));
+                ?? (dragActiveTicket ?? hoverTicket ?? (multi ? focusedTicket : null) ?? (this._hoveredStealthTarget ? this._hoveredStealthTarget.ticket : null));
             this._renderOrderGroupBracket(iframeDoc, bracketTicket);
         }
 
@@ -6653,8 +6623,7 @@
                 let rail = iframeDoc.getElementById('tv-order-group-bracket');
                 const multi = this._getChartGroupCount() > 1;
                 const stealthFocus = Boolean(this._hoveredStealthTarget && String(this._hoveredStealthTarget.ticket) === String(activeTicket));
-                const isPendingBracket = Boolean(activeTicket != null && this.nativeOrderLines && this.nativeOrderLines.has(activeTicket));
-                const data = (activeTicket != null && (multi || stealthFocus || isPendingBracket))
+                const data = activeTicket != null
                     ? (this.nativeLines.get(activeTicket) || this.nativeOrderLines.get(activeTicket))
                     : null;
                 if (!data || data.destroyed || (!data.tpLine && !data.slLine && !data.dynSlLine && !data.tpArmLine && !data.slArmLine)) {
@@ -6704,7 +6673,9 @@
                     iframeDoc.body.appendChild(rail);
                 }
 
-                const groupColor = this._getOrderGroupColor(activeTicket);
+                const posLikeRail = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
+                const isBuyRail = String((posLikeRail && posLikeRail.type) || 'BUY').toUpperCase().includes('BUY');
+                const sideColor = isBuyRail ? '#2962ff' : '#f23645';
                 const ticks = (!multi && stealthFocus)
                     ? (this._hoveredStealthTarget.field === 'tp'
                         ? [
@@ -6717,10 +6688,11 @@
                             sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
                         ].filter(Boolean))
                     : [
-                        pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: (data.pos?.type === 'BUY' ? '#2962ff' : '#f23645') } : null,
+                        pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: sideColor } : null,
                         tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
                         tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null,
                         sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null,
+                        dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
                         sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
                     ].filter(Boolean);
 
@@ -6735,9 +6707,9 @@
                     display: block;
                 `;
                 rail.style.display = 'block';
-                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1.5px ${groupColor};"></span>`).join('');
+                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2.5px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1px ${sideColor};"></span>`).join('');
                 rail.innerHTML = `
-                    <div style="position:absolute;left:0;top:0;bottom:0;width:2px;border-left:2px dashed ${this._hexWithAlpha(groupColor, 0.85)};"></div>
+                    <div style="position:absolute;left:0;top:0;bottom:0;width:1px;border-left:1px solid ${sideColor};"></div>
                     ${dotsHtml}
                 `;
             } catch (_) {}
@@ -11778,7 +11750,7 @@
                 posLine
                     .setDirection(isBuy ? 'buy' : 'sell')
                     .setLineColor(isBuy ? '#2962ff' : '#f23645')
-                    .setLineStyle(2) // Dotted
+                    .setLineStyle(0) // Solid 1px line for executed positions
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCloseTooltip("Close Position")
@@ -12470,8 +12442,8 @@
                 const lineCol = mktNow ? '#d97706' : (kindObj.isBuy ? '#2962ff' : '#f23645');
                 try {
                     line.setDirection(kindObj.isBuy ? 'buy' : 'sell');
-                    line.setLineStyle(mktNow ? 0 : 1); // Solid thick line for Market, dashed for Pending
-                    line.setLineWidth(mktNow ? 2 : 1);
+                    line.setLineStyle(mktNow ? 0 : 2); // Solid 1px for Market, Dashed 1px for Pending
+                    line.setLineWidth(1);
                     this._styleOrderTargetLine(line, lineCol, 1);
                     if (mktNow) {
                         if (typeof line.setBodyBackgroundColor === 'function') line.setBodyBackgroundColor(isDark ? '#451a03' : '#fef3c7');
@@ -12628,7 +12600,7 @@
                 line
                     .setDirection(isBuy ? 'buy' : 'sell')
                     .setLineColor(isBuy ? '#2962ff' : '#f23645')
-                    .setLineStyle(ord.isDraft ? 1 : 2) // Dashed pending entry line (dotted for stealth targets, solid for executed)
+                    .setLineStyle(2) // Dashed 1px line for pending orders
                     .setLineWidth(1)
                     .setExtendLeft(true)
                     .setCancelTooltip(ord.isDraft ? "Remove Draft Line" : "Cancel Order")
