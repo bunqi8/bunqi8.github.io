@@ -32,6 +32,19 @@
             this._stealthBaselineHydrated = false;
             this.stealthEventHistory = this._loadStealthEventHistory();
             this.stealthEventsSeen = this._loadStealthSeenIds();
+            this._preferredAccountByExchange = (() => {
+                try { return JSON.parse(localStorage.getItem('mt5_pref_acc_by_ex') || '{}') || {}; } catch (_) { return {}; }
+            })();
+
+            // Sync URL ?account_id= into per-tab sessionStorage immediately at boot
+            try {
+                if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined') {
+                    const urlAcc = new URLSearchParams(window.location.search || '').get('account_id');
+                    if (urlAcc && String(urlAcc).trim()) {
+                        sessionStorage.setItem('tv_tab_active_account_id', String(urlAcc).trim());
+                    }
+                }
+            } catch (_) {}
 
             try {
                 const cachedAccs = localStorage.getItem('mt5_accounts_cache');
@@ -39,8 +52,7 @@
                     const parsed = JSON.parse(cachedAccs);
                     if (Array.isArray(parsed) && parsed.length > 0) {
                         this.accounts = parsed;
-                        const firstActive = this.accounts.find(a => a.is_active && !a.is_paused);
-                        this.activeAccountId = firstActive ? firstActive.id : (this.accounts[0] ? this.accounts[0].id : null);
+                        this.activeAccountId = this._resolveTabActiveAccountId(null);
                         // Hydrate per-account position baselines immediately so reloads/restarts never re-fire old opens
                         this.accounts.forEach(acc => {
                             if (Array.isArray(acc.positions) && acc.positions.length > 0) {
@@ -80,9 +92,6 @@
             this.stealthTargets = new Map();
             this.copierGroups = new Map();
             this.copierLinks = new Map();
-            this._preferredAccountByExchange = (() => {
-                try { return JSON.parse(localStorage.getItem('mt5_pref_acc_by_ex') || '{}') || {}; } catch (_) { return {}; }
-            })();
             try {
                 const rawGroups = localStorage.getItem('tv_copier_groups_backup_v2');
                 if (rawGroups) {
@@ -1969,12 +1978,19 @@
                 this._resolveAccountsReady = null;
             }
 
-            // Pick active account ID: prefer active on primary endpoint, or keep current if valid, else pick first
-            if (primaryActiveId && this.accounts.some(a => a.id === primaryActiveId)) {
-                this.activeAccountId = primaryActiveId;
-            } else if (!this.accounts.some(a => a.id === this.activeAccountId)) {
-                const firstActive = this.accounts.find(a => a.is_active && !a.is_paused);
-                this.activeAccountId = firstActive ? firstActive.id : (this.accounts[0] ? this.accounts[0].id : null);
+            // Resolve active account for THIS tab: chart broker exchange + per-tab pinned account always win over global backend active_account_id
+            const prevAccId = this.activeAccountId;
+            this.activeAccountId = this._resolveTabActiveAccountId(primaryActiveId);
+            if (String(this.activeAccountId || '') !== String(prevAccId || '')) {
+                const resolvedAcc = this.getActiveAccount();
+                this.positions = (resolvedAcc && Array.isArray(resolvedAcc.positions))
+                    ? resolvedAcc.positions.filter(p => !p.account_id || String(p.account_id) === String(resolvedAcc.id))
+                    : [];
+                this.orders = (resolvedAcc && Array.isArray(resolvedAcc.orders))
+                    ? resolvedAcc.orders.filter(o => !o.account_id || String(o.account_id) === String(resolvedAcc.id))
+                    : [];
+                this.notifyPositionListeners(this.positions);
+                this.notifyOrderListeners(this.orders);
             }
 
             // Cache accounts to localStorage and update Symbol Search exchanges dynamically
@@ -2665,6 +2681,7 @@
                 }
 
                 this.activeAccountId = id;
+                this._setTabPinnedAccountId(id);
                 const targetLogin = targetAcc ? String(targetAcc.login || '').trim() : '';
                 const targetServer = targetAcc ? (targetAcc.server || '').trim().toLowerCase() : '';
                 const targetEx = targetAcc ? this.getCleanBrokerExchange(targetAcc) : '';
@@ -2812,30 +2829,141 @@
             }
         }
 
-        syncActiveAccountForSymbolExchange(symbol) {
-            if (!symbol || !String(symbol).includes(':')) return false;
-            const symEx = String(symbol).split(':')[0].toUpperCase().trim();
+        _getTabPinnedAccountId() {
+            try {
+                if (typeof window !== 'undefined') {
+                    const urlAcc = new URLSearchParams(window.location.search || '').get('account_id');
+                    if (urlAcc && String(urlAcc).trim()) return String(urlAcc).trim();
+                }
+                if (typeof sessionStorage !== 'undefined') {
+                    const sessAcc = sessionStorage.getItem('tv_tab_active_account_id');
+                    if (sessAcc && String(sessAcc).trim()) return String(sessAcc).trim();
+                }
+            } catch (_) {}
+            return null;
+        }
+
+        _setTabPinnedAccountId(accountId) {
+            if (!accountId) return;
+            try {
+                if (typeof sessionStorage !== 'undefined') {
+                    sessionStorage.setItem('tv_tab_active_account_id', String(accountId));
+                }
+            } catch (_) {}
+            try {
+                if (typeof window !== 'undefined') {
+                    if (typeof window.__tvUpdateUrlParams === 'function') {
+                        window.__tvUpdateUrlParams();
+                    } else {
+                        const u = new URL(window.location.href);
+                        u.searchParams.set('account_id', String(accountId));
+                        window.history.replaceState({}, '', u.toString());
+                    }
+                }
+            } catch (_) {}
+        }
+
+        _getOpenChartSymbol() {
+            try {
+                if (typeof window !== 'undefined' && window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
+                    const cSym = window.tvWidget.activeChart().symbol();
+                    if (cSym && String(cSym).trim()) return String(cSym).trim();
+                }
+            } catch (_) {}
+            try {
+                if (typeof window !== 'undefined') {
+                    const uSym = new URLSearchParams(window.location.search || '').get('symbol');
+                    if (uSym && String(uSym).trim()) return String(uSym).trim();
+                }
+            } catch (_) {}
+            return '';
+        }
+
+        _getChartBoundExchange(symOverride = null) {
+            const sym = symOverride || this._getOpenChartSymbol();
+            if (!sym || !String(sym).includes(':')) return '';
+            const symEx = String(sym).split(':')[0].toUpperCase().trim();
             if (!symEx || symEx === 'MT5' || symEx === 'PAPER' || symEx === 'FYERS' || symEx === 'NSE' || symEx === 'BSE' || symEx === 'MCX') {
-                return false;
+                return '';
             }
+            return symEx;
+        }
+
+        _doesAccountMatchExchange(acc, exchange) {
+            if (!acc || !exchange) return false;
+            const symEx = String(exchange).toUpperCase().trim();
+            const cleanEx = this.getCleanBrokerExchange(acc);
+            return cleanEx === symEx ||
+                (acc.server && acc.server.toUpperCase().includes(symEx)) ||
+                (acc.nickname && acc.nickname.toUpperCase().includes(symEx));
+        }
+
+        resolveAccountForExchange(exchange, preferredId = null) {
+            const list = (this.accounts || []).filter(a => a && !this.isAccountPaused(a.id));
+            if (list.length === 0) return null;
+            const symEx = String(exchange || '').toUpperCase().trim();
+            if (!symEx || symEx === 'MT5') {
+                return this.getActiveAccount() || list.find(a => a.is_connected) || list[0];
+            }
+            const matches = list.filter(a => this._doesAccountMatchExchange(a, symEx));
+            if (matches.length === 0) return null;
+
             const curActive = this.getActiveAccount();
-            if (curActive && this.getCleanBrokerExchange(curActive) === symEx) {
+            if (curActive && matches.some(a => String(a.id) === String(curActive.id))) {
+                return curActive;
+            }
+            if (preferredId) {
+                const prefMatch = matches.find(a => String(a.id) === String(preferredId));
+                if (prefMatch) return prefMatch;
+            }
+            const exPrefId = this._preferredAccountByExchange && this._preferredAccountByExchange[symEx];
+            return (exPrefId && matches.find(a => String(a.id) === String(exPrefId) && a.is_connected))
+                || matches.find(a => a.is_connected && Number(a.balance || 0) > 0)
+                || matches.find(a => a.is_connected)
+                || (exPrefId && matches.find(a => String(a.id) === String(exPrefId)))
+                || matches[0];
+        }
+
+        _resolveTabActiveAccountId(backendPrimaryId = null) {
+            const accounts = this.accounts || [];
+            if (accounts.length === 0) return null;
+            const hasAcc = (id) => id && accounts.some(a => String(a.id) === String(id) && !this.isAccountPaused(a.id));
+            const tabPinnedId = this._getTabPinnedAccountId();
+            const curId = hasAcc(tabPinnedId) ? tabPinnedId : (hasAcc(this.activeAccountId) ? this.activeAccountId : null);
+            const chartEx = this._getChartBoundExchange();
+
+            if (chartEx) {
+                const curAcc = curId ? accounts.find(a => String(a.id) === String(curId)) : null;
+                if (curAcc && this._doesAccountMatchExchange(curAcc, chartEx)) {
+                    this._preferredAccountByExchange[chartEx] = String(curAcc.id);
+                    return curAcc.id;
+                }
+                const resolved = this.resolveAccountForExchange(chartEx, backendPrimaryId);
+                if (resolved) {
+                    this._preferredAccountByExchange[chartEx] = String(resolved.id);
+                    try { localStorage.setItem('mt5_pref_acc_by_ex', JSON.stringify(this._preferredAccountByExchange)); } catch (_) {}
+                    try {
+                        if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('tv_tab_active_account_id', String(resolved.id));
+                    } catch (_) {}
+                    return resolved.id;
+                }
+            }
+
+            if (curId) return curId;
+            if (hasAcc(backendPrimaryId)) return backendPrimaryId;
+            const firstActive = accounts.find(a => a.is_active && !this.isAccountPaused(a.id));
+            return firstActive ? firstActive.id : (accounts[0] ? accounts[0].id : null);
+        }
+
+        syncActiveAccountForSymbolExchange(symbol) {
+            const symEx = this._getChartBoundExchange(symbol);
+            if (!symEx) return false;
+            const curActive = this.getActiveAccount();
+            if (curActive && this._doesAccountMatchExchange(curActive, symEx)) {
                 this._preferredAccountByExchange[symEx] = String(curActive.id);
                 return false;
             }
-            const matches = (this.accounts || []).filter(a => {
-                if (!a || this.isAccountPaused(a.id)) return false;
-                const cleanEx = this.getCleanBrokerExchange(a);
-                return cleanEx === symEx ||
-                    (a.server && a.server.toUpperCase().includes(symEx)) ||
-                    (a.nickname && a.nickname.toUpperCase().includes(symEx));
-            });
-            if (matches.length === 0) return false;
-            const prefId = this._preferredAccountByExchange && this._preferredAccountByExchange[symEx];
-            const chosen = (prefId && matches.find(a => String(a.id) === String(prefId) && a.is_connected))
-                || matches.find(a => a.is_connected && Number(a.balance || 0) > 0)
-                || matches.find(a => a.is_connected)
-                || matches[0];
+            const chosen = this.resolveAccountForExchange(symEx);
             if (chosen && String(chosen.id) !== String(this.activeAccountId)) {
                 console.log(`[MT5API] 🔀 Auto-syncing active account to '${chosen.nickname || chosen.login}' (${chosen.server}) to match chart exchange '${symEx}'.`);
                 this.setActiveAccount(chosen.id, null, true);
@@ -5464,13 +5592,18 @@
             this.accounts = [...otherAccounts, ...updatedEpAccounts];
             this.isConnected = true;
 
-            if (ep.id === this.activeEndpointId && data.active_account_id) {
-                if (this.accounts.some(a => String(a.id) === String(data.active_account_id))) {
-                    this.activeAccountId = data.active_account_id;
-                }
-            } else if (!this.accounts.some(a => String(a.id) === String(this.activeAccountId))) {
-                const firstActive = this.accounts.find(a => a.is_active && !a.is_paused);
-                this.activeAccountId = firstActive ? firstActive.id : (this.accounts[0] ? this.accounts[0].id : null);
+            const wsPrimaryId = (ep.id === this.activeEndpointId && data.active_account_id) ? data.active_account_id : null;
+            this.activeAccountId = this._resolveTabActiveAccountId(wsPrimaryId);
+            if (String(this.activeAccountId || '') !== String(prevActive ? prevActive.id : '')) {
+                const resolvedAcc = this.getActiveAccount();
+                this.positions = (resolvedAcc && Array.isArray(resolvedAcc.positions))
+                    ? resolvedAcc.positions.filter(p => !p.account_id || String(p.account_id) === String(resolvedAcc.id))
+                    : [];
+                this.orders = (resolvedAcc && Array.isArray(resolvedAcc.orders))
+                    ? resolvedAcc.orders.filter(o => !o.account_id || String(o.account_id) === String(resolvedAcc.id))
+                    : [];
+                this.notifyPositionListeners(this.positions);
+                this.notifyOrderListeners(this.orders);
             }
 
             // Sync is_active across sibling physical instances

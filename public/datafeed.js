@@ -569,7 +569,9 @@ function getBarLimitCacheKey(symbolInfo, resolution) {
                   (window.MT5API && window.MT5API.isMt5Symbol(clean));
     if (isMt5 && window.MT5API) {
         let acc = null;
-        if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API.accounts) {
+        if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && typeof window.MT5API.resolveAccountForExchange === 'function') {
+            acc = window.MT5API.resolveAccountForExchange(symbolInfo.exchange);
+        } else if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API.accounts) {
             acc = window.MT5API.accounts.find(a => window.MT5API.getCleanBrokerExchange(a) === symbolInfo.exchange);
         }
         if (!acc) acc = window.MT5API.getActiveAccount();
@@ -1190,7 +1192,7 @@ const Datafeed = {
         const prefix = parts.length > 1 ? parts[0].toUpperCase().trim() : '';
         const cleanUpper = parts[parts.length - 1].toUpperCase().replace(/[^A-Z0-9]/g, '');
         const MT5_POPULAR = ['EURUSD', 'GBPUSD', 'USDJPY', 'USDCHF', 'USDCAD', 'AUDUSD', 'NZDUSD', 'XAUUSD', 'XAGUSD', 'US30', 'USTEC', 'US500', 'DE40', 'UK100', 'AAPL', 'TSLA', 'NVDA', 'BTCUSD', 'ETHUSD', 'WTI', 'BRENT', 'XTIUSD', 'XBRUSD', 'USOIL', 'UKOIL', 'NGAS', 'NAS100', 'SP500', 'GER40', 'DJ30'];
-        const KNOWN_BROKERS = ['THE 5%ERS', 'FUNDEDNEXT', 'FTMO', 'EXNESS', 'IC MARKETS', 'PEPPERSTONE', 'VANTAGE', 'METAQUOTES', 'OCTAFX', 'XM', 'FBS', 'HFM', 'AVATRADE', 'ROBOFOREX', 'TICKMILL', 'FXPRO', 'IG'];
+        const KNOWN_BROKERS = ['DERIV', 'THE 5%ERS', 'FUNDEDNEXT', 'FTMO', 'EXNESS', 'IC MARKETS', 'PEPPERSTONE', 'VANTAGE', 'METAQUOTES', 'OCTAFX', 'XM', 'FBS', 'HFM', 'AVATRADE', 'ROBOFOREX', 'TICKMILL', 'FXPRO', 'IG'];
         const isKnownBrokerPrefix = prefix === 'MT5' || KNOWN_BROKERS.includes(prefix) || (prefix && prefix !== 'NSE' && prefix !== 'BSE' && prefix !== 'MCX' && window.MT5API && window.MT5API.accounts && window.MT5API.accounts.some(a => (window.MT5API.getCleanBrokerExchange(a) === prefix) || (a.server && a.server.toUpperCase().includes(prefix))));
         const isMt5 = isKnownBrokerPrefix ||
                       actualName.startsWith('MT5:') ||
@@ -1204,16 +1206,18 @@ const Datafeed = {
             if (prefix && prefix !== 'MT5' && prefix !== 'NSE' && prefix !== 'BSE' && prefix !== 'MCX') {
                 brokerExchange = prefix;
                 if (window.MT5API && window.MT5API.accounts) {
-                    const matchedAcc = window.MT5API.accounts.find(a => {
-                        const cleanEx = window.MT5API.getCleanBrokerExchange(a);
-                        return cleanEx === prefix || 
-                               (a.server && a.server.toUpperCase().includes(prefix)) ||
-                               (a.nickname && a.nickname.toUpperCase().includes(prefix));
-                    });
-                    if (matchedAcc) {
-                        brokerExchange = window.MT5API.getCleanBrokerExchange(matchedAcc);
-                        if (String(matchedAcc.id) !== String(window.MT5API.activeAccountId)) {
-                            window.MT5API.setActiveAccount(matchedAcc.id, null, true);
+                    const resolved = typeof window.MT5API.resolveAccountForExchange === 'function'
+                        ? window.MT5API.resolveAccountForExchange(prefix)
+                        : window.MT5API.accounts.find(a => {
+                            const cleanEx = window.MT5API.getCleanBrokerExchange(a);
+                            return cleanEx === prefix ||
+                                (a.server && a.server.toUpperCase().includes(prefix)) ||
+                                (a.nickname && a.nickname.toUpperCase().includes(prefix));
+                        });
+                    if (resolved) {
+                        brokerExchange = window.MT5API.getCleanBrokerExchange(resolved);
+                        if (String(resolved.id) !== String(window.MT5API.activeAccountId)) {
+                            window.MT5API.setActiveAccount(resolved.id, null, true);
                         }
                     }
                 }
@@ -1753,12 +1757,10 @@ const Datafeed = {
                         (a.server && a.server.toUpperCase().includes(symbolInfo.exchange)) ||
                         (a.nickname && a.nickname.toUpperCase().includes(symbolInfo.exchange));
                 };
-                // Prefer the currently selected execution account if it belongs to this server/exchange
-                if (activeAcc && accMatchesEx(activeAcc)) {
-                    targetAcc = activeAcc;
-                    return targetAcc;
-                }
-                if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
+                // Delegate to shared canonical account selector so selected same-server accounts are preserved
+                if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && typeof window.MT5API.resolveAccountForExchange === 'function') {
+                    targetAcc = window.MT5API.resolveAccountForExchange(symbolInfo.exchange, activeAcc ? activeAcc.id : null);
+                } else if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
                     const matches = window.MT5API.accounts.filter(a => !window.MT5API.isAccountPaused(a.id) && accMatchesEx(a));
                     const prefId = window.MT5API._preferredAccountByExchange && window.MT5API._preferredAccountByExchange[symbolInfo.exchange];
                     targetAcc = (prefId && matches.find(a => String(a.id) === String(prefId) && a.is_connected))
@@ -2401,7 +2403,9 @@ const Datafeed = {
             const cleanSym = symbolInfo.name.split(':').pop().toUpperCase().trim();
             const unifiedKey = `${cleanSym}_${resolution}`;
             let acc = null;
-            if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
+            if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && typeof window.MT5API.resolveAccountForExchange === 'function') {
+                acc = window.MT5API.resolveAccountForExchange(symbolInfo.exchange);
+            } else if (symbolInfo.exchange && symbolInfo.exchange !== 'MT5' && window.MT5API && window.MT5API.accounts) {
                 acc = window.MT5API.accounts.find(a => {
                     const cleanEx = window.MT5API.getCleanBrokerExchange(a);
                     return cleanEx === symbolInfo.exchange || 

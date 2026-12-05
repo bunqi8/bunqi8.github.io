@@ -233,8 +233,12 @@ const localSaveLoadAdapter = {
             const existing = new URLSearchParams(window.location.search);
             const sym = existing.get('symbol') || (window.tvWidget ? window.tvWidget.activeChart().symbol() : null);
             const intv = existing.get('interval') || (window.tvWidget ? window.tvWidget.activeChart().resolution() : null);
+            const accId = (window.MT5API && window.MT5API.activeAccountId)
+                || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('tv_tab_active_account_id') : null)
+                || existing.get('account_id');
             if (sym) currentUrl.searchParams.set('symbol', sym);
             if (intv) currentUrl.searchParams.set('interval', intv);
+            if (accId) currentUrl.searchParams.set('account_id', String(accId));
             currentUrl.searchParams.set('layout', chartData.id);
             window.history.replaceState({}, '', currentUrl.toString());
             
@@ -352,6 +356,10 @@ function bootWidget() {
     let urlSymbol = urlParams.get('symbol');
     let urlInterval = urlParams.get('interval');
     const urlLayoutId = urlParams.get('layout');
+    const urlAccountId = urlParams.get('account_id');
+    if (urlAccountId && typeof sessionStorage !== 'undefined') {
+        try { sessionStorage.setItem('tv_tab_active_account_id', String(urlAccountId)); } catch (_) {}
+    }
 
     // Handle any malformed legacy URL artifacts (e.g. "?v=5,symbol=...")
     if (!urlSymbol && search.includes('symbol=')) {
@@ -634,13 +642,18 @@ function bootWidget() {
             const res = activeChart.resolution();
             const existingParams = new URLSearchParams(window.location.search);
             const layout = existingParams.get('layout');
+            const activeAccId = (window.MT5API && window.MT5API.activeAccountId)
+                || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('tv_tab_active_account_id') : null)
+                || existingParams.get('account_id');
 
             if (sym) currentUrl.searchParams.set('symbol', sym);
             if (res) currentUrl.searchParams.set('interval', res);
             if (layout) currentUrl.searchParams.set('layout', layout);
+            if (activeAccId) currentUrl.searchParams.set('account_id', String(activeAccId));
 
             window.history.replaceState({}, '', currentUrl.toString());
         };
+        window.__tvUpdateUrlParams = updateUrl;
 
         activeChart.onSymbolChanged().subscribe(null, updateUrl);
         activeChart.onSymbolChanged().subscribe(null, () => {

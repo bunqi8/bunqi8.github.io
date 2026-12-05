@@ -390,13 +390,22 @@
         }
 
         boot() {
+            if (window.MT5API && typeof window.MT5API.syncActiveAccountForSymbolExchange === 'function') {
+                window.MT5API.syncActiveAccountForSymbolExchange(this.currentSymbol);
+            }
             this.syncPricesWithChart();
             this.injectCSS();
             this.mount();
 
-            // Hydrate immediately from persisted active-account positions so reloads/restarts never blink empty
-            if (window.MT5API && Array.isArray(window.MT5API.positions) && window.MT5API.positions.length > 0 && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
-                this.positions = [...window.MT5API.positions];
+            // Hydrate immediately from persisted active-account positions/orders so reloads/restarts never blink empty or mix accounts
+            const initActiveId = (window.MT5API && window.MT5API.activeAccountId) ? String(window.MT5API.activeAccountId) : '';
+            if (window.MT5API && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5')) {
+                if (Array.isArray(window.MT5API.positions) && window.MT5API.positions.length > 0) {
+                    this.positions = initActiveId ? window.MT5API.positions.filter(p => !p.account_id || String(p.account_id) === initActiveId) : [...window.MT5API.positions];
+                }
+                if (Array.isArray(window.MT5API.orders) && window.MT5API.orders.length > 0) {
+                    this.orders = initActiveId ? window.MT5API.orders.filter(o => !o.account_id || String(o.account_id) === initActiveId) : [...window.MT5API.orders];
+                }
             }
             this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true });
 
@@ -426,6 +435,17 @@
             }
             if (window.MT5API && typeof window.MT5API.onAccountUpdate === 'function') {
                 window.MT5API.onAccountUpdate(() => {
+                    if (typeof window.MT5API.syncActiveAccountForSymbolExchange === 'function' && this.currentSymbol) {
+                        window.MT5API.syncActiveAccountForSymbolExchange(this.currentSymbol);
+                    }
+                    if (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(this.currentSymbol) === 'mt5') {
+                        const aid = window.MT5API.activeAccountId ? String(window.MT5API.activeAccountId) : '';
+                        const rawPos = Array.isArray(window.MT5API.positions) ? window.MT5API.positions : [];
+                        const rawOrd = Array.isArray(window.MT5API.orders) ? window.MT5API.orders : [];
+                        this.positions = aid ? rawPos.filter(p => !p.account_id || String(p.account_id) === aid) : [...rawPos];
+                        this.orders = aid ? rawOrd.filter(o => !o.account_id || String(o.account_id) === aid) : [...rawOrd];
+                        this.syncNativeChartLines();
+                    }
                     this._syncDefaultLotsForSymbol(this.currentSymbol, { onlyIfAuto: true });
                     this.renderOnChartWidget();
                     if (this.isOrderTicketOpen) this.renderSideOrderTicket();
