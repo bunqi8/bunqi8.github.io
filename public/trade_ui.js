@@ -4365,20 +4365,30 @@
             return shortId ? `#${shortId} ` : '';
         }
 
+        _isCardHoveredOrActive(ticket) {
+            if (ticket == null) return false;
+            const t = String(ticket);
+            if (this._hoveredOrderTicket != null && String(this._hoveredOrderTicket) === t) return true;
+            if (this._draggingTargetTicket != null && String(this._draggingTargetTicket) === t) return true;
+            if (this._posDragSession && this._posDragSession.pos && String(this._posDragSession.pos.ticket) === t) return true;
+            if (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === t) return true;
+            return false;
+        }
+
+        _formatCardQuantity(lots, isBuy) {
+            const raw = Number(lots);
+            const qtyStr = Number.isFinite(raw) ? String(raw) : String(lots || '');
+            return `${isBuy ? '+' : '-'}${qtyStr}`;
+        }
+
         _formatPositionBodyText(pos) {
             const pnl = Number(pos.profit || 0.0);
-            const multiCount = this._getChartGroupCount();
-            const isHovered = this._hoveredOrderTicket != null && String(pos.ticket) === String(this._hoveredOrderTicket);
-            const isMutedCompact = multiCount > 1 && !this._isOrderFocusedOnChart(pos) && !isHovered;
-            if (isMutedCompact) {
-                const absVal = Math.abs(pnl);
-                const shortAmt = absVal >= 10 ? String(Math.round(absVal)) : absVal.toFixed(2);
-                const pnlCompact = `${pnl >= 0 ? '+' : '-'}$${shortAmt}`;
-                const prot = this._getOrderProtectionTag(pos);
-                return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlCompact}${prot ? ` ${prot}` : ''}`;
+            const pnlStr = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
+            if (!this._isCardHoveredOrActive(pos.ticket)) {
+                return pnlStr;
             }
-            const pnlFormatted = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)}`;
-            return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlFormatted}`;
+            const prot = this._getOrderProtectionTag(pos);
+            return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlStr}${prot ? ` · ${prot}` : ''}`;
         }
 
         _getLiveAccountStatusDisplay() {
@@ -5328,23 +5338,31 @@
         _formatTpText(pos, tpPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, tpPrice);
             const sign = pnl >= 0 ? '+' : '-';
+            if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
+                return `TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            }
             const mode = this._getTargetStealthMode(pos, 'tp');
             const prefix = mode === 'hidden'
                 ? '🥷 Hid TP'
-                : (mode === 'armed' ? '🛡️ Arm TP' : 'MT5 TP');
+                : (mode === 'armed' ? '🛡️ Arm TP' : 'TP');
             return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatSlText(pos, slPrice) {
             const pnl = this._estimatePositionPnlAtPrice(pos, slPrice);
             const sign = pnl > 0.004 ? '+' : '-';
-            const sRule = this._getStealthRuleForPos(pos);
             const mode = this._getTargetStealthMode(pos, 'sl');
+            if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
+                return mode === 'gapped'
+                    ? `⚠️ SL ${sign}$${Math.abs(pnl).toFixed(2)}`
+                    : `SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            }
+            const sRule = this._getStealthRuleForPos(pos);
             const prefix = mode === 'gapped'
                 ? `⚠️ GAPPED (MT5:${(sRule && sRule.sl_gap_live_sl) || 'Pending'}) SL`
                 : (mode === 'hidden'
                     ? '🥷 Hid SL'
-                    : (mode === 'armed' ? '🛡️ Arm SL' : 'MT5 SL'));
+                    : (mode === 'armed' ? '🛡️ Arm SL' : 'SL'));
             return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
@@ -5556,6 +5574,9 @@
             const tfLabel = this._formatDynTfLabel(rawTf);
             const pnl = price > 0 ? this._estimatePositionPnlAtPrice(pos, price) : 0;
             const sign = pnl > 0.004 ? '+' : '-';
+            if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
+                return `⚡ ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            }
             if (isAwaiting && !pend) {
                 const isTpSynced = this._isBrokerTpManagedByDynSl(pos, rule) || Boolean(rule && Number(rule.broker_tp_synced) > 0);
                 return `${this._getOrderTicketTag(pos)}⚡ ${isTpSynced ? 'Dyn TP' : 'Dyn Wait'} (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
@@ -6085,7 +6106,7 @@
                 this._syncHoveredStealthLines(prevStealthTarget, foundStealthTarget, iframeDoc);
             }
 
-            const trackHover = Boolean(this._getChartGroupCount() > 1 || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
+            const trackHover = Boolean(this._getChartGroupCount() >= 1);
             if (trackHover) {
                 if (this._hoveredOrderTicket !== foundTicket) {
                     this._hoveredOrderTicket = foundTicket;
@@ -7935,10 +7956,13 @@
             const posLike = this._asPositionLikeForOrd(ord, overrides);
             const pnl = this._estimatePositionPnlAtPrice(posLike, price);
             const sign = field === 'tp' ? (pnl >= 0 ? '+' : '-') : (pnl > 0.004 ? '+' : '-');
+            if (!this._isCardHoveredOrActive(ord && ord.ticket)) {
+                return `${field === 'tp' ? 'TP' : 'SL'} ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            }
             const mode = this._getPendingOrderTargetMode(ord, field);
             const prefix = mode === 'hidden'
                 ? (field === 'tp' ? '🥷 Hid TP' : '🥷 Hid SL')
-                : (field === 'tp' ? 'MT5 TP' : 'MT5 SL');
+                : (field === 'tp' ? 'TP' : 'SL');
             const tag = this._getOrderTicketTag(posLike);
             const rr = this._computeRRGuideTargets(posLike, data || {}, field, price);
             const rrSuffix = (rr && Number.isFinite(rr.liveRatio) && rr.liveRatio > 0) ? ` (${rr.liveRatio.toFixed(1)}x)` : '';
@@ -11789,9 +11813,10 @@
                 data.lastPrice = pos.open_price;
                 posLine.setPrice(Number(pos.open_price));
             }
-            if (data.lastLots !== pos.lots) {
-                data.lastLots = pos.lots;
-                posLine.setQuantity(String(pos.lots));
+            const posQtyText = this._formatCardQuantity(pos.lots, isBuy);
+            if (data.lastLots !== posQtyText) {
+                data.lastLots = posQtyText;
+                posLine.setQuantity(posQtyText);
             }
             if (data.lastPnl !== bodyText) {
                 data.lastPnl = bodyText;
@@ -11884,9 +11909,10 @@
                 data.lastTpText = tpText;
                 tpLine.setText(tpText);
             }
-            if (data.lastTpLots !== pos.lots) {
-                data.lastTpLots = pos.lots;
-                tpLine.setQuantity(String(pos.lots));
+            const tpQtyText = this._formatCardQuantity(pos.lots, isBuy);
+            if (data.lastTpLots !== tpQtyText) {
+                data.lastTpLots = tpQtyText;
+                tpLine.setQuantity(tpQtyText);
             }
             if (this._pendingTargetConfirm && !this._isDraggingTargetLine && this._pendingTargetConfirm.ticket === pos.ticket && this._pendingTargetConfirm.isTpEdit && !this._pendingTargetConfirm.lineObj) {
                 this._pendingTargetConfirm.lineObj = tpLine;
@@ -11989,9 +12015,10 @@
                 data.lastSlText = slText;
                 slLine.setText(slText);
             }
-            if (data.lastSlLots !== pos.lots) {
-                data.lastSlLots = pos.lots;
-                slLine.setQuantity(String(pos.lots));
+            const slQtyText = this._formatCardQuantity(pos.lots, isBuy);
+            if (data.lastSlLots !== slQtyText) {
+                data.lastSlLots = slQtyText;
+                slLine.setQuantity(slQtyText);
             }
             if (this._pendingTargetConfirm && !this._isDraggingTargetLine && this._pendingTargetConfirm.ticket === pos.ticket && !this._pendingTargetConfirm.isTpEdit && this._pendingTargetConfirm.actionType === 'modify_target' && !this._pendingTargetConfirm.lineObj) {
                 this._pendingTargetConfirm.lineObj = slLine;
@@ -12063,9 +12090,10 @@
                 data.lastDynSlText = dynText;
                 dynLine.setText(dynText);
             }
-            if (data.lastDynSlLots !== pos.lots) {
-                data.lastDynSlLots = pos.lots;
-                dynLine.setQuantity(String(pos.lots));
+            const dynQtyText = this._formatCardQuantity(pos.lots, isBuy);
+            if (data.lastDynSlLots !== dynQtyText) {
+                data.lastDynSlLots = dynQtyText;
+                dynLine.setQuantity(dynQtyText);
             }
             if (this._pendingTargetConfirm && !this._isDraggingTargetLine &&
                 String(this._pendingTargetConfirm.ticket) === String(pos.ticket) &&
@@ -12411,22 +12439,20 @@
             const ordTag = this._getOrderTicketTag(ord);
             let ordText;
             if (!ord.isDraft) {
-                const shortKind = baseTxt.replace(/\bLIMIT\b/i, 'LMT').replace(/\bSTOP\b/i, 'STP');
+                const shortKind = baseTxt.replace(/\bLIMIT\b/i, 'LIMIT').replace(/\bSTOP\b/i, 'STOP');
                 if (isHovered || isEditingPendPx) {
                     const targetParts = [];
                     if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
                     if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
                     const dynR = this._getDynamicSlRuleForPos(ordLike);
                     if (dynR && Number(dynR.trigger_price) > 0) {
-                        targetParts.push(`⚡Dyn ${Number(dynR.trigger_price).toFixed(dec)}`);
+                        targetParts.push(`⚡${Number(dynR.trigger_price).toFixed(dec)}`);
                     }
                     ordText = targetParts.length > 0
-                        ? `⏳ ${ordTag}${shortKind} · ${targetParts.join(' · ')}`
-                        : `⏳ ${ordTag}${shortKind}`;
+                        ? `${ordTag}${shortKind} · ${targetParts.join(' · ')}`
+                        : `${ordTag}${shortKind}`;
                 } else {
-                    const prot = this._getOrderProtectionTag(ordLike);
-                    const stealthMark = (Number(ord.tp) > 0 && ord.hide_tp) || (Number(ord.sl) > 0 && ord.hide_sl) ? '🥷' : '';
-                    ordText = `⏳ ${ordTag}${shortKind}${prot ? ` · ${prot}` : ''}${stealthMark}`;
+                    ordText = shortKind;
                 }
             } else {
                 const targetParts = [];
@@ -12670,12 +12696,16 @@
                     styleDraftChartLine(draftKind);
                 }
                 updateDraftExecIndicator(draftKind);
-            } else if (data.lastDirDraft !== isBuy) {
-                data.lastDirDraft = isBuy;
-                try {
-                    line.setDirection(isBuy ? 'buy' : 'sell');
-                    line.setLineColor(isBuy ? '#2962ff' : '#f23645');
-                } catch (_) {}
+            } else {
+                const isDarkLive = Boolean(this.getTheme && this.getTheme().isDark);
+                const ordColorKey = `${isBuy ? 'B' : 'S'}:${isDarkLive ? 'D' : 'L'}`;
+                if (data.lastDirDraft !== ordColorKey) {
+                    data.lastDirDraft = ordColorKey;
+                    try {
+                        line.setDirection(isBuy ? 'buy' : 'sell');
+                        this._styleOrderTargetLine(line, isBuy ? '#2962ff' : '#f23645', 1);
+                    } catch (_) {}
+                }
             }
 
             const activePend = isEditingPendPx ? this._pendingTargetConfirm : null;
@@ -12691,13 +12721,14 @@
             const desiredLots = (activePend && Number(activePend.nextLots) > 0)
                 ? Number(activePend.nextLots)
                 : Number(ord.lots);
+            const ordQtyText = this._formatCardQuantity(desiredLots, isBuy);
             if (desiredPrice > 0 && (data.lastPrice == null || data.lastPrice !== desiredPrice)) {
                 data.lastPrice = desiredPrice;
                 line.setPrice(desiredPrice);
             }
-            if (desiredLots > 0 && (data.lastLots == null || data.lastLots !== desiredLots)) {
-                data.lastLots = desiredLots;
-                line.setQuantity(String(desiredLots));
+            if (desiredLots > 0 && (data.lastLots == null || data.lastLots !== ordQtyText)) {
+                data.lastLots = ordQtyText;
+                line.setQuantity(ordQtyText);
             }
             if (data.lastType !== ordText) {
                 data.lastType = ordText;
@@ -12837,9 +12868,10 @@
                 data[lastTxtKey] = targetText;
                 try { targetLine.setText(targetText); } catch (_) {}
             }
-            if (data[lastLotsKey] !== ord.lots) {
-                data[lastLotsKey] = ord.lots;
-                try { targetLine.setQuantity(String(ord.lots)); } catch (_) {}
+            const pendTargetQty = this._formatCardQuantity(ord.lots, isBuy);
+            if (data[lastLotsKey] !== pendTargetQty) {
+                data[lastLotsKey] = pendTargetQty;
+                try { targetLine.setQuantity(pendTargetQty); } catch (_) {}
             }
             if (this._pendingTargetConfirm && !this._isDraggingTargetLine &&
                 this._pendingTargetConfirm.actionType === 'modify_pending_target' &&
