@@ -544,12 +544,14 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const mainHovW = mainR._cache.right - mainR._cache.left;
                   ordR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
                   const ordHovW = ordR._cache.right - ordR._cache.left;
-                  // Verify hover projection pill (#tv-line-hover-projection) follows ss2 design (rounded 4px closed pill, 5px gap, matched card height, #ticket chip)
+                  // Verify hover projection pill (#tv-line-hover-projection) follows minimal ss2 design (rounded 4px closed pill, 5px gap, matched card height, compact short ticket chip only on multi-order)
                   let hoverProjSs2Ok = false;
                   try {
                     const nlData = ui.nativeLines?.get(paperPos.ticket);
                     const testTpLine = nlData?.tpLine || posEntry;
                     const mockData = nlData || { pos: paperPos };
+                    const rawTicketStr = String(paperPos?.ticket || '');
+                    const shortTicketStr = rawTicketStr.length > 4 ? rawTicketStr.slice(-4) : rawTicketStr;
                     if (testTpLine && paperPos) {
                       ui._renderLineHoverProjection({ kind: 'tp', data: mockData, pos: paperPos, lineObj: testTpLine });
                       const pEl = document.getElementById('tv-line-hover-projection');
@@ -557,11 +559,10 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                       const tpRect = ui._getLinePaneContext?.(testTpLine);
                       const gapOk = (!tpHit?.cache || !tpRect) ? true : (parseInt(pEl.style.left, 10) + pEl.getBoundingClientRect().width <= (tpRect.paneLeft + tpHit.cache.left - 3));
                       const hMatchOk = (!tpHit?.cache || !Number.isFinite(tpHit.cache.top)) ? true : Math.abs(parseInt(pEl.style.height, 10) - Math.max(16, Math.round(tpHit.cache.bottom - tpHit.cache.top))) <= 1;
-                      const tpProjOk = Boolean(pEl && pEl.style.display !== 'none' && pEl.style.borderRadius === '4px' && pEl.style.borderRightStyle !== 'none' && pEl.textContent.includes(`#${paperPos.ticket}`) && gapOk && hMatchOk);
+                      const tpProjOk = Boolean(pEl && pEl.style.display !== 'none' && pEl.style.borderRadius === '4px' && pEl.style.borderRightStyle !== 'none' && !pEl.textContent.includes('@') && !pEl.textContent.includes('Bal') && (pEl.textContent.includes(`#${shortTicketStr}`) || pEl.textContent.includes('$')) && gapOk && hMatchOk);
                       ui._renderLineHoverProjection({ kind: 'pos', data: mockData, pos: paperPos, lineObj: posEntry || testTpLine });
                       const pPosEl = document.getElementById('tv-line-hover-projection');
-                      const posChip = pPosEl?.firstElementChild;
-                      const posProjOk = Boolean(pPosEl && pPosEl.style.borderRadius === '4px' && pPosEl.style.borderRightStyle !== 'none' && posChip && posChip.textContent.includes(`#${paperPos.ticket}`) && posChip.style.backgroundColor);
+                      const posProjOk = Boolean(pPosEl && pPosEl.style.borderRadius === '4px' && pPosEl.style.borderRightStyle !== 'none' && pPosEl.textContent.includes('Eq') && !pPosEl.textContent.includes('Now'));
                       ui._hideLineHoverProjection();
                       hoverProjSs2Ok = tpProjOk && posProjOk;
                     } else {
@@ -832,7 +833,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               }
             } catch (err) { draftDebug = { err: String(err && err.message || err) }; }
             if (!draftUxOk) console.log('[CI draftDebug]', JSON.stringify(draftDebug));
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('+$12.50') && !hovTxt.includes('BUY') && hovSlTxt.includes('SL') && !hovSlTxt.includes('Hid') && minQty === '+0.1' && minSellQty === '-0.1';
             inlineDbg = { hoveredIn, hoveredOut, posLineOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');

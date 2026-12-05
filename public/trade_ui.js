@@ -4401,7 +4401,7 @@
             if (hasDyn) parts.push('⚡');
             if (hasSl) parts.push('SL');
             if (hasTp) parts.push('TP');
-            return parts.join('·');
+            return parts.join(' ');
         }
 
         _getOrderTicketTag(pos) {
@@ -4440,7 +4440,7 @@
                 return pnlStr;
             }
             const prot = this._getOrderProtectionTag(pos);
-            return `${this._getOrderTicketTag(pos)}${pos.type} ${pnlStr}${prot ? ` · ${prot}` : ''}`;
+            return `${this._getOrderTicketTag(pos)}${pnlStr}${prot ? ` · ${prot}` : ''}`;
         }
 
         _getLiveAccountStatusDisplay() {
@@ -5384,8 +5384,8 @@
             }
             const mode = this._getTargetStealthMode(pos, 'tp');
             const prefix = mode === 'hidden'
-                ? '🥷 Hid TP'
-                : (mode === 'armed' ? '🛡️ Arm TP' : 'TP');
+                ? 'TP 🥷'
+                : (mode === 'armed' ? 'TP 🛡️' : 'TP');
             return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
@@ -5398,12 +5398,11 @@
                     ? `⚠️ ${sign}$${Math.abs(pnl).toFixed(2)}`
                     : `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
-            const sRule = this._getStealthRuleForPos(pos);
             const prefix = mode === 'gapped'
-                ? `⚠️ GAPPED (MT5:${(sRule && sRule.sl_gap_live_sl) || 'Pending'}) SL`
+                ? 'SL ⚠️'
                 : (mode === 'hidden'
-                    ? '🥷 Hid SL'
-                    : (mode === 'armed' ? '🛡️ Arm SL' : 'SL'));
+                    ? 'SL 🥷'
+                    : (mode === 'armed' ? 'SL 🛡️' : 'SL'));
             return `${this._getOrderTicketTag(pos)}${prefix} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
@@ -5620,7 +5619,7 @@
             }
             if (isAwaiting && !pend) {
                 const isTpSynced = this._isBrokerTpManagedByDynSl(pos, rule) || Boolean(rule && Number(rule.broker_tp_synced) > 0);
-                return `${this._getOrderTicketTag(pos)}⚡ ${isTpSynced ? 'Dyn TP' : 'Dyn Wait'} (${tfLabel}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                return `${this._getOrderTicketTag(pos)}⚡ ${isTpSynced ? 'TP' : 'Wait'} ${tfLabel} ${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const effExitMode = pend ? pend.dynExitMode : (rule && rule.exit_mode);
             const effExitPreset = pend ? pend.dynExitPreset : (rule && rule.exit_preset);
@@ -5633,18 +5632,8 @@
                             : (effExitPreset === 'final_trigger' ? 'Final'
                                 : (effExitPreset === 'initial_trigger' ? trigLbl : 'Px')))))
                 : 'Mkt';
-            const decimals = pos ? this._getSymbolDecimals(pos.symbol) : 2;
-            const initTrigPx = Number((rule && rule.initial_trigger_price) || 0);
-            const liveTrigPx = Number((rule && rule.trigger_price) || 0);
-            const hasShifted = Boolean(
-                !pend &&
-                effWick &&
-                initTrigPx > 0 &&
-                liveTrigPx > 0 &&
-                Math.abs(this._roundTargetPrice(initTrigPx, pos.symbol) - this._roundTargetPrice(liveTrigPx, pos.symbol)) > (Math.pow(10, -decimals) * 0.5)
-            );
-            const wickHint = effWick ? (hasShifted ? `·Init ${initTrigPx.toFixed(decimals)}` : '·W') : '';
-            return `${this._getOrderTicketTag(pos)}⚡ Dyn (${tfLabel}·${exitTag}${wickHint}) ${sign}$${Math.abs(pnl).toFixed(2)}`;
+            const routeTag = effExitMode === 'specific_price' ? `→${exitTag}` : '';
+            return `${this._getOrderTicketTag(pos)}⚡ ${tfLabel}${routeTag} ${sign}$${Math.abs(pnl).toFixed(2)}`;
         }
 
         _formatTargetDragText(pos, data, targetType, targetPrice) {
@@ -5987,6 +5976,12 @@
             let accentColor = side === 'BUY' ? '#2962ff' : '#f23645';
             let bodyHtml = '';
 
+            const rawT = String(pos.ticket || '');
+            const shortT = rawT.length > 4 ? rawT.slice(-4) : rawT;
+            const posCntAll = Math.max(this._symPositionCount || 0, this.nativeLines ? this.nativeLines.size : 0);
+            const ordCntAll = this.nativeOrderLines ? this.nativeOrderLines.size : 0;
+            const showTicketChip = Boolean(shortT && (posCntAll + ordCntAll > 1));
+
             if (kind === 'tp' || kind === 'sl' || kind === 'dyn') {
                 let targetPrice = 0;
                 if (kind === 'tp') {
@@ -6010,22 +6005,25 @@
                 accentColor = kind === 'dyn' ? '#8b5cf6' : (kind === 'tp' ? (sMode === 'hidden' ? '#0d9488' : '#089981') : '#f23645');
                 const balColor = totalPnl >= 0 ? '#089981' : '#f23645';
                 const pctSpan = balance > 0
-                    ? `<span style="color:${balColor};font-weight:700;">${pctStr}</span>`
+                    ? `<span style="color:${balColor};font-weight:700;">(${pctStr})</span>`
                     : '';
                 const countTag = posCount > 1
-                    ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
+                    ? `<span style="color:${mutedColor};font-size:10px;font-weight:600;">×${posCount}</span> `
                     : '';
                 const stealthBadge = sMode === 'hidden'
                     ? `<span title="Stealth hidden on server" style="color:#0d9488;font-weight:700;">🥷</span>`
                     : (sMode === 'armed' ? `<span title="Stealth armed on MT5" style="color:#0ea5e9;font-weight:700;">🛡️</span>` : '');
+                const leftChip = showTicketChip
+                    ? `<span style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;background:${this._hexWithAlpha(accentColor, isDark ? 0.14 : 0.06)};border-right:1px solid ${this._hexWithAlpha(accentColor, 0.28)};color:${accentColor};font-variant-numeric:tabular-nums;font-weight:700;font-size:10px;flex-shrink:0;">#${shortT}${stealthBadge ? ` ${stealthBadge}` : ''}</span>`
+                    : '';
 
-                const hasTicketChip = true;
                 bodyHtml = `
-                    <span style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;background:${this._hexWithAlpha(accentColor, isDark ? 0.14 : 0.06)};border-right:1px solid ${this._hexWithAlpha(accentColor, 0.28)};color:${accentColor};font-variant-numeric:tabular-nums;font-weight:700;font-size:10px;flex-shrink:0;">#${pos.ticket}${stealthBadge ? ` ${stealthBadge}` : ''}</span>
+                    ${leftChip}
                     <span style="display:inline-flex;align-items:center;gap:5px;padding:0 7px;">
-                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${targetPrice.toFixed(decimals)}</span>
+                        ${!leftChip && stealthBadge ? `${stealthBadge}` : ''}
+                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">${targetPrice.toFixed(decimals)}</span>
                         <span style="color:${mutedColor};">&middot;</span>
-                        <span style="font-variant-numeric:tabular-nums;">Bal${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
+                        <span style="font-variant-numeric:tabular-nums;">${countTag}<strong style="color:${textColor};">${this._formatMoneyPlain(projBal, currencySym)}</strong>${pctSpan ? ` ${pctSpan}` : ''}</span>
                     </span>
                 `;
             } else {
@@ -6034,32 +6032,21 @@
                 const curColor = nowTotalPnl >= 0 ? '#089981' : '#f23645';
                 const pctNow = balance > 0 ? (nowTotalPnl / balance) * 100 : 0;
                 const pctNowSpan = balance > 0
-                    ? ` <span style="color:${curColor};font-weight:700;">${pctNow >= 0 ? '+' : ''}${pctNow.toFixed(2)}%</span>`
+                    ? ` <span style="color:${curColor};font-weight:700;">(${pctNow >= 0 ? '+' : ''}${pctNow.toFixed(2)}%)</span>`
                     : '';
                 const countTag = posCount > 1
-                    ? ` <span style="color:${mutedColor};font-size:10px;font-weight:600;">(${posCount})</span>`
+                    ? `<span style="color:${mutedColor};font-size:10px;font-weight:600;">×${posCount}</span> `
+                    : '';
+                const leftChip = showTicketChip
+                    ? `<span style="display:inline-flex;align-items:center;height:100%;padding:0 6px;background:${accentColor};color:#ffffff;font-variant-numeric:tabular-nums;font-weight:700;font-size:10.5px;flex-shrink:0;">#${shortT}</span>`
                     : '';
 
-                const effTp = data.pendingTpPrice > 0 ? Number(data.pendingTpPrice) : this._getEffectiveTargetPrice(pos, 'tp');
-                const effSl = data.pendingSlPrice > 0 ? Number(data.pendingSlPrice) : this._getEffectiveTargetPrice(pos, 'sl');
-                const parts = [
-                    `<span style="font-variant-numeric:tabular-nums;">Now${countTag} <strong style="color:${textColor};">${this._formatMoneyPlain(nowBal, currencySym)}</strong>${pctNowSpan}</span>`
-                ];
-                if (effTp > 0) {
-                    const tpProj = this._computeAccountProjectionAtPrice(pos, effTp);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#089981;font-weight:600;">TP ${this._formatMoneyPlain(tpProj.projBal, currencySym)}</span>`);
-                }
-                if (effSl > 0) {
-                    const slProj = this._computeAccountProjectionAtPrice(pos, effSl);
-                    parts.push(`<span style="font-variant-numeric:tabular-nums;color:#f23645;font-weight:600;">SL ${this._formatMoneyPlain(slProj.projBal, currencySym)}</span>`);
-                }
-
                 bodyHtml = `
-                    <span style="display:inline-flex;align-items:center;height:100%;padding:0 6px;background:${accentColor};color:#ffffff;font-variant-numeric:tabular-nums;font-weight:700;font-size:10.5px;flex-shrink:0;">#${pos.ticket}</span>
+                    ${leftChip}
                     <span style="display:inline-flex;align-items:center;gap:5px;padding:0 7px;">
-                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">@ ${entryPrice.toFixed(decimals)}</span>
+                        <span style="font-variant-numeric:tabular-nums;color:${mutedColor};">${entryPrice.toFixed(decimals)}</span>
                         <span style="color:${mutedColor};">&middot;</span>
-                        ${parts.join(`<span style="color:${mutedColor};">&middot;</span>`)}
+                        <span style="font-variant-numeric:tabular-nums;"><span style="color:${mutedColor};">Eq</span> ${countTag}<strong style="color:${textColor};">${this._formatMoneyPlain(nowBal, currencySym)}</strong>${pctNowSpan}</span>
                     </span>
                 `;
             }
@@ -7871,9 +7858,8 @@
                 return `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const mode = this._getPendingOrderTargetMode(ord, field);
-            const prefix = mode === 'hidden'
-                ? (field === 'tp' ? '🥷 Hid TP' : '🥷 Hid SL')
-                : (field === 'tp' ? 'TP' : 'SL');
+            const kindLbl = field === 'tp' ? 'TP' : 'SL';
+            const prefix = mode === 'hidden' ? `${kindLbl} 🥷` : kindLbl;
             const tag = this._getOrderTicketTag(posLike);
             const rr = this._computeRRGuideTargets(posLike, data || {}, field, price);
             const rrSuffix = (rr && Number.isFinite(rr.liveRatio) && rr.liveRatio > 0) ? ` (${rr.liveRatio.toFixed(1)}x)` : '';
@@ -12493,15 +12479,15 @@
                 const minKind = shortKind.replace(/^(BUY|SELL)\s+/i, '').trim() || shortKind;
                 if (isHovered || isEditingPendPx) {
                     const targetParts = [];
-                    if (Number(ord.tp) > 0) targetParts.push(`TP ${Number(ord.tp).toFixed(dec)}${ord.hide_tp ? ' 🥷' : ''}`);
-                    if (Number(ord.sl) > 0) targetParts.push(`SL ${Number(ord.sl).toFixed(dec)}${ord.hide_sl ? ' 🥷' : ''}`);
+                    if (Number(ord.tp) > 0) targetParts.push(`TP${ord.hide_tp ? ' 🥷' : ''}`);
+                    if (Number(ord.sl) > 0) targetParts.push(`SL${ord.hide_sl ? ' 🥷' : ''}`);
                     const dynR = this._getDynamicSlRuleForPos(ordLike);
                     if (dynR && Number(dynR.trigger_price) > 0) {
-                        targetParts.push(`⚡${Number(dynR.trigger_price).toFixed(dec)}`);
+                        targetParts.push('⚡');
                     }
                     ordText = targetParts.length > 0
-                        ? `${ordTag}${shortKind} · ${targetParts.join(' · ')}`
-                        : `${ordTag}${shortKind}`;
+                        ? `${ordTag}${minKind} · ${targetParts.join(' ')}`
+                        : `${ordTag}${minKind}`;
                 } else {
                     ordText = minKind;
                 }
