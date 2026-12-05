@@ -884,7 +884,7 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock18')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261205dock19')
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock16'),

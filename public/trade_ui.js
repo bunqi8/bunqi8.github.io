@@ -6191,9 +6191,19 @@
                 }
                 const hasAnyOrders = Boolean((this.nativeLines && this.nativeLines.size > 0) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
                 if (!hasAnyOrders || !this._isMainChartCanvasTarget(e.target)) {
-                    if (this._pendingTargetConfirm || (e.target && e.target.closest && e.target.closest('#tv-target-confirm-bar'))) {
+                    if (this._pendingTargetConfirm || (e.target && e.target.closest && e.target.closest('#tv-target-confirm-bar, #tv-line-hover-projection'))) {
                         return;
                     }
+                    try {
+                        const ch0 = window.tvWidget ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart()) : null;
+                        const paneW0 = ch0?._chartWidget?._paneWidgets?.[0];
+                        const cv0 = paneW0 && (typeof paneW0.canvas === 'function' ? paneW0.canvas() : paneW0._canvas);
+                        const r0 = cv0 && cv0.getBoundingClientRect ? cv0.getBoundingClientRect() : null;
+                        if (this._hoveredOrderTicket != null && r0 && e.clientX >= r0.left && e.clientX <= r0.right && e.clientY >= r0.top && e.clientY <= r0.bottom && window.TVHoverPriceScale && window.TVHoverPriceScale.isInOrderCorridor(this, this._hoveredOrderTicket, e.clientX - r0.left, e.clientY - r0.top)) {
+                            this._clearOrderHoverExit();
+                            return;
+                        }
+                    } catch (_) {}
                     this._clearOrderHoverDwell();
                     this._clearOrderHoverExit();
                     this._hoveredLineTarget = null;

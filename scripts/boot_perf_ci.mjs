@@ -422,7 +422,19 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const corrMidOk = hps.isInOrderCorridor(mockUi, 7330, 840, 190) === true;
                   const corrOutOk = hps.isInOrderCorridor(mockUi, 7330, 200, 190) === false;
                   const dragLockOk = hps.hasActiveInteractionLock({ _isDraggingTargetLine: true }) && hps.hasActiveInteractionLock({ _pendingTargetConfirm: { ticket: 7330 } });
-                  squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk);
+                  // When hovered/isolated on a single order while zoomed out, cards restore normal tier 0 sizing
+                  let isolatedOrder = null;
+                  const mockUiIso = {
+                    ...mockUi,
+                    _getIsolateOrderTicket: () => isolatedOrder,
+                  };
+                  isolatedOrder = 7330;
+                  hps.layoutOverlappingChartLines(mockUiIso);
+                  const hoverRestoresNormalOk = (posA._tvSqueezeTier || 0) === 0 && (slA._tvSqueezeTier || 0) === 0 && posA.getLineLength() === 16 && slA.getLineLength() >= 75;
+                  // Expanded scale corridor holds generous TP-SL travel zone
+                  mockUiIso._hoverScaleState = { isExpanded: true };
+                  const expandedCorrOk = hps.isInOrderCorridor(mockUiIso, 7330, 650, 190) === true && hps.isInOrderCorridor(mockUiIso, 7330, 100, 190) === false;
+                  squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk && hoverRestoresNormalOk && expandedCorrOk);
                 } catch (_) {}
                 if (posEntry) {
                   window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: 85000, tp: 95000 });

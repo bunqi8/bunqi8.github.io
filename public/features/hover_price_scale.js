@@ -238,8 +238,9 @@
         if (count === 0) return false;
         if (!(paneW > 0)) paneW = Math.max(820, maxRight + 32);
 
-        const padX = 40;
-        const padY = 34;
+        const isExpanded = Boolean(ui._hoverScaleState && ui._hoverScaleState.isExpanded);
+        const padX = isExpanded ? 240 : 64;
+        const padY = isExpanded ? 48 : 36;
         const corrLeft = isLeft ? 0 : Math.max(0, minLeft - padX);
         const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : paneW;
         return localX >= corrLeft && localX <= corrRight && localY >= (minTop - padY) && localY <= (maxBottom + padY);
@@ -409,27 +410,41 @@
             };
 
             const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4 };
+            const isSingleOrderHover = isolateTarget != null;
             const layoutSide = (sideItems, isLeftSide) => {
                 if (sideItems.length === 0) return;
-                const byY = [...sideItems].sort((a, b) => a.y - b.y);
-                for (let i = 0; i < byY.length; i++) {
-                    const it = byY[i];
-                    let minDy = Infinity;
-                    let clusterCnt = 0;
-                    for (let j = 0; j < byY.length; j++) {
-                        if (i === j) continue;
-                        const dy = Math.abs(byY[j].y - it.y);
-                        if (dy < minDy) minDy = dy;
-                        if (dy <= 22) clusterCnt++;
+                if (isSingleOrderHover) {
+                    // Single hovered/focused order hides all other orders — show its cards at full normal size
+                    for (const it of sideItems) {
+                        const prevTier = Number(it.adapter._tvSqueezeTier || 0);
+                        if (setCardSqueezeTier(ui, it.adapter, 0)) layoutChanged = true;
+                        const isCmp = Boolean(it.adapter._tvCompactTarget);
+                        it.h = isCmp ? 16 : 22;
+                        if (prevTier !== 0) {
+                            it.width = Math.max(50, Math.round(it.width * 1.18));
+                        }
                     }
-                    const tier = (minDy < 15 || clusterCnt >= 3) ? 2 : ((minDy <= 23 || clusterCnt >= 1) ? 1 : 0);
-                    const prevTier = Number(it.adapter._tvSqueezeTier || 0);
-                    if (setCardSqueezeTier(ui, it.adapter, tier)) layoutChanged = true;
-                    const isCmp = Boolean(it.adapter._tvCompactTarget);
-                    it.h = tier >= 2 ? 14 : (tier === 1 ? 15 : (isCmp ? 16 : 22));
-                    if (prevTier !== tier) {
-                        const scale = tier >= 2 ? (prevTier === 0 ? 0.78 : 0.92) : (tier === 1 ? (prevTier === 0 ? 0.84 : 1.08) : 1.18);
-                        it.width = Math.max(44, Math.round(it.width * scale));
+                } else {
+                    const byY = [...sideItems].sort((a, b) => a.y - b.y);
+                    for (let i = 0; i < byY.length; i++) {
+                        const it = byY[i];
+                        let minDy = Infinity;
+                        let clusterCnt = 0;
+                        for (let j = 0; j < byY.length; j++) {
+                            if (i === j) continue;
+                            const dy = Math.abs(byY[j].y - it.y);
+                            if (dy < minDy) minDy = dy;
+                            if (dy <= 22) clusterCnt++;
+                        }
+                        const tier = (minDy < 15 || clusterCnt >= 3) ? 2 : ((minDy <= 23 || clusterCnt >= 1) ? 1 : 0);
+                        const prevTier = Number(it.adapter._tvSqueezeTier || 0);
+                        if (setCardSqueezeTier(ui, it.adapter, tier)) layoutChanged = true;
+                        const isCmp = Boolean(it.adapter._tvCompactTarget);
+                        it.h = tier >= 2 ? 14 : (tier === 1 ? 15 : (isCmp ? 16 : 22));
+                        if (prevTier !== tier) {
+                            const scale = tier >= 2 ? (prevTier === 0 ? 0.78 : 0.92) : (tier === 1 ? (prevTier === 0 ? 0.84 : 1.08) : 1.18);
+                            it.width = Math.max(44, Math.round(it.width * scale));
+                        }
                     }
                 }
 
