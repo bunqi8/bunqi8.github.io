@@ -3735,8 +3735,17 @@
                         const activeOrd = data.ord || ord;
                         this.applyPendingOrderLineProperties(line, activeOrd, data);
                         if (activeOrd && activeOrd.isDraft && activeOrd._autoOpenEditor) {
+                            const edOpts = { ...(activeOrd._editorOpts || {}), force: true };
                             activeOrd._autoOpenEditor = false;
-                            this.openPendingOrderInlineEditor(activeOrd, data, line);
+                            activeOrd._editorOpts = null;
+                            this.openPendingOrderInlineEditor(activeOrd, data, line, edOpts);
+                        } else if (this._pendingTargetConfirm &&
+                            this._pendingTargetConfirm.actionType === 'edit_pending_order' &&
+                            String(this._pendingTargetConfirm.ticket) === String(ord.ticket) &&
+                            !this._pendingTargetConfirm.lineObj) {
+                            this._pendingTargetConfirm.lineObj = line;
+                            const bar = document.getElementById('tv-target-confirm-bar');
+                            if (bar) this._positionTargetConfirmBar(bar, this._pendingTargetConfirm);
                         }
                     }).catch(err => {
                         data.creating = false;
@@ -7440,7 +7449,7 @@
         openPendingOrderInlineEditor(ord, data = null, lineObj = null, opts = {}) {
             if (!ord) return;
             const now = Date.now();
-            if (now - (this._lastProtectionModalAt || 0) < 180) return;
+            if (!(opts && opts.force) && (now - (this._lastProtectionModalAt || 0) < 180)) return;
             this._lastProtectionModalAt = now;
 
             const resolvedData = data || (this.nativeOrderLines ? this.nativeOrderLines.get(ord.ticket) : null) || { ord, line: lineObj || null };
@@ -11568,19 +11577,26 @@
                 this._pendingTargetConfirm.actionType === 'edit_pending_order' &&
                 String(this._pendingTargetConfirm.ticket) === String(ord.ticket)
             );
+            const activePend = isEditingPendPx ? this._pendingTargetConfirm : null;
             const allowDraftLiveTrack = Boolean(
                 ord.isDraft &&
                 ord.draftMarketLock &&
                 !data._isDraftDragging &&
                 document.activeElement !== document.getElementById('tv-pend-inline-price')
             );
-            if ((!isEditingPendPx || allowDraftLiveTrack) && data.lastPrice !== ordPrice) {
-                data.lastPrice = ordPrice;
-                line.setPrice(ordPrice);
+            const desiredPrice = (activePend && !allowDraftLiveTrack && Number(activePend.nextPrice) > 0)
+                ? Number(activePend.nextPrice)
+                : ordPrice;
+            const desiredLots = (activePend && Number(activePend.nextLots) > 0)
+                ? Number(activePend.nextLots)
+                : Number(ord.lots);
+            if (desiredPrice > 0 && (data.lastPrice == null || data.lastPrice !== desiredPrice)) {
+                data.lastPrice = desiredPrice;
+                line.setPrice(desiredPrice);
             }
-            if (!isEditingPendPx && data.lastLots !== ord.lots) {
-                data.lastLots = ord.lots;
-                line.setQuantity(String(ord.lots));
+            if (desiredLots > 0 && (data.lastLots == null || data.lastLots !== desiredLots)) {
+                data.lastLots = desiredLots;
+                line.setQuantity(String(desiredLots));
             }
             if (data.lastType !== ordText) {
                 data.lastType = ordText;
@@ -12025,8 +12041,9 @@
             return this._roundTargetPrice(raw, this.currentSymbol) || Number(raw.toFixed(dec));
         }
 
-        openDraftOrderLine(side = 'BUY', initialPrice = null) {
+        openDraftOrderLine(side = 'BUY', initialPrice = null, overrides = null) {
             if (!this._ensureLiveBrokerReady()) return;
+            const ov = (overrides && typeof overrides === 'object') ? overrides : {};
             const dec = this._getSymbolDecimals(this.currentSymbol);
             const px = (Number(initialPrice) > 0)
                 ? (this._roundTargetPrice(Number(initialPrice), this.currentSymbol) || Number(Number(initialPrice).toFixed(dec)))
@@ -12038,13 +12055,32 @@
                 return;
             }
             const spec = this._getSymbolVolumeSpec(this.currentSymbol);
-            const lots = this._snapLotsToSpec(this.lots || spec.min_lot, this.currentSymbol);
+            const rawLots = (Number(ov.lots) > 0) ? Number(ov.lots) : (this.lots || spec.min_lot);
+            const lots = this._snapLotsToSpec(rawLots, this.currentSymbol);
             const sideU = String(side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
             const kind = this._resolveDraftOrderKind(sideU, px);
             const activeAcc = (window.TradingEngine && typeof window.TradingEngine.getActiveAccount === 'function')
                 ? window.TradingEngine.getActiveAccount(this.currentSymbol)
                 : null;
             const globalStealth = this._isGlobalStealthEnabled();
+            const normTarget = (v) => (Number(v) > 0)
+                ? (this._roundTargetPrice(Number(v), this.currentSymbol) || Number(Number(v).toFixed(dec)))
+                : 0;
+            const slVal = normTarget(ov.sl);
+            const tpVal = normTarget(ov.tp);
+            const dynRule = (ov.dynSlRule && typeof ov.dynSlRule === 'object')
+                ? { ...ov.dynSlRule, trigger_price: normTarget(ov.dynSlRule.trigger_price) || Number(ov.dynSlRule.trigger_price || 0) }
+                : null;
+
+            const prevData = this.nativeOrderLines ? this.nativeOrderLines.get('__DRAFT__') : null;
+            if (prevData) {
+                prevData.pendingTpPrice = null;
+                prevData.pendingSlPrice = null;
+                prevData.pendingDynSlPrice = null;
+                prevData.pendingTpCancel = false;
+                prevData.pendingSlCancel = false;
+                prevData.pendingDynSlCancel = false;
+            }
 
             this._draftPendingOrder = {
                 ticket: '__DRAFT__',
@@ -12056,20 +12092,24 @@
                 mt5_type: kind.kindLabel,
                 lots,
                 price: px,
-                sl: 0,
-                tp: 0,
-                hide_sl: globalStealth,
-                hide_tp: globalStealth,
+                sl: slVal,
+                tp: tpVal,
+                hide_sl: ov.hide_sl !== undefined ? Boolean(ov.hide_sl) : globalStealth,
+                hide_tp: ov.hide_tp !== undefined ? Boolean(ov.hide_tp) : globalStealth,
                 account_id: activeAcc ? (activeAcc.id || activeAcc.account_id || null) : null,
-                dynSlRule: null,
+                dynSlRule,
+                copiedFrom: ov.copiedFrom || null,
+                _editorOpts: ov.editorOpts || null,
                 _autoOpenEditor: true
             };
             this.syncNativeChartLines();
             const existingData = this.nativeOrderLines ? this.nativeOrderLines.get('__DRAFT__') : null;
             if (existingData && existingData.line) {
+                const edOpts = { ...(this._draftPendingOrder._editorOpts || {}), force: true };
                 this._draftPendingOrder._autoOpenEditor = false;
+                this._draftPendingOrder._editorOpts = null;
                 existingData.ord = this._draftPendingOrder;
-                this.openPendingOrderInlineEditor(this._draftPendingOrder, existingData, existingData.line);
+                this.openPendingOrderInlineEditor(this._draftPendingOrder, existingData, existingData.line, edOpts);
             }
         }
 

@@ -1308,17 +1308,20 @@
             const pop = document.getElementById('tv-fleet-mirror-popover');
             if (pop) pop.style.display = 'none';
 
-            ui.openDraftOrderLine(t.side, t.entry);
-            if (ui._draftPendingOrder) {
-                ui._draftPendingOrder.lots = chosenLots;
-                ui._draftPendingOrder.sl = t.sl || 0;
-                ui._draftPendingOrder.tp = t.tp || 0;
-                ui._draftPendingOrder.hide_sl = Boolean(t.hideSl);
-                ui._draftPendingOrder.hide_tp = Boolean(t.hideTp);
-                ui._draftPendingOrder.dynSlRule = t.dynRule ? { ...t.dynRule, state: 'pending_order' } : null;
-                const srcLots = Number(t.lots || 0);
-                const qtyCustom = Math.abs(Number(chosenLots) - srcLots) > 1e-6;
-                ui._draftPendingOrder.copiedFrom = {
+            const srcLots = Number(t.lots || 0);
+            const qtyCustom = Math.abs(Number(chosenLots) - srcLots) > 1e-6;
+            const stagedQtyNote = qtyCustom
+                ? `ℹ Qty custom: ${chosenLots} (Peer ${item.accountLabel}: ${srcLots})`
+                : `Same Qty (${chosenLots})`;
+
+            ui.openDraftOrderLine(t.side, t.entry, {
+                lots: chosenLots,
+                sl: t.sl || 0,
+                tp: t.tp || 0,
+                hide_sl: Boolean(t.hideSl),
+                hide_tp: Boolean(t.hideTp),
+                dynSlRule: t.dynRule ? { ...t.dynRule, state: 'pending_order' } : null,
+                copiedFrom: {
                     source_account_id: String(item.accountId),
                     source_ticket: Number(item.ticket),
                     source_symbol: String(item.symbol || ''),
@@ -1326,16 +1329,9 @@
                     target_lots: Number(chosenLots),
                     qty_custom: qtyCustom,
                     link_type: 'copied'
-                };
-                const existingData = ui.nativeOrderLines ? ui.nativeOrderLines.get('__DRAFT__') : null;
-                if (existingData) {
-                    existingData.ord = ui._draftPendingOrder;
-                    ui.openPendingOrderInlineEditor(ui._draftPendingOrder, existingData, existingData.line, {
-                        stagedQtyNote: qtyCustom ? `ℹ Qty custom: ${chosenLots} (Peer ${item.accountLabel}: ${srcLots})` : `Same Qty (${chosenLots})`
-                    });
-                }
-                ui.syncNativeChartLines();
-            }
+                },
+                editorOpts: { force: true, stagedQtyNote }
+            });
         }
 
         async recordClonedLink({ targetAccountId, targetTicket, sourceAccountId, sourceTicket, symbol, sourceSymbol, side, kind, orderType, price, lots, sourceLots, targetLots, qtyCustom, sl, tp, hideSl, hideTp, dynSlRule, linkType = 'copied' }) {
