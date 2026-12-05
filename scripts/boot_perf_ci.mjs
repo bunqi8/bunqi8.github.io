@@ -168,7 +168,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
   if (!adverseMode) {
     // Verify post-chart lazy BottomDock + TVBrokerPanel mount, tab switching, strip height, and strategy detach/redock
     await page.waitForFunction(() => Boolean(window.TVBottomDock && window.TVBrokerPanel && window.__tvBottomDockActive), null, { timeout: 8000 });
-    const dockCheck = await page.evaluate(() => {
+    const dockCheck = await page.evaluate(async () => {
       const dock = window.TVBottomDock;
       const rootEl = document.getElementById('tv-bottom-dock');
       const stripEl = document.getElementById('tv-dock-strip');
@@ -233,10 +233,23 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
           const dynModeOpts = Array.from(document.querySelector('.tv-bp-ed-dynmode')?.options || []).map((o) => o.value);
           const dynHasPresets = dynModeOpts.includes('specific_price:last_candle_close') && dynModeOpts.includes('specific_price:custom');
           const chartSyncedDyn = window.TradeUIInstance?._pendingTargetConfirm?.actionType === 'modify_dyn_sl';
+          const saveBtn = document.querySelector('.tv-bp-ed-save');
+          if (saveBtn) saveBtn.click();
+          await new Promise((r) => setTimeout(r, 50));
+          const savedRow = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`);
+          const tpShownAfterSave = Boolean(savedRow && savedRow.textContent.includes('5,100'));
+          let hoverFocused = false;
+          if (savedRow && window.TradeUIInstance) {
+            savedRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+            const hoveredIn = String(window.TradeUIInstance._hoveredOrderTicket) === String(paperPos.ticket);
+            savedRow.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+            const hoveredOut = window.TradeUIInstance._hoveredOrderTicket == null;
+            hoverFocused = hoveredIn && hoveredOut;
+          }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
           const hasInlineConfirm = Boolean(document.querySelector('.tv-bp-pos-close-confirm'));
-          inlineUiWorks = Boolean(editRow) && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && hasInlineConfirm && !confirmCalled;
+          inlineUiWorks = Boolean(editRow) && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && tpShownAfterSave && hoverFocused && hasInlineConfirm && !confirmCalled;
         }
       } finally {
         window.confirm = origConfirm;

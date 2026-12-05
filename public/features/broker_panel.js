@@ -370,12 +370,51 @@
             return null;
         }
 
-        getStealthRule(item) {
+        getStealthRule(item, fallbackAccId = null) {
+            if (!item || item.ticket == null) return null;
+            const accId = item.account_id || fallbackAccId || null;
             const ui = window.TradeUIInstance;
             if (ui && typeof ui._getStealthRuleForPos === 'function') {
-                try { return ui._getStealthRuleForPos(item); } catch (_) {}
+                try {
+                    const r = ui._getStealthRuleForPos(accId && !item.account_id ? { ...item, account_id: accId } : item);
+                    if (r) return r;
+                } catch (_) {}
+            }
+            if (window.MT5API && typeof window.MT5API.getStealthTarget === 'function') {
+                try { return window.MT5API.getStealthTarget(item.ticket, accId); } catch (_) {}
             }
             return null;
+        }
+
+        getEffectiveTarget(item, field, accId = null) {
+            if (!item) return { price: 0, stealth: false };
+            const st = this.getStealthRule(item, accId);
+            if (field === 'tp') {
+                if (st && st.hide_tp && Number(st.tp) > 0) return { price: Number(st.tp), stealth: true };
+                const raw = Number(item.tp || item.virtual_tp || item.hidden_tp || (st && Number(st.tp) > 0 ? st.tp : 0) || 0);
+                return { price: raw, stealth: Boolean(item.hide_tp || (st && st.hide_tp)) };
+            }
+            if (st && st.hide_sl && Number(st.sl) > 0) return { price: Number(st.sl), stealth: true };
+            const raw = Number(item.sl || item.virtual_sl || item.hidden_sl || (st && Number(st.sl) > 0 ? st.sl : 0) || 0);
+            return { price: raw, stealth: Boolean(item.hide_sl || (st && st.hide_sl)) };
+        }
+
+        setChartHoverTicket(ticketOrNull, itemSym = null, isInspectingOther = false) {
+            const ui = window.TradeUIInstance;
+            if (!ui) return;
+            if (ticketOrNull != null) {
+                if (isInspectingOther) return;
+                if (itemSym && ui.currentSymbol && cleanSymName(itemSym) !== cleanSymName(ui.currentSymbol)) return;
+            }
+            const parsed = ticketOrNull == null ? null : ((Number.isFinite(Number(ticketOrNull)) && String(Number(ticketOrNull)) === String(ticketOrNull)) ? Number(ticketOrNull) : ticketOrNull);
+            const iframeDoc = typeof ui._resolveIframeDoc === 'function' ? ui._resolveIframeDoc(null) : (document.querySelector('iframe')?.contentDocument || null);
+            if (typeof ui._applyChartHoverState === 'function' && (ui._getChartGroupCount() > 1 || (ui.nativeOrderLines && ui.nativeOrderLines.size > 0))) {
+                ui._applyChartHoverState(parsed, null, iframeDoc);
+            } else {
+                ui._hoveredOrderTicket = parsed;
+                if (typeof ui._refreshOrderGroupHighlight === 'function') ui._refreshOrderGroupHighlight(iframeDoc);
+                if (typeof ui._layoutOverlappingChartLines === 'function') ui._layoutOverlappingChartLines();
+            }
         }
 
         estimateMt5PosLivePnl(pos) {
@@ -527,15 +566,19 @@
                 tp = pending._rawTp !== undefined ? pending._rawTp : (Number(pending.nextTp || 0) > 0 ? String(pending.nextTp) : '');
                 sl = pending._rawSl !== undefined ? pending._rawSl : (Number(pending.nextSl || 0) > 0 ? String(pending.nextSl) : '');
             } else if (pending.actionType === 'modify_target' || pending.actionType === 'modify_pending_target') {
+                const effOtherTp = this.getEffectiveTarget(curItem, 'tp', curItem.account_id).price;
+                const effOtherSl = this.getEffectiveTarget(curItem, 'sl', curItem.account_id).price;
                 tp = pending.isTpEdit
                     ? (Number(pending.nextPrice || 0) > 0 ? String(pending.nextPrice) : '')
-                    : (Number(curItem.tp || 0) > 0 ? String(curItem.tp) : '');
+                    : (effOtherTp > 0 ? String(effOtherTp) : '');
                 sl = !pending.isTpEdit
                     ? (Number(pending.nextPrice || 0) > 0 ? String(pending.nextPrice) : '')
-                    : (Number(curItem.sl || 0) > 0 ? String(curItem.sl) : '');
+                    : (effOtherSl > 0 ? String(effOtherSl) : '');
             } else {
-                tp = Number(curItem.tp || 0) > 0 ? String(curItem.tp) : '';
-                sl = Number(curItem.sl || 0) > 0 ? String(curItem.sl) : '';
+                const effTp = this.getEffectiveTarget(curItem, 'tp', curItem.account_id).price;
+                const effSl = this.getEffectiveTarget(curItem, 'sl', curItem.account_id).price;
+                tp = effTp > 0 ? String(effTp) : '';
+                sl = effSl > 0 ? String(effSl) : '';
             }
 
             const dynTrigger = isDynLine
@@ -721,12 +764,18 @@
             const targetId = snap.targetAccount ? String(snap.targetAccount.id || snap.targetAccount.fy_id || '') : '';
             const symQ = this.symbolFilter.trim().toUpperCase();
             const posSig = snap.positions.map((p) => {
-                const dyn = this.getDynRule(p, targetId);
-                return `${p.ticket}:${p.tp || ''}:${p.sl || ''}:${p.lots || ''}:${dyn ? dyn.trigger_price : ''}`;
+                const accId = p.account_id ? String(p.account_id) : targetId;
+                const tpEff = this.getEffectiveTarget(p, 'tp', accId);
+                const slEff = this.getEffectiveTarget(p, 'sl', accId);
+                const dyn = this.getDynRule(p, accId);
+                return `${p.ticket}:${tpEff.price}:${tpEff.stealth ? 1 : 0}:${slEff.price}:${slEff.stealth ? 1 : 0}:${p.lots || ''}:${dyn ? `${dyn.trigger_price}:${dyn.timeframe}:${dyn.exit_mode}` : ''}`;
             }).join(',');
             const ordSig = snap.orders.map((o) => {
-                const dyn = this.getDynRule(o, targetId);
-                return `${o.ticket || o.id}:${o.price || ''}:${o.tp || ''}:${o.sl || ''}:${dyn ? dyn.trigger_price : ''}`;
+                const accId = o.account_id ? String(o.account_id) : targetId;
+                const tpEff = this.getEffectiveTarget(o, 'tp', accId);
+                const slEff = this.getEffectiveTarget(o, 'sl', accId);
+                const dyn = this.getDynRule(o, accId);
+                return `${o.ticket || o.id}:${o.price || ''}:${tpEff.price}:${tpEff.stealth ? 1 : 0}:${slEff.price}:${slEff.stealth ? 1 : 0}:${dyn ? dyn.trigger_price : ''}`;
             }).join(',');
             const accSig = snap.accounts.map((a) => `${a.id || a.fy_id}:${a.connected !== false}`).join(',');
             const histSig = activeSub === 'history' ? String(snap.history.length) : '';
@@ -1075,8 +1124,16 @@
                                 const est = brokerKey === 'mt5' ? this.estimateMt5PosLivePnl(p) : { pnl: Number(p.profit || 0), livePx: Number(p.current_price || p.open_price || 0) };
                                 const pnlCol = est.pnl >= 0 ? '#089981' : '#f23645';
                                 const accId = p.account_id ? String(p.account_id) : targetId;
-                                const tpVal = p.tp || p.virtual_tp || p.hidden_tp;
-                                const slVal = p.sl || p.virtual_sl || p.hidden_sl;
+                                const tpEff = this.getEffectiveTarget(p, 'tp', accId);
+                                const slEff = this.getEffectiveTarget(p, 'sl', accId);
+                                const tpVal = tpEff.price;
+                                const slVal = slEff.price;
+                                const tpCellHtml = tpVal > 0
+                                    ? `${fmtNum(tpVal, 3)}${tpEff.stealth ? ' <span title="Stealth Hidden TP" style="font-size:10px;">🥷</span>' : ''}`
+                                    : '—';
+                                const slCellHtml = slVal > 0
+                                    ? `${fmtNum(slVal, 3)}${slEff.stealth ? ' <span title="Stealth Hidden SL" style="font-size:10px;">🥷</span>' : ''}`
+                                    : '—';
                                 const dynRule = this.getDynRule(p, accId);
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
                                     ? ` <span class="tv-bp-pill" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
@@ -1092,13 +1149,13 @@
                                        <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Close Position" style="color:#f23645;">✕</button>`;
 
                                 return `
-                                    <tr class="tv-bp-pos-row" data-ticket="${escHtml(p.ticket)}" style="cursor:pointer;">
+                                    <tr class="tv-bp-pos-row" data-ticket="${escHtml(p.ticket)}" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;">
                                         <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span></td>
                                         <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${isBuy ? 'Long' : 'Short'}</span></td>
                                         <td style="border-bottom:1px solid ${theme.border};">${escHtml(p.lots != null ? p.lots : (p.qty || 0))}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${fmtNum(p.open_price, 3)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${tpVal ? fmtNum(tpVal, 3) : '—'}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${slVal ? fmtNum(slVal, 3) : '—'}${dynTag}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${tpCellHtml}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${slCellHtml}${dynTag}</td>
                                         <td style="border-bottom:1px solid ${theme.border};" data-live="pos-px-${escHtml(p.ticket)}">${est.livePx ? fmtNum(est.livePx, 3) : '—'}</td>
                                         <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${pnlCol};" data-live="pos-pnl-${escHtml(p.ticket)}">${fmtSignedMoney(est.pnl, snap.currencySym)}</td>
                                         <td style="border-bottom:1px solid ${theme.border};text-align:center;">${actionsHtml}</td>
@@ -1127,6 +1184,14 @@
                                 const ordType = String(o.type || o.orderType || 'PENDING').toUpperCase();
                                 const isBuy = ordType.includes('BUY');
                                 const accId = o.account_id ? String(o.account_id) : targetId;
+                                const tpEff = this.getEffectiveTarget(o, 'tp', accId);
+                                const slEff = this.getEffectiveTarget(o, 'sl', accId);
+                                const tpCellHtml = tpEff.price > 0
+                                    ? `${fmtNum(tpEff.price, 3)}${tpEff.stealth ? ' <span title="Stealth Hidden TP" style="font-size:10px;">🥷</span>' : ''}`
+                                    : '—';
+                                const slCellHtml = slEff.price > 0
+                                    ? `${fmtNum(slEff.price, 3)}${slEff.stealth ? ' <span title="Stealth Hidden SL" style="font-size:10px;">🥷</span>' : ''}`
+                                    : '—';
                                 const dynRule = this.getDynRule(o, accId);
                                 const dynTag = (dynRule && Number(dynRule.trigger_price) > 0)
                                     ? ` <span class="tv-bp-pill" style="background:rgba(139,92,246,0.14);color:#8b5cf6;">⚡ ${fmtNum(dynRule.trigger_price, 2)}</span>`
@@ -1142,13 +1207,13 @@
                                        <button type="button" class="tv-bp-icon-btn tv-bp-confirm-arm" data-confirm-key="${escHtml(rowEditKey)}" title="Cancel Order" style="color:#f23645;">✕</button>`;
 
                                 return `
-                                    <tr>
+                                    <tr class="tv-bp-ord-row" data-ticket="${escHtml(tid)}" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;">
                                         <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span></td>
                                         <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${escHtml(ordType)}</span></td>
                                         <td style="border-bottom:1px solid ${theme.border};">${escHtml(o.lots != null ? o.lots : (o.qty || 0))}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${fmtNum(o.price || o.open_price, 3)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${o.tp ? fmtNum(o.tp, 3) : '—'}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${o.sl ? fmtNum(o.sl, 3) : '—'}${dynTag}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${tpCellHtml}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${slCellHtml}${dynTag}</td>
                                         <td style="border-bottom:1px solid ${theme.border};"><span class="tv-bp-pill" style="background:rgba(41,98,255,0.1);color:${theme.accent};">${escHtml(o.status || 'Working')}</span></td>
                                         <td style="border-bottom:1px solid ${theme.border};text-align:center;">${actionsHtml}</td>
                                     </tr>
@@ -1515,7 +1580,9 @@
             const ui = window.TradeUIInstance;
             const decimals = (ui && typeof ui._getSymbolDecimals === 'function') ? ui._getSymbolDecimals(item.symbol) : 2;
             const dynRule = this.getDynRule(item, accountId);
-            const stealth = this.getStealthRule(item);
+            const stealth = this.getStealthRule(item, accountId);
+            const effTp = this.getEffectiveTarget(item, 'tp', accountId);
+            const effSl = this.getEffectiveTarget(item, 'sl', accountId);
             const fmtOpt = (v) => (Number(v) > 0 ? Number(v).toFixed(decimals) : '');
 
             this.confirmActionKey = null;
@@ -1526,10 +1593,10 @@
                 accountId: String(accountId || item.account_id || ''),
                 item,
                 decimals,
-                tp: fmtOpt(item.tp || item.virtual_tp || item.hidden_tp),
-                sl: fmtOpt(item.sl || item.virtual_sl || item.hidden_sl),
-                hideTp: Boolean(stealth ? stealth.hide_tp : item.hide_tp),
-                hideSl: Boolean(stealth ? stealth.hide_sl : item.hide_sl),
+                tp: fmtOpt(effTp.price),
+                sl: fmtOpt(effSl.price),
+                hideTp: Boolean(effTp.stealth),
+                hideSl: Boolean(effSl.stealth),
                 lots: String(item.lots || 0.01),
                 price: kind === 'order' ? fmtOpt(item.price || item.open_price) : '',
                 dynEnabled: Boolean(dynRule && Number(dynRule.trigger_price) > 0),
@@ -1594,15 +1661,19 @@
                     if (d.brokerKey === 'paper' && window.PaperTrading) {
                         window.PaperTrading.modifyPosition({ ticket: finalTicket, tp: nextTp, sl: nextSl });
                     } else if (d.brokerKey === 'mt5' && window.MT5API) {
-                        const res = await window.MT5API.modifyPosition({
-                            ticket: finalTicket,
-                            accountId: d.accountId || item.account_id,
-                            tp: nextTp,
-                            sl: d.dynEnabled ? Number(item.sl || 0) : nextSl,
-                            hideTp: d.hideTp,
-                            hideSl: d.dynEnabled ? Boolean(d.dynStealth) : d.hideSl
-                        });
-                        if (!res || res.success === false) throw new Error((res && res.error) || 'Broker rejected SL/TP');
+                        const prevTpEff = this.getEffectiveTarget(item, 'tp', d.accountId);
+                        const needBrokerModify = !d.dynEnabled || nextTp !== prevTpEff.price || Boolean(d.hideTp) !== Boolean(prevTpEff.stealth);
+                        if (needBrokerModify) {
+                            const res = await window.MT5API.modifyPosition({
+                                ticket: finalTicket,
+                                accountId: d.accountId || item.account_id,
+                                tp: nextTp,
+                                sl: d.dynEnabled ? undefined : nextSl,
+                                hideTp: d.hideTp,
+                                hideSl: d.dynEnabled ? undefined : d.hideSl
+                            });
+                            if (!res || res.success === false) throw new Error((res && res.error) || 'Broker rejected SL/TP');
+                        }
                     }
                 }
 
@@ -1628,7 +1699,7 @@
                             wickTrail: d.dynWickTrail !== false,
                             hardSlLocked: Boolean(d.dynHardSlUserEdited),
                             hideSl: Boolean(d.dynStealth),
-                            hideTp: Boolean(d.dynStealth)
+                            hideTp: Boolean(d.hideTp || d.dynStealth)
                         });
                     } else if (!d.dynEnabled && d.hadExistingDyn && typeof window.TradingEngine.deleteDynamicSlRule === 'function') {
                         await window.TradingEngine.deleteDynamicSlRule(finalTicket, accId, item.symbol);
@@ -1647,7 +1718,9 @@
                 if (d.brokerKey === 'mt5' && window.MT5API) {
                     await Promise.allSettled([
                         window.MT5API.fetchPositions(d.accountId),
-                        window.MT5API.fetchOrders(d.accountId)
+                        window.MT5API.fetchOrders(d.accountId),
+                        typeof window.MT5API.fetchStealthTargets === 'function' ? window.MT5API.fetchStealthTargets(d.accountId) : Promise.resolve(),
+                        typeof window.MT5API.fetchDynamicSlRules === 'function' ? window.MT5API.fetchDynamicSlRules(d.accountId) : Promise.resolve()
                     ]);
                 }
                 this.renderOrPatch(d.brokerKey, true);
@@ -1805,11 +1878,18 @@
                 };
             }
 
-            slot.querySelectorAll('.tv-bp-pos-row').forEach((row) => {
+            slot.querySelectorAll('.tv-bp-pos-row, .tv-bp-ord-row').forEach((row) => {
+                const tAttr = row.getAttribute('data-ticket');
+                const symAttr = row.getAttribute('data-symbol') || '';
+                row.onmouseenter = () => {
+                    this.setChartHoverTicket(tAttr, symAttr, snap.isInspectingOther);
+                };
+                row.onmouseleave = () => {
+                    this.setChartHoverTicket(null);
+                };
                 row.onclick = (e) => {
                     if (e.target && e.target.closest('button')) return;
-                    const tAttr = row.getAttribute('data-ticket');
-                    if (tAttr && ui && typeof ui.setFocusedOrderTicket === 'function') {
+                    if (tAttr && ui && typeof ui.setFocusedOrderTicket === 'function' && !snap.isInspectingOther) {
                         const num = Number(tAttr);
                         ui.setFocusedOrderTicket(Number.isFinite(num) && String(num) === tAttr ? num : tAttr);
                     }
@@ -2164,6 +2244,12 @@
             }
             if (window.MT5API && typeof window.MT5API.onOrderUpdate === 'function') {
                 window.MT5API.onOrderUpdate(() => this.scheduleRefresh('mt5'));
+            }
+            if (window.MT5API && typeof window.MT5API.onStealthUpdate === 'function') {
+                window.MT5API.onStealthUpdate(() => this.scheduleRefresh('mt5'));
+            }
+            if (window.MT5API && typeof window.MT5API.onDynamicSlUpdate === 'function') {
+                window.MT5API.onDynamicSlUpdate(() => this.scheduleRefresh('mt5'));
             }
             if (window.PaperTrading && typeof window.PaperTrading.onUpdate === 'function') {
                 window.PaperTrading.onUpdate(() => this.scheduleRefresh('paper'));
