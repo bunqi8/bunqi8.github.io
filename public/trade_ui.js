@@ -6296,7 +6296,9 @@
                             return { inPill: false, inQty: false };
                         }
                         const inPill = Number.isFinite(c.left) && Number.isFinite(c.right) && localX >= c.left && localX <= c.right;
-                        const inQty = Number.isFinite(c.bodyRight) && Number.isFinite(c.quantityRight) && localX >= c.bodyRight && localX < c.quantityRight;
+                        const inQty = Number.isFinite(c._uiQtyRight)
+                            ? (localX >= c.left && localX < c._uiQtyRight)
+                            : (Number.isFinite(c.bodyRight) && Number.isFinite(c.quantityRight) && localX >= c.bodyRight && localX < c.quantityRight);
                         return { inPill, inQty };
                     };
 
@@ -6509,7 +6511,7 @@
                     width = 1;
                     opacity = 1;
                 }
-                const visKey = `${width}:${opacity}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isPend ? 1 : 0}:${isDark ? 1 : 0}`;
+                const visKey = `${width}:${opacity}:${isHovered ? 1 : 0}:${isDragActive ? 1 : 0}:${tpNear ? 1 : 0}:${slNear ? 1 : 0}:${dynNear ? 1 : 0}:${tpNext ? 1 : 0}:${slNext ? 1 : 0}:${dynNext ? 1 : 0}:${isPend ? 1 : 0}:${isDark ? 1 : 0}`;
 
                 if (data._groupVisKey !== visKey) {
                     data._groupVisKey = visKey;

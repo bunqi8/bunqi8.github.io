@@ -481,54 +481,74 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 try {
                   let arcCount = 0;
                   let lineCount = 0;
+                  const drawnText = [];
                   const fakeCtx = {
                     save: () => {}, restore: () => {}, beginPath: () => {}, closePath: () => {},
                     moveTo: () => {}, lineTo: () => { lineCount++; }, rect: () => {}, clip: () => {},
                     fill: () => {}, stroke: () => {}, fillRect: () => {}, strokeRect: () => {},
                     arcTo: () => { arcCount++; },
+                    fillText: (t) => { drawnText.push(String(t)); },
                   };
+                  const mockMgr = { _hoveredOrderTicket: null, _pendingTargetConfirm: null, _hoveredLineAdapter: null };
                   const makeFakeRenderer = (role, hasCancel, hasClose) => ({
-                    _tvLineAdapter: { _tvCardRole: role },
-                    _cache: { left: 100, right: 220 },
+                    _tvGroupMgr: mockMgr,
+                    _tvLineAdapter: { _tvGroupTicket: 7330, _tvCardRole: role },
+                    _data: { width: 900, points: [{ x: 100, y: 100 }] },
+                    _cache: {},
                     _height: () => (role === 'main' ? 20 : 16),
                     _bodyWidth: () => 80,
-                    _quantityWidth: () => 20,
-                    _cancelButtonWidth: () => 20,
+                    _quantityWidth: () => 24,
+                    _cancelButtonWidth: () => 16,
                     _closeButtonWidth: () => 20,
+                    _getQuantity: () => '0.01',
+                    _drawLines: () => {},
+                    _drawBodyText: () => {},
+                    _drawQuantityText: () => {},
+                    _drawImpl: () => {},
+                    hitTest: () => ({ hit: true }),
                     _adapter: {
-                      getBodyBackgroundColor: () => '#fff', getBodyBorderColor: () => '#2962ff',
+                      getLineLength: () => 16,
+                      getLineLengthUnit: () => 'pixel',
+                      isOnCancelCallbackPresent: () => hasCancel,
+                      isOnCloseCallbackPresent: () => hasClose,
+                      getBodyBackgroundColor: () => '#ffffff', getBodyBorderColor: () => '#2962ff',
+                      getBodyFont: () => 'bold 11px Verdana', getQuantityFont: () => 'bold 11px Verdana',
                       getQuantityBackgroundColor: () => '#2962ff', getQuantityBorderColor: () => '#2962ff',
-                      getCancelButtonBackgroundColor: () => '#fff', getCancelButtonBorderColor: () => '#2962ff', getCancelButtonIconColor: () => '#2962ff',
-                      getCloseButtonBackgroundColor: () => '#fff', getCloseButtonBorderColor: () => '#2962ff', getCloseButtonIconColor: () => '#2962ff',
+                      getCancelButtonBackgroundColor: () => '#ffffff', getCancelButtonBorderColor: () => '#2962ff', getCancelButtonIconColor: () => '#2962ff',
+                      getCloseButtonBackgroundColor: () => '#ffffff', getCloseButtonBorderColor: () => '#2962ff', getCloseButtonIconColor: () => '#2962ff',
                       getBlocked: () => false,
                     },
-                    _drawBody: () => {},
-                    _drawQuantity: () => {},
                     ...(hasCancel ? { _drawCancelButton: () => {} } : {}),
                     ...(hasClose ? { _drawCloseButton: () => {} } : {}),
                   });
                   const mainR = makeFakeRenderer('main', false, true);
-                  const tpR = makeFakeRenderer('tp', true, false);
-                  const slR = makeFakeRenderer('sl', true, false);
+                  const ordR = makeFakeRenderer('tp', true, false);
                   hps.patchRoundedCardRenderer(mainR);
-                  hps.patchRoundedCardRenderer(tpR);
-                  hps.patchRoundedCardRenderer(slR);
-                  // Main order -> capsule uses arcTo on outer corners
-                  mainR._drawBody(fakeCtx, 100, 50);
-                  mainR._drawQuantity(fakeCtx, 180, 50);
-                  mainR._drawCloseButton(fakeCtx, 200, 50);
-                  const mainArcs = arcCount;
-                  // TP -> 45-deg chamfer uses straight lineTo (0 arcTo calls)
-                  arcCount = 0; lineCount = 0;
-                  tpR._drawBody(fakeCtx, 100, 80);
-                  tpR._drawCancelButton(fakeCtx, 200, 80);
-                  const tpOk = arcCount === 0 && lineCount > 12;
-                  // SL -> stepped corners use extra orthogonal lineTo points (more segments than chamfer, 0 arcTo calls)
-                  arcCount = 0; lineCount = 0;
-                  slR._drawBody(fakeCtx, 100, 110);
-                  slR._drawCancelButton(fakeCtx, 200, 110);
-                  const slOk = arcCount === 0 && lineCount > 20;
-                  roundedCardOk = mainR._tvPatchedRoundedCard && tpR._tvPatchedRoundedCard && slR._tvPatchedRoundedCard && mainArcs === 8 && tpOk && slOk;
+                  hps.patchRoundedCardRenderer(ordR);
+                  // Unhovered: close/cancel width is 0 (cross hidden!)
+                  const unhoveredCloseW = mainR._closeButtonWidth();
+                  const unhoveredCancelW = ordR._cancelButtonWidth();
+                  mainR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
+                  const mainUnhovW = mainR._cache.right - mainR._cache.left;
+                  const mainQtyLeftOk = mainR._cache._uiQtyRight === mainR._cache.left + 24;
+                  const mainArcsOk = arcCount > 0; // rounded rect pill
+                  lineCount = 0; arcCount = 0;
+                  ordR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
+                  const ordUnhovW = ordR._cache.right - ordR._cache.left;
+                  const ordChevronOk = arcCount >= 4 && lineCount >= 10 && drawnText.includes('0.01');
+                  // Hovered: cross button reveals!
+                  mockMgr._hoveredOrderTicket = 7330;
+                  const hoveredCloseW = mainR._closeButtonWidth();
+                  const hoveredCancelW = ordR._cancelButtonWidth();
+                  mainR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
+                  const mainHovW = mainR._cache.right - mainR._cache.left;
+                  ordR._drawImpl({ context: fakeCtx, mediaSize: { width: 900 } });
+                  const ordHovW = ordR._cache.right - ordR._cache.left;
+                  roundedCardOk = mainR._tvPatchedRoundedCard && ordR._tvPatchedRoundedCard
+                    && unhoveredCloseW === 0 && unhoveredCancelW === 0
+                    && hoveredCloseW === 20 && hoveredCancelW === 16
+                    && mainHovW === mainUnhovW + 20 && ordHovW === ordUnhovW + 16
+                    && mainQtyLeftOk && mainArcsOk && ordChevronOk;
                 } catch (_) {}
                 hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && roundedCardOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }

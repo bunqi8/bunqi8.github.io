@@ -866,106 +866,72 @@
         } catch (_) {}
     }
 
-    function resolveCardCornerSpec(r, h) {
+    function isCardHoveredForClose(r) {
+        const mgr = r && r._tvGroupMgr;
         const la = r && r._tvLineAdapter;
-        let role = la && la._tvCardRole;
-        if (!role && la) {
-            if (la._tvIsEntryLine || typeof r._drawCloseButton === 'function' || typeof r._drawReverseButton === 'function') {
-                role = 'main';
-            } else {
-                const txt = String((r._adapter && typeof r._adapter.getText === 'function' && r._adapter.getText()) || '').toUpperCase();
-                if (txt.includes('SL') || txt.includes('DYN')) role = 'sl';
-                else if (txt.includes('TP')) role = 'tp';
-            }
-        }
-        if (role === 'tp') {
-            return { style: 'chamfer', size: Math.min(5, Math.max(3.5, Math.floor((h - 2) * 0.3))) };
-        }
-        if (role === 'sl') {
-            return { style: 'stepped', size: Math.min(4, Math.max(2.5, Math.floor(h * 0.2))) };
-        }
-        return { style: 'capsule', size: Math.max(4, Math.floor((h - 1) / 2)) };
+        if (!mgr || !la) return false;
+        const t = la._tvGroupTicket;
+        if (String(t) === '__DRAFT__') return true;
+        if (mgr._hoveredOrderTicket != null && String(mgr._hoveredOrderTicket) === String(t)) return true;
+        if (mgr._pendingTargetConfirm && String(mgr._pendingTargetConfirm.ticket) === String(t)) return true;
+        if (mgr._hoveredLineAdapter === la) return true;
+        return false;
     }
 
-    function buildStyledCardPath(ctx, x, y, w, h, style, radii) {
+    function computeOrderLineLoc(adapter, availW, totalW) {
+        const rem = availW - totalW;
+        const unit = adapter && typeof adapter.getLineLengthUnit === 'function' ? adapter.getLineLengthUnit() : 'pixel';
+        const len = adapter && typeof adapter.getLineLength === 'function' ? Number(adapter.getLineLength()) : 16;
+        if (unit === 'percentage') {
+            const dist = Math.max((len / 100) * availW, 1);
+            const right = Math.round(availW - Math.min(rem, dist));
+            return { left: right - totalW, right };
+        }
+        if (len < 0) {
+            const left = Math.round(Math.min(rem, -len));
+            return { left, right: left + totalW };
+        }
+        const right = Math.round(availW - Math.min(rem, len));
+        return { left: right - totalW, right };
+    }
+
+    function buildRoundRectPath(ctx, x, y, w, h, radii) {
         const [tl, tr, br, bl] = radii;
         ctx.beginPath();
         ctx.moveTo(x + tl, y);
         ctx.lineTo(x + w - tr, y);
-        if (tr > 0) {
-            if (style === 'chamfer') ctx.lineTo(x + w, y + tr);
-            else if (style === 'stepped') { ctx.lineTo(x + w - tr, y + tr); ctx.lineTo(x + w, y + tr); }
-            else ctx.arcTo(x + w, y, x + w, y + tr, tr);
-        } else {
-            ctx.lineTo(x + w, y);
-        }
+        if (tr > 0) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+        else ctx.lineTo(x + w, y);
         ctx.lineTo(x + w, y + h - br);
-        if (br > 0) {
-            if (style === 'chamfer') ctx.lineTo(x + w - br, y + h);
-            else if (style === 'stepped') { ctx.lineTo(x + w - br, y + h - br); ctx.lineTo(x + w - br, y + h); }
-            else ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
-        } else {
-            ctx.lineTo(x + w, y + h);
-        }
+        if (br > 0) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+        else ctx.lineTo(x + w, y + h);
         ctx.lineTo(x + bl, y + h);
-        if (bl > 0) {
-            if (style === 'chamfer') ctx.lineTo(x, y + h - bl);
-            else if (style === 'stepped') { ctx.lineTo(x + bl, y + h - bl); ctx.lineTo(x, y + h - bl); }
-            else ctx.arcTo(x, y + h, x, y + h - bl, bl);
-        } else {
-            ctx.lineTo(x, y + h);
-        }
+        if (bl > 0) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+        else ctx.lineTo(x, y + h);
         ctx.lineTo(x, y + tl);
-        if (tl > 0) {
-            if (style === 'chamfer') ctx.lineTo(x + tl, y);
-            else if (style === 'stepped') { ctx.lineTo(x + tl, y + tl); ctx.lineTo(x + tl, y); }
-            else ctx.arcTo(x, y, x + tl, y, tl);
-        } else {
-            ctx.lineTo(x, y);
-        }
+        if (tl > 0) ctx.arcTo(x, y, x + tl, y, tl);
+        else ctx.lineTo(x, y);
         ctx.closePath();
     }
 
-    function drawRoundedSegmentBox(r, ctx, x, y, w, h, fill, stroke, blocked) {
-        if (!(w > 1 && h > 1)) return;
-        const c = (r && r._cache) || {};
-        const isFirst = !Number.isFinite(c.left) || Math.abs(x - c.left) <= 1;
-        const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
-        const { style, size: rad } = resolveCardCornerSpec(r, h);
-        const tl = isFirst ? rad : 0;
-        const bl = isFirst ? rad : 0;
-        const tr = isLast ? rad : 0;
-        const br = isLast ? rad : 0;
-        const bx = x + (isFirst ? 0.5 : 0);
-        const by = y + 0.5;
-        const bw = w - (isFirst ? 0.5 : 0) - (isLast ? 0.5 : 0);
-        const bh = h - 1;
-        ctx.save();
-        if (fill) {
-            ctx.fillStyle = fill;
-            buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
-            ctx.fill();
+    function buildChevronTagPath(ctx, x, y, w, h, rad, tipW) {
+        const r = Math.min(rad, Math.floor(h / 2));
+        const tw = tipW > 0 ? Math.min(tipW, Math.max(4, Math.floor(w * 0.25))) : 0;
+        const midY = y + h / 2;
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - tw, y);
+        if (tw > 0) {
+            ctx.lineTo(x + w, midY);
+            ctx.lineTo(x + w - tw, y + h);
+        } else {
+            ctx.lineTo(x + w, y + h);
         }
-        if (blocked) {
-            ctx.fillStyle = 'rgba(140, 140, 140, 0.75)';
-            buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
-            ctx.fill();
-        }
-        if (stroke) {
-            ctx.strokeStyle = stroke;
-            ctx.lineWidth = 1;
-            if (isFirst) {
-                buildStyledCardPath(ctx, bx, by, bw, bh, style, [tl, tr, br, bl]);
-                ctx.stroke();
-            } else {
-                ctx.beginPath();
-                ctx.rect(x, y - 0.5, w + 1, h + 1);
-                ctx.clip();
-                buildStyledCardPath(ctx, x - 0.5, by, w, bh, style, [0, tr, br, 0]);
-                ctx.stroke();
-            }
-        }
-        ctx.restore();
+        ctx.lineTo(x + r, y + h);
+        ctx.arcTo(x, y + h, x, y + h - r, r);
+        ctx.lineTo(x, y + r);
+        ctx.arcTo(x, y, x + r, y, r);
+        ctx.closePath();
     }
 
     function drawCrossIcon(ctx, x, y, w, h, color) {
@@ -987,51 +953,232 @@
     function patchRoundedCardRenderer(r) {
         if (!r || r._tvPatchedRoundedCard) return false;
         r._tvPatchedRoundedCard = true;
-        if (typeof r._drawBody === 'function') {
-            r._drawBody = function (ctx, x, y) {
-                const a = this._adapter;
-                drawRoundedSegmentBox(this, ctx, x, y, this._bodyWidth(ctx), this._height(), a.getBodyBackgroundColor(), a.getBodyBorderColor(), false);
+        r._tvSs2Layout = true;
+        const isOrder = typeof r._drawCancelButton === 'function';
+        if (typeof r._cancelButtonWidth === 'function' && !r._tvOrigCancelWidth) {
+            r._tvOrigCancelWidth = r._cancelButtonWidth;
+            r._cancelButtonWidth = function () {
+                if (!this._adapter?.isOnCancelCallbackPresent?.()) return 0;
+                return isCardHoveredForClose(this) ? this._tvOrigCancelWidth.apply(this, arguments) : 0;
             };
         }
-        if (typeof r._drawQuantity === 'function') {
-            r._drawQuantity = function (ctx, x, y) {
-                const a = this._adapter;
-                drawRoundedSegmentBox(this, ctx, x, y, this._quantityWidth(ctx), this._height(), a.getQuantityBackgroundColor(), a.getQuantityBorderColor(), false);
+        if (typeof r._closeButtonWidth === 'function' && !r._tvOrigCloseWidth) {
+            r._tvOrigCloseWidth = r._closeButtonWidth;
+            r._closeButtonWidth = function () {
+                if (!this._adapter?.isOnCloseCallbackPresent?.()) return 0;
+                return isCardHoveredForClose(this) ? this._tvOrigCloseWidth.apply(this, arguments) : 0;
             };
         }
-        if (typeof r._drawCancelButton === 'function') {
-            r._drawCancelButton = function (ctx, x, y) {
-                const a = this._adapter;
-                const w = this._cancelButtonWidth();
+        if (isOrder && typeof r._bodyWidth === 'function' && !r._tvOrigSs2BodyWidth) {
+            r._tvOrigSs2BodyWidth = r._bodyWidth;
+            r._bodyWidth = function (ctx) {
+                const base = this._tvOrigSs2BodyWidth.call(this, ctx);
+                return base > 0 ? base + 5 : 0;
+            };
+        }
+        if (typeof r._drawImpl === 'function' && !r._tvOrigDrawImpl) {
+            r._tvOrigDrawImpl = r._drawImpl;
+            r._drawImpl = function (target) {
+                if (!this._data || !this._data.points || this._data.points.length < 1) return;
+                const ctx = target.context;
+                const availW = (target.mediaSize && Number.isFinite(target.mediaSize.width))
+                    ? target.mediaSize.width
+                    : Number(this._data.width || 0);
+                if (!(availW > 0)) return;
+                const la = this._adapter;
                 const h = this._height();
-                const blocked = Boolean(a.getBlocked && a.getBlocked());
-                drawRoundedSegmentBox(this, ctx, x, y, w, h, a.getCancelButtonBackgroundColor(), a.getCancelButtonBorderColor(), blocked);
-                drawCrossIcon(ctx, x, y, w, h, a.getCancelButtonIconColor());
+                const qtyW = this._quantityWidth(ctx);
+                const bodyW = this._bodyWidth(ctx);
+                const revW = (typeof this._reverseButtonWidth === 'function') ? this._reverseButtonWidth(ctx) : 0;
+                const closeW = isOrder ? this._cancelButtonWidth() : this._closeButtonWidth();
+                const totalW = qtyW + bodyW + revW + closeW;
+                if (!(totalW > 0)) return;
+                const { left, right } = computeOrderLineLoc(la, availW, totalW);
+                const centerY = Math.round(this._data.points[0].y);
+                const top = Math.round(centerY - (h + 1) / 2);
+                const rad = Math.min(4, Math.floor((h - 1) / 2));
+                const tipW = isOrder ? Math.min(6, Math.max(4, Math.round(h * 0.34))) : 0;
+                this._tvSs2TipW = tipW;
+
+                // Keep _cache.left/_cache.right exact for chart layout + populate mapped hitTest offsets
+                this._cache.left = left;
+                this._cache.right = right;
+                this._cache.top = top;
+                this._cache.bottom = top + h;
+                this._cache._uiQtyLeft = left;
+                this._cache._uiQtyRight = left + qtyW;
+                this._cache._uiBodyRight = left + qtyW + bodyW;
+                this._cache._uiBodyW = bodyW;
+                this._cache._uiQtyW = qtyW;
+                this._cache._uiHasClose = closeW > 0;
+                this._cache.bodyRight = left + bodyW;
+                this._cache.quantityRight = left + bodyW + qtyW;
+                this._cache.reverseButtonRight = left + bodyW + qtyW + revW;
+
+                this._drawLines(ctx, left, right, centerY, availW);
+
+                const xQty = left;
+                const xBody = left + qtyW;
+                const xRev = left + qtyW + bodyW;
+                const xClose = xRev + revW;
+
+                if (isOrder) {
+                    const bx = left + 0.5;
+                    const by = top + 0.5;
+                    const bw = totalW - 1;
+                    const bh = h - 1;
+                    const borderColor = la.getBodyBorderColor();
+                    const bodyBg = la.getBodyBackgroundColor();
+                    const isDraftMktOrDisc = Boolean(
+                        this._tvLineAdapter &&
+                        this._tvLineAdapter._tvGroupTicket === '__DRAFT__' &&
+                        la.getQuantityBackgroundColor() &&
+                        la.getBodyBackgroundColor() !== '#ffffff' &&
+                        la.getBodyBackgroundColor() !== '#1e222d'
+                    );
+                    ctx.save();
+                    buildChevronTagPath(ctx, bx, by, bw, bh, rad, tipW);
+                    ctx.fillStyle = bodyBg;
+                    ctx.fill();
+                    if (qtyW > 0) {
+                        if (isDraftMktOrDisc) {
+                            ctx.save();
+                            buildChevronTagPath(ctx, bx, by, bw, bh, rad, tipW);
+                            ctx.clip();
+                            ctx.fillStyle = la.getQuantityBackgroundColor();
+                            ctx.fillRect(bx, by, qtyW - 0.5, bh);
+                            ctx.restore();
+                            this._drawQuantityText(ctx, xQty, top);
+                        } else {
+                            // Draw Qty using crisp accent text & soft hairline divider matching ss2
+                            ctx.save();
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.font = la.getQuantityFont();
+                            ctx.fillStyle = borderColor;
+                            ctx.fillText(String(this._getQuantity()), xQty + qtyW / 2, top + h / 2);
+                            ctx.restore();
+                        }
+                        if (bodyW > 0) {
+                            ctx.save();
+                            ctx.strokeStyle = borderColor;
+                            ctx.globalAlpha = 0.32;
+                            ctx.lineWidth = 1;
+                            ctx.beginPath();
+                            ctx.moveTo(xBody + 0.5, top + 4);
+                            ctx.lineTo(xBody + 0.5, top + h - 4);
+                            ctx.stroke();
+                            ctx.restore();
+                        }
+                    }
+                    if (bodyW > 0) {
+                        this._drawBodyText(ctx, xBody - 3 - Math.round(tipW / 2), top);
+                    }
+                    if (closeW > 0) {
+                        ctx.save();
+                        ctx.strokeStyle = borderColor;
+                        ctx.globalAlpha = 0.28;
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(xClose + 0.5, top + 3);
+                        ctx.lineTo(xClose + 0.5, top + h - 3);
+                        ctx.stroke();
+                        ctx.restore();
+                        drawCrossIcon(ctx, xClose - Math.round(tipW * 0.2), top, closeW, h, la.getCancelButtonIconColor());
+                        if (la.getBlocked && la.getBlocked()) {
+                            ctx.save();
+                            buildChevronTagPath(ctx, bx, by, bw, bh, rad, tipW);
+                            ctx.clip();
+                            ctx.fillStyle = 'rgba(140, 140, 140, 0.75)';
+                            ctx.fillRect(xClose, by, closeW, bh);
+                            ctx.restore();
+                        }
+                    }
+                    buildChevronTagPath(ctx, bx, by, bw, bh, rad, tipW);
+                    ctx.strokeStyle = borderColor;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.restore();
+                } else {
+                    const bx = left + 0.5;
+                    const by = top + 0.5;
+                    const bw = totalW - 1;
+                    const bh = h - 1;
+                    const borderColor = la.getBodyBorderColor();
+                    ctx.save();
+                    buildRoundRectPath(ctx, bx, by, bw, bh, [rad, rad, rad, rad]);
+                    ctx.fillStyle = la.getBodyBackgroundColor();
+                    ctx.fill();
+                    if (qtyW > 0) {
+                        ctx.save();
+                        buildRoundRectPath(ctx, bx, by, bw, bh, [rad, rad, rad, rad]);
+                        ctx.clip();
+                        ctx.fillStyle = la.getQuantityBackgroundColor();
+                        ctx.fillRect(bx, by, qtyW - 0.5, bh);
+                        ctx.restore();
+                        this._drawQuantityText(ctx, xQty, top);
+                    }
+                    if (bodyW > 0) {
+                        this._drawBodyText(ctx, xBody, top);
+                    }
+                    if (revW > 0 && typeof this._drawReverseButton === 'function') {
+                        ctx.save();
+                        buildRoundRectPath(ctx, bx, by, bw, bh, [rad, rad, rad, rad]);
+                        ctx.clip();
+                        this._drawReverseButton(ctx, xRev, top);
+                        ctx.restore();
+                    }
+                    if (closeW > 0) {
+                        ctx.save();
+                        ctx.strokeStyle = borderColor;
+                        ctx.globalAlpha = 0.3;
+                        ctx.lineWidth = 1;
+                        ctx.beginPath();
+                        ctx.moveTo(xClose + 0.5, top + 3);
+                        ctx.lineTo(xClose + 0.5, top + h - 3);
+                        ctx.stroke();
+                        ctx.restore();
+                        drawCrossIcon(ctx, xClose, top, closeW, h, la.getCloseButtonIconColor());
+                        if (la._blocked) {
+                            ctx.save();
+                            buildRoundRectPath(ctx, bx, by, bw, bh, [rad, rad, rad, rad]);
+                            ctx.clip();
+                            ctx.fillStyle = 'rgba(140, 140, 140, 0.75)';
+                            ctx.fillRect(xClose, by, closeW, bh);
+                            ctx.restore();
+                        }
+                    }
+                    buildRoundRectPath(ctx, bx, by, bw, bh, [rad, rad, rad, rad]);
+                    ctx.strokeStyle = borderColor;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    ctx.restore();
+                }
             };
         }
-        if (typeof r._drawCloseButton === 'function') {
-            r._drawCloseButton = function (ctx, x, y) {
-                const a = this._adapter;
-                const w = this._closeButtonWidth();
-                const h = this._height();
-                drawRoundedSegmentBox(this, ctx, x, y, w, h, a.getCloseButtonBackgroundColor(), a.getCloseButtonBorderColor(), Boolean(a._blocked));
-                drawCrossIcon(ctx, x, y, w, h, a.getCloseButtonIconColor());
-            };
-        }
-        if (typeof r._drawReverseButton === 'function') {
-            const origRev = r._drawReverseButton;
-            r._drawReverseButton = function (ctx, x, y) {
-                const w = this._reverseButtonWidth(ctx);
-                const h = this._height();
-                const c = this._cache || {};
-                const isLast = !Number.isFinite(c.right) || Math.abs((x + w) - c.right) <= 1;
-                const { style, size: rad } = resolveCardCornerSpec(this, h);
-                ctx.save();
-                buildStyledCardPath(ctx, x, y + 0.5, w - (isLast ? 0.5 : 0), h - 1, style, [0, isLast ? rad : 0, isLast ? rad : 0, 0]);
-                ctx.clip();
-                origRev.call(this, ctx, x, y);
-                ctx.restore();
-                drawRoundedSegmentBox(this, ctx, x, y, w, h, null, this._adapter.getReverseButtonBorderColor(), false);
+        if (typeof r.hitTest === 'function' && !r._tvSs2HitPatched) {
+            const origHit = r.hitTest;
+            r._tvSs2HitPatched = true;
+            r.hitTest = function (pt) {
+                const c = this._cache;
+                if (!c || !pt || !Number.isFinite(c._uiQtyRight) || !Number.isFinite(c._uiBodyRight)) {
+                    return origHit.apply(this, arguments);
+                }
+                if (pt.y < c.top || pt.y > c.bottom || pt.x < c.left || pt.x > c.right) {
+                    return null;
+                }
+                if (pt.x < c._uiQtyRight) {
+                    const mapped = { x: c.bodyRight + (pt.x - c.left), y: pt.y };
+                    return origHit.call(this, mapped);
+                }
+                if (pt.x < c._uiBodyRight) {
+                    const mapped = { x: c.left + (pt.x - c._uiQtyRight), y: pt.y };
+                    return origHit.call(this, mapped);
+                }
+                if (!c._uiHasClose && pt.x >= c.reverseButtonRight) {
+                    return null;
+                }
+                return origHit.call(this, pt);
             };
         }
         return true;
@@ -1049,5 +1196,6 @@
         renderOrderGroupBrackets,
         computeExpandedPriceRange,
         patchRoundedCardRenderer,
+        isCardHoveredForClose,
     };
 })();
