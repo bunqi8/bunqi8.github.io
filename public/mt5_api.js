@@ -151,9 +151,10 @@
             this._bootedAt = Date.now();
             this._lastVisibleTs = Date.now();
 
-            // Auto-sync accounts periodically across all enabled bridges
+            // Auto-sync accounts after synchronous module initialization settles
             this.syncTimer = null;
-            this.initAutoSync();
+            this._deferredPreloadsDone = false;
+            setTimeout(() => this.initAutoSync(), 0);
 
             // Self-Healing 24/7 Watchdog: Heartbeat, zombie socket detector, and un-killable connection guardian
             this._selfHealingTimer = null;
@@ -304,19 +305,6 @@
 
             // Immediately kick off asynchronous decryption of encrypted secrets in background
             this.decryptConfigSecrets();
-
-            // Instantly restore cached accounts on page load for 0ms exchange rendering
-            try {
-                const rawAccs = localStorage.getItem('mt5_accounts_cache');
-                if (rawAccs) {
-                    const parsed = JSON.parse(rawAccs);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        this.accounts = parsed;
-                        const active = parsed.find(a => a.is_active);
-                        if (active && !this.activeAccountId) this.activeAccountId = active.id;
-                    }
-                }
-            } catch (_) {}
         }
 
         async decryptConfigSecrets() {
@@ -2026,16 +2014,32 @@
                 this.refreshActiveChart();
             }
 
-            // Preload full symbol catalog into memory once connected for 0ms instant search
-            if (!this._allSymbols && !this._loadingSymbolsPromise && anyOnline) {
-                this.loadAllSymbolsCache();
-            }
-
-            // Preload symbols & history across all accounts for 0ms instant details
-            this.preloadAllAccountsData();
-
-            // Auto-heal accounts that have local browser vault password but missing Bridge DPAPI (after broker verification)
-            this.checkAndAutoHealLocalVaults().catch(() => {});
+            // Defer heavy catalog preloads & vault auto-heal until chart is interactive (or 6s fallback)
+            const scheduleHeavyPreloads = () => {
+                if (this._deferredPreloadsScheduled) return;
+                this._deferredPreloadsScheduled = true;
+                const runHeavy = () => {
+                    if (this._deferredPreloadsDone) return;
+                    this._deferredPreloadsDone = true;
+                    if (!this._allSymbols && !this._loadingSymbolsPromise && this.isConnected) {
+                        this.loadAllSymbolsCache();
+                    }
+                    this.preloadAllAccountsData();
+                    this.checkAndAutoHealLocalVaults().catch(() => {});
+                };
+                if (typeof window !== 'undefined' && window.__tvChartReady) {
+                    setTimeout(runHeavy, 300);
+                } else {
+                    const fallbackTimer = setTimeout(runHeavy, 6000);
+                    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+                        window.addEventListener('tv_chart_ready', () => {
+                            clearTimeout(fallbackTimer);
+                            setTimeout(runHeavy, 300);
+                        }, { once: true });
+                    }
+                }
+            };
+            if (anyOnline) scheduleHeavyPreloads();
 
             // Sync positions immediately from matched active account cache before network fetch resolves
             const curActiveSync = this.getActiveAccount();
@@ -2543,7 +2547,8 @@
                 const accId = String(acc.id);
                 const cached = this._accountSymbolsCache && this._accountSymbolsCache.get(accId);
                 if (!cached || cached.length <= 2) {
-                    this.getSymbolsForAccount(accId).catch(() => {});
+                    await this.getSymbolsForAccount(accId).catch(() => {});
+                    await new Promise(r => setTimeout(r, 150));
                 }
             }
         }

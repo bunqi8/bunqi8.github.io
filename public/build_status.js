@@ -334,7 +334,9 @@
         init() {
             const boot = () => {
                 this.mount();
-                this.refresh({ checkRemote: true, force: true });
+                setTimeout(() => {
+                    this.refresh({ checkRemote: true, force: false });
+                }, 3500);
             };
             if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', boot);

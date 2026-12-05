@@ -108,6 +108,14 @@ const TRANSIENT_TRADING_TOOL_TYPES = new Set([
 /** Strips ephemeral broker position/order lines from saved chart layouts so ghost "position | 0" lines never accumulate across reloads. */
 function stripTransientTradingPrimitives(rawContent) {
     if (!rawContent) return { content: rawContent, changed: false };
+    if (
+        typeof rawContent === 'string' &&
+        !rawContent.includes('LineToolPosition') &&
+        !rawContent.includes('LineToolOrder') &&
+        !rawContent.includes('LineToolExecution')
+    ) {
+        return { content: rawContent, changed: false };
+    }
     try {
         const wasString = typeof rawContent === 'string';
         const parsed = wasString ? JSON.parse(rawContent) : rawContent;
@@ -648,6 +656,11 @@ function bootWidget() {
         const finishReadySync = () => {
             if (window.__tvChartReady) return;
             window.__tvChartReady = true;
+            try {
+                const bootMs = window.__tvBootStartTs ? Math.round(performance.now() - window.__tvBootStartTs) : 0;
+                console.log(`[Boot] Chart ready & fluid in ${bootMs}ms.`);
+            } catch (_) {}
+            try { window.dispatchEvent(new Event('tv_chart_ready')); } catch (_) {}
             updateUrl();
             if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
                 try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
@@ -773,7 +786,9 @@ function bootWidget() {
         ]);
 
         const bootWhenReady = async () => {
-            console.log("Waiting for DuckDB-WASM and SyncManager...");
+            const bootT0 = performance.now();
+            window.__tvBootStartTs = bootT0;
+            console.log("[Boot] Scripts evaluated; waiting for DuckDB-WASM and SyncManager (up to 2500ms)...");
 
             const waits = [];
             if (!window.db) {
@@ -785,6 +800,7 @@ function bootWidget() {
             if (waits.length > 0) {
                 await withTimeout(Promise.all(waits), 2500);
             }
+            console.log(`[Boot] Data gate settled in ${Math.round(performance.now() - bootT0)}ms; initializing chart widget...`);
 
             const dfReady = await ensureDatafeedReady();
             if (!dfReady) {

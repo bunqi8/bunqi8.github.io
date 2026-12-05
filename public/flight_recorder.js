@@ -52,24 +52,20 @@
             this.inspectorModal = null;
             this.autopsyModal = null;
 
-            // Initialize IndexedDB in background
-            this.initIndexedDB();
-
-            // Intercept console & window errors
+            // Intercept console & window errors immediately at boot
             this.installErrorInterceptors();
-
-            // Check for previous session crash before overwriting session
-            this.checkPreviousSessionCrash();
-
-            // Register current session
-            this.registerSessionStart();
-
-            // Start heartbeat and hourly auto-downloader
-            this.startHeartbeat();
-            this.startHourlyDownloader();
 
             // Register orderly shutdown listeners
             this.installShutdownHandlers();
+
+            // Defer heavy localStorage/IndexedDB crash autopsy & heartbeat past critical chart boot
+            setTimeout(() => {
+                this.initIndexedDB();
+                this.checkPreviousSessionCrash();
+                this.registerSessionStart();
+                this.startHeartbeat();
+                this.startHourlyDownloader();
+            }, 800);
 
             // Mount HUD once DOM is ready
             this.initHUD();
