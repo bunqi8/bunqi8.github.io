@@ -195,6 +195,56 @@
         state.animRaf = requestAnimationFrame(step);
     }
 
+    function hasActiveInteractionLock(ui) {
+        if (!ui) return false;
+        return Boolean(
+            ui._isDraggingTargetLine
+            || ui._mouseIsDownInChart
+            || (ui._posDragSession && ui._posDragSession.activated)
+            || ui._pendingTargetConfirm
+        );
+    }
+
+    function isInOrderCorridor(ui, ticket, localX, localY) {
+        if (!ui || ticket == null || typeof ui._getAllChartGroupEntries !== 'function' || typeof ui._getLineCanvasHitMetrics !== 'function') {
+            return false;
+        }
+        const found = ui._getAllChartGroupEntries().find(([t]) => String(t) === String(ticket));
+        const data = found && found[1];
+        if (!data || data.destroyed) return false;
+        const isLeft = Boolean(data.isPendingOrderData);
+        const adapters = [data.posLine, data.line, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine, data.tpArmLine, data.slArmLine];
+        let minTop = Infinity;
+        let maxBottom = -Infinity;
+        let minLeft = Infinity;
+        let maxRight = -Infinity;
+        let paneW = 0;
+        let count = 0;
+
+        for (const a of adapters) {
+            if (!a) continue;
+            const m = ui._getLineCanvasHitMetrics(a);
+            const c = m && m.cache;
+            if (!c || !Number.isFinite(c.top) || !Number.isFinite(c.bottom) || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
+            count++;
+            if (c.top < minTop) minTop = c.top;
+            if (c.bottom > maxBottom) maxBottom = c.bottom;
+            if (c.left < minLeft) minLeft = c.left;
+            if (c.right > maxRight) maxRight = c.right;
+            if (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width())) {
+                paneW = Math.max(paneW, Number(m.pane.width()));
+            }
+        }
+        if (count === 0) return false;
+        if (!(paneW > 0)) paneW = Math.max(820, maxRight + 32);
+
+        const padX = 40;
+        const padY = 34;
+        const corrLeft = isLeft ? 0 : Math.max(0, minLeft - padX);
+        const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : paneW;
+        return localX >= corrLeft && localX <= corrRight && localY >= (minTop - padY) && localY <= (maxBottom + padY);
+    }
+
     function sync(ui, ticketOrNull, hoverOrigRect) {
         if (!ui) return;
         const st = ui._hoverScaleState;
@@ -206,6 +256,7 @@
         if (!psCtx) return;
 
         if (ticketOrNull == null) {
+            if (hasActiveInteractionLock(ui)) return;
             if (!ui._hoverScaleState || !ui._hoverScaleState.isExpanded || ui._hoverScaleState.userModifiedScale) {
                 cancel(ui);
                 ui._hoverScaleState = null;
@@ -223,6 +274,7 @@
             return;
         }
 
+        if (ui._isDraggingTargetLine || (ui._posDragSession && ui._posDragSession.activated)) return;
         if (ui._hoverScaleState && ui._hoverScaleState.userModifiedScale) return;
         if (!ui._hoverScaleState) {
             const cur = psCtx.psApi.getVisiblePriceRange();
@@ -299,11 +351,252 @@
         }
     }
 
+    function setCardSqueezeTier(ui, adapter, tier) {
+        if (!adapter) return false;
+        const nextTier = Math.max(0, Math.min(2, Number(tier) || 0));
+        const curTier = Number(adapter._tvSqueezeTier || 0);
+        if (!adapter._tvCompactTarget && adapter._tvOrigBodyFont === undefined) {
+            try {
+                adapter._tvOrigBodyFont = typeof adapter.getBodyFont === 'function' ? (adapter.getBodyFont() || 'bold 11px Verdana') : 'bold 11px Verdana';
+                adapter._tvOrigQtyFont = typeof adapter.getQuantityFont === 'function' ? (adapter.getQuantityFont() || 'bold 11px Verdana') : 'bold 11px Verdana';
+            } catch (_) {
+                adapter._tvOrigBodyFont = 'bold 11px Verdana';
+                adapter._tvOrigQtyFont = 'bold 11px Verdana';
+            }
+        }
+        if (curTier === nextTier) return false;
+        adapter._tvSqueezeTier = nextTier;
+        const isCmp = Boolean(adapter._tvCompactTarget);
+        const font = isCmp
+            ? (nextTier >= 2 ? 'bold 8px Verdana' : (nextTier === 1 ? 'bold 8.5px Verdana' : 'bold 9px Verdana'))
+            : (nextTier >= 2 ? 'bold 8.5px Verdana' : (nextTier === 1 ? 'bold 9.5px Verdana' : (adapter._tvOrigBodyFont || 'bold 11px Verdana')));
+        const qFont = isCmp ? font : (nextTier >= 1 ? font : (adapter._tvOrigQtyFont || font));
+        try {
+            if (typeof adapter.setBodyFont === 'function') adapter.setBodyFont(font);
+            if (typeof adapter.setQuantityFont === 'function') adapter.setQuantityFont(qFont);
+        } catch (_) {}
+        if (ui && typeof ui._forceLineRedraw === 'function') ui._forceLineRedraw(adapter);
+        return true;
+    }
+
+    function layoutOverlappingChartLines(ui) {
+        if (!ui || typeof ui._getAllChartGroupEntries !== 'function') return;
+        const allEntries = ui._getAllChartGroupEntries();
+        if (allEntries.length === 0) return;
+        if (ui._mouseIsDownInChart || ui._isDraggingTargetLine || (ui._posDragSession && ui._posDragSession.activated) || ui._pendingTargetConfirm) return;
+        try {
+            const restoreAdapterLayout = (adapter, data) => {
+                if (!adapter || !adapter._tvStaggerApplied || !adapter._tvBaseLineLoc || typeof adapter.setLineLength !== 'function') return false;
+                if (data && adapter === data.projTpLine && data.lastProjTpSameAsTrig) return false;
+                adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
+                adapter._tvStaggerApplied = false;
+                ui._forceLineRedraw(adapter);
+                return true;
+            };
+
+            const isolateTarget = ui._getIsolateOrderTicket();
+            const visibleEntries = isolateTarget != null
+                ? allEntries.filter(([t, d]) => String(t) === String(isolateTarget) || ui._isDraftGroupEntry(d))
+                : allEntries;
+
+            let layoutChanged = false;
+            const ensureBaseLoc = (adapter, isLeftSide) => {
+                if (!adapter || adapter._tvBaseLineLoc) return;
+                adapter._tvBaseLineLoc = isLeftSide
+                    ? { len: -16, unit: 'pixel', leftDist: 16, isLeft: true }
+                    : { len: 16, unit: 'pixel', rightDist: 16, isLeft: false };
+            };
+
+            const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
+            const layoutSide = (sideItems, isLeftSide) => {
+                if (sideItems.length === 0) return;
+                // Adapt squeeze tier per card based on nearby vertical crowding on this side
+                const byY = [...sideItems].sort((a, b) => a.y - b.y);
+                for (let i = 0; i < byY.length; i++) {
+                    const it = byY[i];
+                    let minDy = Infinity;
+                    let clusterCnt = 0;
+                    for (let j = 0; j < byY.length; j++) {
+                        if (i === j) continue;
+                        const dy = Math.abs(byY[j].y - it.y);
+                        if (dy < minDy) minDy = dy;
+                        if (dy <= 22) clusterCnt++;
+                    }
+                    const tier = (minDy < 14 || clusterCnt >= 3) ? 2 : ((minDy <= 23 || clusterCnt >= 1) ? 1 : 0);
+                    const prevTier = Number(it.adapter._tvSqueezeTier || 0);
+                    if (setCardSqueezeTier(ui, it.adapter, tier)) layoutChanged = true;
+                    const isCmp = Boolean(it.adapter._tvCompactTarget);
+                    it.h = tier >= 2 ? (isCmp ? 12 : 14) : (tier === 1 ? (isCmp ? 14 : 17) : (isCmp ? 16 : 22));
+                    if (prevTier !== tier) {
+                        const scale = tier >= 2 ? (prevTier === 0 ? 0.72 : 0.88) : (tier === 1 ? (prevTier === 0 ? 0.82 : 1.12) : 1.2);
+                        it.width = Math.max(44, Math.round(it.width * scale));
+                    }
+                }
+
+                if (sideItems.length <= 1) {
+                    for (const it of sideItems) {
+                        if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                    }
+                    return;
+                }
+
+                // Order-focused layout: Entry cards (pos on right, pending Entry on left) ALWAYS lay out first at the edge;
+                // TP / SL / Dyn SL move inward cleanly around Entries so Buy/Sell cards stay focused on the edge.
+                sideItems.sort((a, b) => {
+                    const ra = roleRank[a.role] ?? 9;
+                    const rb = roleRank[b.role] ?? 9;
+                    if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
+                    if (Math.abs(a.y - b.y) > 2) return a.y - b.y;
+                    const otA = Number((a.pos && a.pos.open_time) || 0);
+                    const otB = Number((b.pos && b.pos.open_time) || 0);
+                    if (otA !== otB) return otB - otA;
+                    if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
+                    return ra - rb;
+                });
+
+                const placed = [];
+                const vertOverlap = (a, b) => Math.abs(a.y - b.y) < ((a.h + b.h) * 0.5 + 2);
+                for (const it of sideItems) {
+                    const isEntry = (roleRank[it.role] ?? 9) === 0;
+                    const gap = (it.adapter._tvSqueezeTier || 0) >= 1 ? 5 : 7;
+                    const peers = placed.filter(p => vertOverlap(p, it));
+                    const entryPeers = !isEntry ? peers.filter(p => p.isEntry) : [];
+
+                    if (isLeftSide) {
+                        let minLeft = it.natDist;
+                        if (entryPeers.length > 0) {
+                            minLeft = Math.max(minLeft, ...entryPeers.map(p => p.right + gap));
+                        }
+                        const maxLeftDist = Math.max(16, it.paneW - it.width - 16);
+                        const overlapsLeft = (candLeft) => {
+                            const clampedLeft = Math.min(Math.max(12, candLeft), Math.max(12, it.paneW - it.width - 12));
+                            const candRight = clampedLeft + it.width;
+                            return peers.some(p => !(candRight <= p.left - gap || clampedLeft >= p.right + gap));
+                        };
+                        if (peers.length === 0 || (minLeft === it.natDist && !overlapsLeft(it.natDist))) {
+                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                            placed.push({ y: it.y, h: it.h, isEntry, left: it.natDist, right: it.natDist + it.width });
+                            continue;
+                        }
+                        const cands = [minLeft, ...peers.map(p => p.right + gap)]
+                            .filter(c => c >= minLeft - 0.5)
+                            .sort((a, b) => a - b);
+                        let chosenLeft = null;
+                        for (const cLeft of cands) {
+                            const clamped = Math.round(Math.max(16, Math.min(maxLeftDist, cLeft)));
+                            if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
+                        }
+                        if (chosenLeft === null) chosenLeft = Math.round(Math.max(16, Math.min(maxLeftDist, cands[0] || minLeft)));
+                        const targetLen = -chosenLeft;
+                        const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                        const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                        if (curUnit !== 'pixel' || Math.abs(Number(curLen) - targetLen) > 2) {
+                            it.adapter.setLineLength(targetLen, 'pixel');
+                            it.adapter._tvStaggerApplied = true;
+                            ui._forceLineRedraw(it.adapter);
+                            layoutChanged = true;
+                        }
+                        placed.push({ y: it.y, h: it.h, isEntry, left: chosenLeft, right: chosenLeft + it.width });
+                        continue;
+                    }
+
+                    let minDist = it.natDist;
+                    if (entryPeers.length > 0) {
+                        minDist = Math.max(minDist, ...entryPeers.map(p => (it.paneW - p.left) + gap));
+                    }
+                    const maxRightDist = Math.max(16, it.paneW - it.width - 16);
+                    const overlapsRight = (candDist) => {
+                        const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                        const candLeft = candRight - it.width;
+                        return peers.some(p => !(candRight <= p.left - gap || candLeft >= p.right + gap));
+                    };
+                    if (peers.length === 0 || (minDist === it.natDist && !overlapsRight(it.natDist))) {
+                        if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                        const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
+                        placed.push({ y: it.y, h: it.h, isEntry, left: natRight - it.width, right: natRight });
+                        continue;
+                    }
+                    const cands = [minDist, ...peers.map(p => (it.paneW - p.left) + gap)]
+                        .filter(c => c >= minDist - 0.5)
+                        .sort((a, b) => a - b);
+                    let chosenDist = null;
+                    for (const cDist of cands) {
+                        const clamped = Math.round(Math.max(16, Math.min(maxRightDist, cDist)));
+                        if (!overlapsRight(clamped)) { chosenDist = clamped; break; }
+                    }
+                    if (chosenDist === null) chosenDist = Math.round(Math.max(16, Math.min(maxRightDist, cands[0] || minDist)));
+                    const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                    const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                    if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
+                        it.adapter.setLineLength(chosenDist, 'pixel');
+                        it.adapter._tvStaggerApplied = true;
+                        ui._forceLineRedraw(it.adapter);
+                        layoutChanged = true;
+                    }
+                    const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
+                    placed.push({ y: it.y, h: it.h, isEntry, left: finalRight - it.width, right: finalRight });
+                }
+            };
+
+            const rightItems = [];
+            const leftItems = [];
+            let tierChanged = false;
+            const layoutSideTracked = (items, isLeft) => {
+                const prevMap = new Map(items.map(it => [it.adapter, Number(it.adapter._tvSqueezeTier || 0)]));
+                layoutSide(items, isLeft);
+                for (const it of items) {
+                    if (Number(it.adapter._tvSqueezeTier || 0) !== prevMap.get(it.adapter)) tierChanged = true;
+                }
+            };
+            for (const [ticket, data] of visibleEntries) {
+                if (!data || data.destroyed) continue;
+                const isLeftSide = Boolean(data.isPendingOrderData);
+                const entryAdapter = data.posLine || data.line;
+                const entryPos = data.pos || (data.ord ? ui._asPositionLikeForOrd(data.ord) : null);
+                for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
+                    if (!adapter || typeof adapter.setLineLength !== 'function') continue;
+                    if (!adapter._tvOrderRendererPatched) {
+                        ui._patchLineOrderIdCanvasRenderer(adapter, ticket);
+                    }
+                    ensureBaseLoc(adapter, isLeftSide);
+                    const m = ui._getLineCanvasHitMetrics(adapter);
+                    if (!m || !Number.isFinite(m.y)) continue;
+                    const c = m.cache;
+                    if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
+                    const width = Math.max(44, Math.round(c.right - c.left));
+                    const paneW = (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width()))
+                        ? Number(m.pane.width())
+                        : Math.max(820, Math.round(c.right * 1.9));
+                    const natDist = isLeftSide ? (adapter._tvBaseLineLoc.leftDist || 16) : (adapter._tvBaseLineLoc.rightDist || 16);
+                    const item = { ticket, pos: entryPos, data, role, adapter, y: m.y, width, paneW, natDist };
+                    if (isLeftSide) leftItems.push(item);
+                    else rightItems.push(item);
+                }
+            }
+            layoutSideTracked(rightItems, false);
+            layoutSideTracked(leftItems, true);
+            if (layoutChanged) {
+                requestAnimationFrame(() => ui._refreshOrderGroupHighlight());
+                if (tierChanged && !ui._tvTierRelayoutQueued) {
+                    ui._tvTierRelayoutQueued = true;
+                    setTimeout(() => {
+                        ui._tvTierRelayoutQueued = false;
+                        layoutOverlappingChartLines(ui);
+                    }, 40);
+                }
+            }
+        } catch (_) {}
+    }
+
     window.TVHoverPriceScale = {
         sync,
         cancel,
         markUserOverride,
         onDrawFrame,
+        isInOrderCorridor,
+        hasActiveInteractionLock,
+        setCardSqueezeTier,
+        layoutOverlappingChartLines,
         computeExpandedPriceRange,
     };
 })();

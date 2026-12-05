@@ -60,6 +60,7 @@
             this.overlayContainerId = 'tv-chart-positions-overlay';
             this._focusedOrderTicket = null;
             this._hoverScaleState = null;
+            this._orderHoverExitTimer = null;
             this._bracketMicrotaskPending = false;
             this._knownPositionTickets = new Set();
             this._knownPositionSymbol = '';
@@ -1743,6 +1744,8 @@
                 iframeDoc.addEventListener('mouseleave', () => {
                     this.isMouseOverChart = false;
                     this._clearOrderHoverDwell();
+                    this._clearOrderHoverExit();
+                    if (this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
                     this._hoveredLineTarget = null;
                     this._hideLineHoverProjection();
                     this._applyChartHoverState(null, null, iframeDoc);
@@ -1768,8 +1771,8 @@
                     if (e && !this._isMainChartCanvasTarget(e.target) && window.TVHoverPriceScale) {
                         window.TVHoverPriceScale.markUserOverride(this);
                     }
-                    if (this._getChartGroupCount() > 1) {
-                        this._scheduleLayoutOverlappingLines(160);
+                    if (this._getChartGroupCount() >= 1) {
+                        this._scheduleLayoutOverlappingLines(120);
                     }
                 }, { passive: true, capture: true });
                 iframeDoc.addEventListener('mousedown', (e) => {
@@ -1809,6 +1812,9 @@
                     }
                     this._pendingLineClick = null;
                     clearDragGuard();
+                    if (this._getChartGroupCount() >= 1) {
+                        this._scheduleLayoutOverlappingLines(90);
+                    }
                 }, true);
                 iframeDoc.addEventListener('pointerup', clearDragGuard, true);
                 iframeDoc.addEventListener('pointercancel', clearDragGuard, true);
@@ -4136,6 +4142,7 @@
                 this._knownPositionTickets = new Set();
                 this._focusedOrderTicket = null;
             this._hoverScaleState = null;
+            this._orderHoverExitTimer = null;
             this._bracketMicrotaskPending = false;
             }
 
@@ -4153,6 +4160,7 @@
             if (ordered.length === 0) {
                 this._focusedOrderTicket = null;
             this._hoverScaleState = null;
+            this._orderHoverExitTimer = null;
             this._bracketMicrotaskPending = false;
             } else if (this._focusedOrderTicket == null || !activeIds.has(String(this._focusedOrderTicket))) {
                 this._focusedOrderTicket = ordered[ordered.length - 1].ticket;
@@ -5704,9 +5712,32 @@
                             const oH = r._height, oB = r._bodyWidth, oQ = r._quantityWidth;
                             const measure = (ctx, f, t) => { ctx.save(); ctx.font = f; const w = ctx.measureText(t).width; ctx.restore(); return w; };
                             r._tvPatchedCompactSize = true;
-                            r._height = function () { return this._tvLineAdapter?._tvCompactTarget ? 16 : oH.apply(this, arguments); };
-                            if (oB) r._bodyWidth = function (c) { const t = this._adapter?.getText?.() || ''; return (!this._tvLineAdapter?._tvCompactTarget || !t) ? oB.apply(this, arguments) : Math.round(16 + measure(c, this._adapter.getBodyFont(), t)); };
-                            if (oQ) r._quantityWidth = function (c) { const q = this._getQuantity?.() || ''; return (!this._tvLineAdapter?._tvCompactTarget || !q) ? oQ.apply(this, arguments) : Math.round(Math.max(this._height(), 8 + measure(c, this._adapter.getQuantityFont(), q))); };
+                            r._height = function () {
+                                const la = this._tvLineAdapter;
+                                const tier = (la && la._tvSqueezeTier) || 0;
+                                const isCmp = Boolean(la && la._tvCompactTarget);
+                                if (tier >= 2) return isCmp ? 12 : 14;
+                                if (tier === 1) return isCmp ? 14 : 17;
+                                return isCmp ? 16 : oH.apply(this, arguments);
+                            };
+                            if (oB) r._bodyWidth = function (c) {
+                                const la = this._tvLineAdapter;
+                                const tier = (la && la._tvSqueezeTier) || 0;
+                                const isCmp = Boolean(la && la._tvCompactTarget);
+                                const t = this._adapter?.getText?.() || '';
+                                if ((!isCmp && tier === 0) || !t) return oB.apply(this, arguments);
+                                const pad = tier >= 2 ? 7 : (tier === 1 ? 10 : 16);
+                                return Math.round(pad + measure(c, this._adapter.getBodyFont(), t));
+                            };
+                            if (oQ) r._quantityWidth = function (c) {
+                                const la = this._tvLineAdapter;
+                                const tier = (la && la._tvSqueezeTier) || 0;
+                                const isCmp = Boolean(la && la._tvCompactTarget);
+                                const q = this._getQuantity?.() || '';
+                                if ((!isCmp && tier === 0) || !q) return oQ.apply(this, arguments);
+                                const pad = tier >= 2 ? 4 : (tier === 1 ? 6 : 8);
+                                return Math.round(Math.max(this._height(), pad + measure(c, this._adapter.getQuantityFont(), q)));
+                            };
                         }
                         if (typeof r.draw === 'function' && !r._tvPatchedDraw) {
                             const origDraw = r.draw;
@@ -5790,6 +5821,12 @@
             } catch (_) {
                 return false;
             }
+        }
+
+        _setCardSqueezeTier(adapter, tier) {
+            return (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.setCardSqueezeTier === 'function')
+                ? window.TVHoverPriceScale.setCardSqueezeTier(this, adapter, tier)
+                : false;
         }
 
         _forceLineRedraw(adapter) {
@@ -6079,6 +6116,13 @@
             this._orderHoverPending = null;
         }
 
+        _clearOrderHoverExit() {
+            if (this._orderHoverExitTimer) {
+                clearTimeout(this._orderHoverExitTimer);
+                this._orderHoverExitTimer = null;
+            }
+        }
+
         _getIsolateOrderTicket() {
             const dragActive = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
                 || this._draggingTargetTicket
@@ -6147,7 +6191,11 @@
                 }
                 const hasAnyOrders = Boolean((this.nativeLines && this.nativeLines.size > 0) || (this.nativeOrderLines && this.nativeOrderLines.size > 0));
                 if (!hasAnyOrders || !this._isMainChartCanvasTarget(e.target)) {
+                    if (this._pendingTargetConfirm || (e.target && e.target.closest && e.target.closest('#tv-target-confirm-bar'))) {
+                        return;
+                    }
                     this._clearOrderHoverDwell();
+                    this._clearOrderHoverExit();
                     this._hoveredLineTarget = null;
                     this._hideLineHoverProjection();
                     this._applyChartHoverState(null, null, iframeDoc);
@@ -6247,6 +6295,14 @@
                     }
                 }
 
+                // Keep hover latched while mouse moves inside hovered order's vertical/card corridor (e.g., moving up to TP or down to SL)
+                if (foundTicket == null && activeHoverTicket != null && window.TVHoverPriceScale && typeof window.TVHoverPriceScale.isInOrderCorridor === 'function') {
+                    if (window.TVHoverPriceScale.isInOrderCorridor(this, this._hoveredOrderTicket, localX, localY)) {
+                        foundTicket = this._hoveredOrderTicket;
+                        hoverSource = 'corridor';
+                    }
+                }
+
                 // Line hover disabled: only card-pill hover (Pass 1) or double-click / panel row hover triggers detail focus
 
                 // Keep projection stable while cursor stays/jitters inside the same quantity cell; hide once cursor leaves
@@ -6286,13 +6342,26 @@
 
                 if (foundTicket == null && foundStealthTarget == null) {
                     this._clearOrderHoverDwell();
+                    if (this._pendingTargetConfirm || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) {
+                        this._clearOrderHoverExit();
+                        return;
+                    }
                     if (curTicketStr !== '' || curStealthKey !== '') {
-                        this._applyChartHoverState(null, null, iframeDoc, null);
+                        if (!this._orderHoverExitTimer) {
+                            const exitGraceMs = (this._hoverScaleState && this._hoverScaleState.isExpanded) ? 380 : 140;
+                            this._orderHoverExitTimer = setTimeout(() => {
+                                this._orderHoverExitTimer = null;
+                                if (this._pendingTargetConfirm || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
+                                this._applyChartHoverState(null, null, iframeDoc, null);
+                            }, exitGraceMs);
+                        }
                     }
                 } else if (curTicketStr === nextTicketStr && (curTicketStr !== '' || curStealthKey === nextStealthKey)) {
                     this._clearOrderHoverDwell();
+                    this._clearOrderHoverExit();
                     this._applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc, foundAdapter);
                 } else {
+                    this._clearOrderHoverExit();
                     const effSource = hoverSource || 'pill';
                     const dwellMs = 150;
                     const maxJitter = 12;
@@ -6330,175 +6399,9 @@
         }
 
         _layoutOverlappingChartLines() {
-            const allEntries = this._getAllChartGroupEntries();
-            if (allEntries.length === 0) return;
-            if (this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
-            try {
-                const restoreAdapterLayout = (adapter, data) => {
-                    if (!adapter || !adapter._tvStaggerApplied || !adapter._tvBaseLineLoc || typeof adapter.setLineLength !== 'function') return false;
-                    if (data && adapter === data.projTpLine && data.lastProjTpSameAsTrig) return false;
-                    adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
-                    adapter._tvStaggerApplied = false;
-                    this._forceLineRedraw(adapter);
-                    return true;
-                };
-
-                // Only visible orders participate in overlap layout; hidden background orders must not stagger the hovered order
-                const isolateTarget = this._getIsolateOrderTicket();
-                const visibleEntries = isolateTarget != null
-                    ? allEntries.filter(([t, d]) => String(t) === String(isolateTarget) || this._isDraftGroupEntry(d))
-                    : allEntries;
-
-                let layoutChanged = false;
-                const ensureBaseLoc = (adapter, isLeftSide) => {
-                    if (!adapter || adapter._tvBaseLineLoc) return;
-                    adapter._tvBaseLineLoc = isLeftSide
-                        ? { len: -16, unit: 'pixel', leftDist: 16, isLeft: true }
-                        : { len: 16, unit: 'pixel', rightDist: 16, isLeft: false };
-                };
-
-                const layoutSide = (sideItems, isLeftSide) => {
-                    if (sideItems.length <= 1) {
-                        for (const it of sideItems) {
-                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
-                        }
-                        return;
-                    }
-                    const assignBands = (subset) => {
-                        subset.sort((a, b) => a.y - b.y);
-                        let curBandY = null;
-                        let prevY = null;
-                        for (const it of subset) {
-                            if (prevY === null || Math.abs(it.y - prevY) > 23) curBandY = it.y;
-                            it.bandMinY = curBandY;
-                            prevY = it.y;
-                        }
-                    };
-                    assignBands(sideItems.filter(it => (roleRank[it.role] ?? 9) === 0));
-                    assignBands(sideItems.filter(it => (roleRank[it.role] ?? 9) !== 0));
-
-                    sideItems.sort((a, b) => {
-                        const ra = roleRank[a.role] ?? 9;
-                        const rb = roleRank[b.role] ?? 9;
-                        if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
-                        if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
-                        const otA = Number((a.pos && a.pos.open_time) || 0);
-                        const otB = Number((b.pos && b.pos.open_time) || 0);
-                        if (otA !== otB) return otB - otA;
-                        if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
-                        return ra - rb;
-                    });
-
-                    const placed = [];
-                    for (const it of sideItems) {
-                        const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
-                        if (isLeftSide) {
-                            const overlapsLeft = (candLeft) => {
-                                const clampedLeft = Math.min(Math.max(12, candLeft), Math.max(12, it.paneW - it.width - 12));
-                                const candRight = clampedLeft + it.width;
-                                return peers.some(p => !(candRight <= p.left - 10 || candLeft >= p.right + 10));
-                            };
-                            if (peers.length === 0 || !overlapsLeft(it.natDist)) {
-                                if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
-                                placed.push({ y: it.y, left: it.natDist, right: it.natDist + it.width });
-                                continue;
-                            }
-                            const minLeftPx = 16;
-                            const maxLeftDist = Math.max(minLeftPx, it.paneW - it.width - 16);
-                            let chosenLeft = null;
-                            const stepRightCands = peers.map(p => p.right + 10).sort((a, b) => a - b);
-                            for (const cLeft of stepRightCands) {
-                                const clamped = Math.round(Math.max(minLeftPx, Math.min(maxLeftDist, cLeft)));
-                                if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
-                            }
-                            if (chosenLeft !== null) {
-                                const targetLen = -chosenLeft;
-                                const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
-                                const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
-                                if (curUnit !== 'pixel' || Math.abs(Number(curLen) - targetLen) > 2) {
-                                    it.adapter.setLineLength(targetLen, 'pixel');
-                                    it.adapter._tvStaggerApplied = true;
-                                    this._forceLineRedraw(it.adapter);
-                                    layoutChanged = true;
-                                }
-                                placed.push({ y: it.y, left: chosenLeft, right: chosenLeft + it.width });
-                            } else {
-                                placed.push({ y: it.y, left: it.natDist, right: it.natDist + it.width });
-                            }
-                            continue;
-                        }
-
-                        const overlapsRight = (candDist) => {
-                            const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
-                            const candLeft = candRight - it.width;
-                            return peers.some(p => !(candRight <= p.left - 10 || candLeft >= p.right + 10));
-                        };
-                        if (peers.length === 0 || !overlapsRight(it.natDist)) {
-                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
-                            const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
-                            placed.push({ y: it.y, left: natRight - it.width, right: natRight });
-                            continue;
-                        }
-                        const minRightPx = 16;
-                        const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 16);
-                        let chosenDist = null;
-                        const stepLeftCands = peers.map(p => (it.paneW - p.left) + 10).sort((a, b) => a - b);
-                        for (const cDist of stepLeftCands) {
-                            const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                            if (!overlapsRight(clamped)) { chosenDist = clamped; break; }
-                        }
-                        if (chosenDist !== null) {
-                            const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
-                            const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
-                            if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
-                                it.adapter.setLineLength(chosenDist, 'pixel');
-                                it.adapter._tvStaggerApplied = true;
-                                this._forceLineRedraw(it.adapter);
-                                layoutChanged = true;
-                            }
-                            const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
-                            placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
-                        } else {
-                            const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
-                            placed.push({ y: it.y, left: natRight - it.width, right: natRight });
-                        }
-                    }
-                };
-
-                const rightItems = [];
-                const leftItems = [];
-                const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
-                for (const [ticket, data] of visibleEntries) {
-                    if (!data || data.destroyed) continue;
-                    const isLeftSide = Boolean(data.isPendingOrderData);
-                    const entryAdapter = data.posLine || data.line;
-                    const entryPos = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
-                    for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
-                        if (!adapter || typeof adapter.setLineLength !== 'function') continue;
-                        if (!adapter._tvOrderRendererPatched) {
-                            this._patchLineOrderIdCanvasRenderer(adapter, ticket);
-                        }
-                        ensureBaseLoc(adapter, isLeftSide);
-                        const m = this._getLineCanvasHitMetrics(adapter);
-                        if (!m || !Number.isFinite(m.y)) continue;
-                        const c = m.cache;
-                        if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
-                        const width = Math.max(50, Math.round(c.right - c.left));
-                        const paneW = (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width()))
-                            ? Number(m.pane.width())
-                            : Math.max(820, Math.round(c.right * 1.9));
-                        const natDist = isLeftSide ? (adapter._tvBaseLineLoc.leftDist || 16) : (adapter._tvBaseLineLoc.rightDist || 16);
-                        const item = { ticket, pos: entryPos, data, role, adapter, y: m.y, width, paneW, natDist };
-                        if (isLeftSide) leftItems.push(item);
-                        else rightItems.push(item);
-                    }
-                }
-                layoutSide(rightItems, false);
-                layoutSide(leftItems, true);
-                if (layoutChanged) {
-                    requestAnimationFrame(() => this._refreshOrderGroupHighlight());
-                }
-            } catch (_) {}
+            if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.layoutOverlappingChartLines === 'function') {
+                window.TVHoverPriceScale.layoutOverlappingChartLines(this);
+            }
         }
 
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
@@ -11633,6 +11536,13 @@
                         data.lastSlLots = null;
                     }
                 }
+            }
+            if (this._hoveredOrderTicket == null && window.TVHoverPriceScale && this._hoverScaleState && this._hoverScaleState.isExpanded) {
+                setTimeout(() => {
+                    if (this._hoveredOrderTicket == null && !this._pendingTargetConfirm && !this._isDraggingTargetLine && window.TVHoverPriceScale) {
+                        window.TVHoverPriceScale.sync(this, null, null);
+                    }
+                }, 120);
             }
         }
 

@@ -330,6 +330,28 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const expTr = chart.getVisibleRange();
                     const expandedBoth = expVr && expVr.from <= farSl && expVr.to >= farTp;
                     const timeUnchanged = expTr && Math.abs(expTr.from - initTr.from) < 1 && Math.abs(expTr.to - initTr.to) < 1;
+                    // Verify moving mouse inside right-side card corridor & dragging does NOT unhover or collapse zoom
+                    let corridorDragLockOk = false;
+                    try {
+                      const mainPw = chart._chartWidget?._paneWidgets?.[0];
+                      const cv = mainPw && (typeof mainPw.canvas === 'function' ? mainPw.canvas() : mainPw._canvas);
+                      const posM = posEntry ? ui._getLineCanvasHitMetrics(posEntry) : null;
+                      const tpM = tpLine ? ui._getLineCanvasHitMetrics(tpLine) : null;
+                      if (cv && posM?.cache && tpM?.cache) {
+                        const midX = Math.max(posM.cache.left + 10, posM.cache.right - 20);
+                        const midY = (posM.y + tpM.y) / 2;
+                        const inCorr = Boolean(window.TVHoverPriceScale.isInOrderCorridor(ui, paperPos.ticket, midX, midY));
+                        const r = cv.getBoundingClientRect();
+                        ui._onChartHoverForGroup({ target: cv, clientX: r.left + midX, clientY: r.top + midY }, iframeDoc);
+                        const heldTicket = String(ui._hoveredOrderTicket) === String(paperPos.ticket);
+                        ui._isDraggingTargetLine = true;
+                        window.TVHoverPriceScale.sync(ui, null, null);
+                        const vrWhileDrag = psApi.getVisiblePriceRange();
+                        const stillExpDrag = Boolean(ui._hoverScaleState?.isExpanded && vrWhileDrag && vrWhileDrag.to >= farTp);
+                        ui._isDraggingTargetLine = false;
+                        corridorDragLockOk = inCorr && heldTicket && stillExpDrag;
+                      }
+                    } catch (_) { ui._isDraggingTargetLine = false; }
                     const row2Leave = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`) || row2;
                     row2Leave.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
                     await new Promise((r) => setTimeout(r, 360));
@@ -337,14 +359,75 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const initSpan = Math.max(1, initVr.to - initVr.from);
                     const rstSpan = rstVr ? (rstVr.to - rstVr.from) : 0;
                     const restoredOk = rstSpan > 0 && Math.abs(rstSpan - initSpan) / initSpan < 0.08;
-                    liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && restoredOk && targetDottedOk && targetCompactOk && estStableOk);
+                    liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && corridorDragLockOk && restoredOk && targetDottedOk && targetCompactOk && estStableOk);
                   }
                 }
                 const estOfflineA = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43000, profit: 3.10 }, 45231.467);
                 const estOfflineB = ui._estimatePositionPnlAtPrice({ symbol: 'DERIV:BTCUSD', type: 'SELL', lots: 0.01, open_price: 43310.156, current_price: 43001, profit: 3.25 }, 45231.467);
-                window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: 85000, tp: 95000 });
-                ui.syncNativeChartLines();
-                await new Promise((r) => setTimeout(r, 40));
+                // Squeeze & Corridor deterministic verification (works in both offline CI & live bars):
+                // 1) Right & Left Entry cards stay anchored on edge (16 / -16), TP/SL step inward, and crowded cards compact via _tvSqueezeTier
+                // 2) Hovering/dragging in an expanded order's Action Corridor stays locked
+                let squeezeLayoutOk = false;
+                try {
+                  const makeMockAdapter = (len, compact, opts = {}) => {
+                    let curLen = len;
+                    let curUnit = 'pixel';
+                    let bf = compact ? 'bold 9px Verdana' : 'bold 11px Verdana';
+                    let qf = bf;
+                    const ad = {
+                      _tvCompactTarget: Boolean(compact),
+                      _tvOrderRendererPatched: true,
+                      setLineLength: (l, u) => { curLen = l; curUnit = u || 'pixel'; },
+                      getLineLength: () => curLen,
+                      getLineLengthUnit: () => curUnit,
+                      setBodyFont: (f) => { bf = f; },
+                      getBodyFont: () => bf,
+                      setQuantityFont: (f) => { qf = f; },
+                      getQuantityFont: () => qf,
+                      getText: () => 'TEST',
+                    };
+                    ad._metrics = { y: opts.y, w: opts.w || 100, h: compact ? 16 : 22, isLeft: Boolean(opts.isLeft) };
+                    return ad;
+                  };
+                  const posA = makeMockAdapter(16, false, { y: 120, w: 100 });
+                  const slA = makeMockAdapter(16, true, { y: 126, w: 108 });
+                  const tpFar = makeMockAdapter(16, true, { y: 260, w: 96 });
+                  const pendL = makeMockAdapter(-16, false, { y: 200, w: 96, isLeft: true });
+                  const pendSl = makeMockAdapter(-16, true, { y: 205, w: 102, isLeft: true });
+                  const mockEntries = [
+                    [7330, { pos: { ticket: 7330, open_time: 2 }, posLine: posA, slLine: slA, tpLine: tpFar }],
+                    [7331, { isPendingOrderData: true, ord: { ticket: 7331, open_time: 1 }, line: pendL, slLine: pendSl }],
+                  ];
+                  const mockUi = {
+                    _getAllChartGroupEntries: () => mockEntries,
+                    _getIsolateOrderTicket: () => null,
+                    _isDraftGroupEntry: () => false,
+                    _forceLineRedraw: () => {},
+                    _refreshOrderGroupHighlight: () => {},
+                    _asPositionLikeForOrd: (o) => o,
+                    _patchLineOrderIdCanvasRenderer: () => true,
+                    _getLineCanvasHitMetrics: (ad) => {
+                      const m = ad._metrics;
+                      const paneW = 900;
+                      const len = ad.getLineLength();
+                      const right = m.isLeft ? (Math.abs(len) + m.w) : (paneW - len);
+                      const left = right - m.w;
+                      return { y: m.y, pane: { width: () => paneW }, cache: { left, right, top: m.y - m.h / 2, bottom: m.y + m.h / 2 } };
+                    },
+                  };
+                  hps.layoutOverlappingChartLines(mockUi);
+                  const rightOrderOk = posA.getLineLength() === 16 && slA.getLineLength() >= 75 && slA.getLineLength() <= 110 && tpFar.getLineLength() === 16 && (posA._tvSqueezeTier || 0) >= 2 && (slA._tvSqueezeTier || 0) >= 2 && (tpFar._tvSqueezeTier || 0) === 0;
+                  const leftOrderOk = pendL.getLineLength() === -16 && pendSl.getLineLength() <= -75 && pendSl.getLineLength() >= -110 && (pendL._tvSqueezeTier || 0) >= 2 && (pendSl._tvSqueezeTier || 0) >= 2;
+                  const corrMidOk = hps.isInOrderCorridor(mockUi, 7330, 840, 190) === true;
+                  const corrOutOk = hps.isInOrderCorridor(mockUi, 7330, 200, 190) === false;
+                  const dragLockOk = hps.hasActiveInteractionLock({ _isDraggingTargetLine: true }) && hps.hasActiveInteractionLock({ _pendingTargetConfirm: { ticket: 7330 } });
+                  squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk);
+                } catch (_) {}
+                if (posEntry) {
+                  window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: 85000, tp: 95000 });
+                  ui.syncNativeChartLines();
+                  await new Promise((r) => setTimeout(r, 40));
+                }
                 const slLineChk = ui.nativeLines?.get(paperPos.ticket)?.slLine;
                 const tpLineChk = ui.nativeLines?.get(paperPos.ticket)?.tpLine;
                 const tgtStyleOk = (!slLineChk || slLineChk.getLineStyle?.() === 1) && (!tpLineChk || tpLineChk.getLineStyle?.() === 1);
@@ -356,7 +439,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 chart?._chartWidget?.model?.()?.resetScales?.();
                 const resetMarginOk = Boolean(ts && usePctWv?.value() === true && Number(pctWv?.value() || 0) >= 14);
                 try { usePctWv?.destroy?.(); pctWv?.destroy?.(); } catch (_) {}
-                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
+                hoverScaleOk = noOp && linOk && asymPadOk && logOk && invOk && liveChartScaleOk && squeezeLayoutOk && tgtStyleOk && tgtCompactOk && posNotCompactOk && resetMarginOk && Math.abs(estOfflineA - estOfflineB) < 0.0001;
               }
             } catch (_) {}
             hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
@@ -493,7 +576,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       } catch (err) { fleetDebug = { err: String(err && err.message || err) }; }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, fleetUiWorks, fleetDebug, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, fleetUiWorks, closedH, isClosedAfter: !dock.isOpen };
     });
     if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || !dockCheck.fleetUiWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
