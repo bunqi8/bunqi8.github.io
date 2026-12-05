@@ -253,17 +253,20 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             const prevHover = ui._hoveredOrderTicket;
             ui._hoveredOrderTicket = null;
             const minTxt = ui._formatPositionBodyText({ ticket: paperPos.ticket, type: 'BUY', profit: 12.5 });
+            const minTpTxt = ui._formatTpText({ ticket: paperPos.ticket, symbol: 'BTCUSD', type: 'BUY', open_price: 90000, lots: 0.1 }, 91000);
+            const minSlTxt = ui._formatSlText({ ticket: paperPos.ticket, symbol: 'BTCUSD', type: 'BUY', open_price: 90000, lots: 0.1 }, 89000);
             const minQty = ui._formatCardQuantity(0.1, true);
             const minSellQty = ui._formatCardQuantity(0.1, false);
             hoverRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
             const hoveredIn = String(ui._hoveredOrderTicket) === String(paperPos.ticket);
             const hovTxt = ui._formatPositionBodyText({ ticket: paperPos.ticket, type: 'BUY', profit: 12.5 });
+            const hovSlTxt = ui._formatSlText({ ticket: paperPos.ticket, symbol: 'BTCUSD', type: 'BUY', open_price: 90000, lots: 0.1 }, 89000);
             hoverRow.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
             const hoveredOut = ui._hoveredOrderTicket == null;
             ui._hoveredOrderTicket = prevHover;
             const posEntry = ui.nativeLines?.get(paperPos.ticket)?.posLine;
             const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1) : true;
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && minTxt === '+$12.50' && hovTxt.includes('BUY +$12.50') && minQty === '+0.1' && minSellQty === '-0.1';
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();

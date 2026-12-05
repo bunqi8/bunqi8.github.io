@@ -5339,7 +5339,7 @@
             const pnl = this._estimatePositionPnlAtPrice(pos, tpPrice);
             const sign = pnl >= 0 ? '+' : '-';
             if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
-                return `TP ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                return `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const mode = this._getTargetStealthMode(pos, 'tp');
             const prefix = mode === 'hidden'
@@ -5354,8 +5354,8 @@
             const mode = this._getTargetStealthMode(pos, 'sl');
             if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
                 return mode === 'gapped'
-                    ? `⚠️ SL ${sign}$${Math.abs(pnl).toFixed(2)}`
-                    : `SL ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                    ? `⚠️ ${sign}$${Math.abs(pnl).toFixed(2)}`
+                    : `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const sRule = this._getStealthRuleForPos(pos);
             const prefix = mode === 'gapped'
@@ -5575,7 +5575,7 @@
             const pnl = price > 0 ? this._estimatePositionPnlAtPrice(pos, price) : 0;
             const sign = pnl > 0.004 ? '+' : '-';
             if (!this._isCardHoveredOrActive(pos && pos.ticket)) {
-                return `⚡ ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                return `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             if (isAwaiting && !pend) {
                 const isTpSynced = this._isBrokerTpManagedByDynSl(pos, rule) || Boolean(rule && Number(rule.broker_tp_synced) > 0);
@@ -6536,7 +6536,7 @@
                         if (data.slLine) {
                             const slW = slNear ? 2 : width;
                             if (typeof data.slLine.setLineWidth === 'function') data.slLine.setLineWidth(slW);
-                            this._styleOrderTargetLine(data.slLine, '#f23645', slOp);
+                            this._styleOrderTargetLine(data.slLine, '#f97316', slOp);
                             this._patchLineOrderIdCanvasRenderer(data.slLine, ticket, slOp);
                             this._forceLineRedraw(data.slLine);
                         }
@@ -6683,7 +6683,7 @@
                             tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null
                         ].filter(Boolean)
                         : [
-                            sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null,
+                            sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f97316' } : null,
                             dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
                             sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
                         ].filter(Boolean))
@@ -6691,7 +6691,7 @@
                         pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: sideColor } : null,
                         tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
                         tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null,
-                        sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f23645' } : null,
+                        sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f97316' } : null,
                         dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
                         sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
                     ].filter(Boolean);
@@ -7929,7 +7929,7 @@
             const pnl = this._estimatePositionPnlAtPrice(posLike, price);
             const sign = field === 'tp' ? (pnl >= 0 ? '+' : '-') : (pnl > 0.004 ? '+' : '-');
             if (!this._isCardHoveredOrActive(ord && ord.ticket)) {
-                return `${field === 'tp' ? 'TP' : 'SL'} ${sign}$${Math.abs(pnl).toFixed(2)}`;
+                return `${sign}$${Math.abs(pnl).toFixed(2)}`;
             }
             const mode = this._getPendingOrderTargetMode(ord, field);
             const prefix = mode === 'hidden'
@@ -11806,7 +11806,7 @@
             const tpMode = this._getTargetStealthMode(pos, 'tp');
             // 0 = Solid (MT5 broker TP), 1 = Dotted (Stealth Hidden), 2 = Dashed (Stealth Armed on MT5)
             const desiredTpStyle = tpMode === 'hidden' ? 1 : (tpMode === 'armed' ? 2 : 0);
-            const desiredTpColor = tpMode === 'hidden' ? '#0d9488' : '#089981';
+            const desiredTpColor = '#089981';
             const volSrcHint = (sRule && sRule.vol_source) ? ` · ${sRule.vol_source}` : '';
             const armHint = (sRule && Number(sRule.arm_dist) > 0) ? ` (Arm: ${sRule.arm_dist}${volSrcHint})` : '';
             const tpTip = tpMode === 'hidden'
@@ -11969,7 +11969,7 @@
             if (data.lastSlThemeDark !== isDarkThemeSl) {
                 data.lastSlThemeDark = isDarkThemeSl;
                 data._groupVisKey = null;
-                this._styleOrderTargetLine(slLine, '#f23645', 1);
+                this._styleOrderTargetLine(slLine, '#f97316', 1);
             }
             if (!slLine._tvOrderRendererPatched || String(slLine._tvGroupTicket) !== String(pos.ticket)) {
                 this._patchLineOrderIdCanvasRenderer(slLine, pos.ticket);
@@ -12716,7 +12716,7 @@
             const effLiveTarget = isTp ? Number(ord.tp || 0) : Number(ord.sl || 0);
             const targetMode = this._getPendingOrderTargetMode(ord, field);
             const desiredStyle = targetMode === 'hidden' ? 1 : 0;
-            const desiredColor = isTp ? (targetMode === 'hidden' ? '#0d9488' : '#089981') : '#f23645';
+            const desiredColor = isTp ? '#089981' : '#f97316';
             const tip = targetMode === 'hidden'
                 ? `🥷 Stealth Hidden ${isTp ? 'TP' : 'SL'} — Held until pending fills · Drag to move · Double-click to edit`
                 : `MT5 Pending ${isTp ? 'TP' : 'SL'} — Drag to move · Double-click to edit`;
