@@ -18,10 +18,22 @@
     if (window.__TV_FLIGHT_RECORDER_INSTALLED__) return;
     window.__TV_FLIGHT_RECORDER_INSTALLED__ = true;
 
-    const STORAGE_KEY_SESSION = 'tv_fr_session_current';
+    const TAB_ID = (() => {
+        try {
+            let id = sessionStorage.getItem('tv_fr_tab_id');
+            if (!id) {
+                id = 't_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+                sessionStorage.setItem('tv_fr_tab_id', id);
+            }
+            return id;
+        } catch (_) {
+            return 'global';
+        }
+    })();
+    const STORAGE_KEY_SESSION = `tv_fr_session_${TAB_ID}`;
     const STORAGE_KEY_LAST_CRASH = 'tv_fr_last_crash_report';
-    const STORAGE_KEY_TIMELINE = 'tv_fr_timeline_ring';
-    const STORAGE_KEY_ERRORS = 'tv_fr_errors_ring';
+    const STORAGE_KEY_TIMELINE = `tv_fr_timeline_${TAB_ID}`;
+    const STORAGE_KEY_ERRORS = `tv_fr_errors_${TAB_ID}`;
     const STORAGE_KEY_SETTINGS = 'tv_fr_settings';
     const DB_NAME = 'TV_FlightRecorder_DB';
     const DB_VERSION = 1;
@@ -52,6 +64,17 @@
             this.inspectorModal = null;
             this.autopsyModal = null;
 
+            // Snapshot previous tab state synchronously BEFORE new-session interceptors can append
+            try {
+                this._prevBootSnapshot = {
+                    sessionRaw: localStorage.getItem(STORAGE_KEY_SESSION),
+                    timelineRaw: localStorage.getItem(STORAGE_KEY_TIMELINE),
+                    errorsRaw: localStorage.getItem(STORAGE_KEY_ERRORS)
+                };
+            } catch (_) {
+                this._prevBootSnapshot = null;
+            }
+
             // Intercept console & window errors immediately at boot
             this.installErrorInterceptors();
 
@@ -60,6 +83,7 @@
 
             // Defer heavy localStorage/IndexedDB crash autopsy & heartbeat past critical chart boot
             setTimeout(() => {
+                this._pruneStaleTabKeys();
                 this.initIndexedDB();
                 this.checkPreviousSessionCrash();
                 this.registerSessionStart();
@@ -189,6 +213,8 @@
         }
 
         recordError(errObj) {
+            const msgStr = String((errObj && errObj.message) || '');
+            if (msgStr.includes('[BootDebug]')) return;
             this.errors.push(errObj);
             if (this.errors.length > ERRORS_MAX_ITEMS) {
                 this.errors.shift();
@@ -597,23 +623,59 @@
             } catch (_) {}
         }
 
+        _pruneStaleTabKeys() {
+            try {
+                // Drop legacy shared keys that caused cross-tab false crash popups
+                localStorage.removeItem('tv_fr_session_current');
+                localStorage.removeItem('tv_fr_timeline_ring');
+                localStorage.removeItem('tv_fr_errors_ring');
+
+                const now = Date.now();
+                const ttlMs = 6 * 3600 * 1000;
+                const staleTabIds = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (!k || !k.startsWith('tv_fr_session_t_')) continue;
+                    const tid = k.slice('tv_fr_session_'.length);
+                    if (tid === TAB_ID) continue;
+                    try {
+                        const sess = JSON.parse(localStorage.getItem(k) || '{}');
+                        const last = Number(sess.shutdownTime || sess.lastHeartbeatTime || sess.startTime || 0);
+                        if (sess.orderlyShutdown || (last > 0 && (now - last) > ttlMs)) {
+                            staleTabIds.push(tid);
+                        }
+                    } catch (_) {
+                        staleTabIds.push(tid);
+                    }
+                }
+                staleTabIds.forEach(tid => {
+                    localStorage.removeItem(`tv_fr_session_${tid}`);
+                    localStorage.removeItem(`tv_fr_timeline_${tid}`);
+                    localStorage.removeItem(`tv_fr_errors_${tid}`);
+                });
+            } catch (_) {}
+        }
+
         checkPreviousSessionCrash() {
             try {
-                const prevSessionRaw = localStorage.getItem(STORAGE_KEY_SESSION);
-                const prevTimelineRaw = localStorage.getItem(STORAGE_KEY_TIMELINE);
-                const prevErrorsRaw = localStorage.getItem(STORAGE_KEY_ERRORS);
+                const snap = this._prevBootSnapshot || {};
+                const prevSessionRaw = snap.sessionRaw !== undefined ? snap.sessionRaw : localStorage.getItem(STORAGE_KEY_SESSION);
+                const prevTimelineRaw = snap.timelineRaw !== undefined ? snap.timelineRaw : localStorage.getItem(STORAGE_KEY_TIMELINE);
+                const prevErrorsRaw = snap.errorsRaw !== undefined ? snap.errorsRaw : localStorage.getItem(STORAGE_KEY_ERRORS);
 
                 if (!prevSessionRaw) return;
                 const prevSession = JSON.parse(prevSessionRaw);
                 const prevTimeline = prevTimelineRaw ? JSON.parse(prevTimelineRaw) : [];
                 const prevErrors = prevErrorsRaw ? JSON.parse(prevErrorsRaw) : [];
 
-                // Criteria for abnormal crash:
+                // Criteria for abnormal crash in THIS tab:
                 // 1. orderlyShutdown is FALSE (neither beforeunload nor pagehide ran)
                 // 2. Previous session ran for at least 30 seconds
-                // 3. Last heartbeat was recorded in the past
-                const wasAbnormal = prevSession.orderlyShutdown === false && 
-                                   (prevSession.uptimeSec && prevSession.uptimeSec >= 25);
+                // 3. Last heartbeat was at least 4s ago (avoids any active/concurrent session race)
+                const hbAgeMs = Date.now() - Number(prevSession.lastHeartbeatTime || 0);
+                const wasAbnormal = prevSession.orderlyShutdown === false &&
+                                   (prevSession.uptimeSec && prevSession.uptimeSec >= 30) &&
+                                   hbAgeMs >= 4000;
 
                 if (prevSession.autoHealReload) {
                     const finalMB = prevSession.finalMem ? prevSession.finalMem.usedMB : '3400';

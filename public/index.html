@@ -130,7 +130,7 @@
                                     lastScript: lastScriptSrc
                                 };
                                 longTasks.push(rec);
-                                console.warn(`[BootDebug][LONGTASK ${rec.wall}] +${rec.start}ms blocked for ${rec.dur}ms | after=${rec.after} | lastScript=${rec.lastScript}`);
+                                console.log(`[BootDebug][LONGTASK ${rec.wall}] +${rec.start}ms blocked for ${rec.dur}ms | after=${rec.after} | lastScript=${rec.lastScript}`);
                             }
                         }
                     });
@@ -149,7 +149,7 @@
                 const curWall = wall();
                 const gap = Math.round(curMs - prevBeatMs);
                 if (gap >= 650) {
-                    console.warn(`[BootDebug][FREEZE ${curWall}] Event loop stalled for ${gap}ms (${prevBeatWall} -> ${curWall}) | after=${lastMarkName} | lastScript=${lastScriptSrc} | readyState=${document.readyState}`);
+                    console.log(`[BootDebug][FREEZE ${curWall}] Event loop stalled for ${gap}ms (${prevBeatWall} -> ${curWall}) | after=${lastMarkName} | lastScript=${lastScriptSrc} | readyState=${document.readyState}`);
                 }
                 prevBeatMs = curMs;
                 prevBeatWall = curWall;
@@ -179,7 +179,7 @@
                             .filter(s => s && !loadedScriptSet.has(s));
                         pendingScripts = `pendingScripts=${pending.length}[${pending.slice(0, 4).join(',')}]`;
                     } catch (_) {}
-                    console.warn(`[BootDebug][STALL_CHECK +${elapsed}ms] Waiting... readyState=${document.readyState} lastMark=${lastMarkName} lastScript=${lastScriptSrc} ${pendingScripts} mainRun=${Boolean(window.__tvMainExecuted)} widgetInit=${Boolean(window.tvWidget)} inflight=[${inflight || 'none'}] slowRes=[${slowRes || 'none'}]`);
+                    console.log(`[BootDebug][STALL_CHECK +${elapsed}ms] Waiting... readyState=${document.readyState} lastMark=${lastMarkName} lastScript=${lastScriptSrc} ${pendingScripts} mainRun=${Boolean(window.__tvMainExecuted)} widgetInit=${Boolean(window.tvWidget)} inflight=[${inflight || 'none'}] slowRes=[${slowRes || 'none'}]`);
                 }
             }, 250);
 
@@ -197,7 +197,9 @@
                         const dur = Math.round(nowMs() - start);
                         if (dur >= 450 && !window.__tvChartReady) {
                             slowFetches.push({ url: urlStr, dur, status: res ? res.status : 0 });
-                            console.warn(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms HTTP ${res ? res.status : '?'} ${urlStr.slice(0, 110)}`);
+                            if (dur >= 1200) {
+                                console.log(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms HTTP ${res ? res.status : '?'} ${urlStr.slice(0, 110)}`);
+                            }
                         }
                         return res;
                     }, (err) => {
@@ -205,7 +207,7 @@
                         const dur = Math.round(nowMs() - start);
                         if (dur >= 450 && !window.__tvChartReady) {
                             slowFetches.push({ url: urlStr, dur, err: err && err.message ? err.message : 'failed' });
-                            console.warn(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms FAILED ${urlStr.slice(0, 110)} (${err && err.message})`);
+                            console.log(`[BootDebug][SLOW_FETCH ${wall()}] ${dur}ms FAILED ${urlStr.slice(0, 110)} (${err && err.message})`);
                         }
                         throw err;
                     });
@@ -334,7 +336,7 @@
         })();
     </script>
     <!-- Blackbox Flight Recorder & Crash Forensics Engine (Continuous Telemetry & Hourly Auto-Download) -->
-    <script defer src="flight_recorder.js?v=20261205fastboot2"></script>
+    <script defer src="flight_recorder.js?v=20261205fastboot4"></script>
 
     <!-- Load the lightly obfuscated core engine -->
     <script defer src="chart_engine/core.standalone.js?v=20261022log3"></script>
