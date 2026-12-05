@@ -7527,10 +7527,21 @@
         }
 
         getCopierGroupForTrade(accountId, ticket) {
+            if (!accountId || !ticket) return null;
             const link = this.getCopierLink(accountId, ticket);
-            if (!link) return null;
-            if (link.group_id && this.copierGroups && this.copierGroups.has(String(link.group_id))) {
+            if (link && link.group_id && this.copierGroups && this.copierGroups.has(String(link.group_id))) {
                 return this.copierGroups.get(String(link.group_id));
+            }
+            if (this.copierGroups) {
+                const aid = String(accountId).trim();
+                const tkt = String(ticket).trim();
+                for (const g of this.copierGroups.values()) {
+                    if (!g || !g.members) continue;
+                    const mems = Array.isArray(g.members) ? g.members : Object.values(g.members);
+                    if (mems.some(m => m && String(m.account_id) === aid && String(m.ticket) === tkt)) {
+                        return g;
+                    }
+                }
             }
             return null;
         }

@@ -8718,6 +8718,27 @@
                             dynSlRule: pending.stagedDynRule || null,
                             linkType: pending.stagedLinkMeta.linkType || 'copied'
                         }).catch(() => {});
+                    } else if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                        window.TVFleetMirror.publishLinkedTradeUpdate({
+                            accountId: curOrd.account_id,
+                            ticket: finalTicket,
+                            prevTicket: curOrd.ticket,
+                            isPending: true,
+                            explicitTargets: {
+                                kind: 'pending',
+                                orderType: curOrd.mt5_type || curOrd.orderType || (isBuy ? 'BUY_LIMIT' : 'SELL_LIMIT'),
+                                side: isBuy ? 'BUY' : 'SELL',
+                                entry: Number(nextPrice || 0),
+                                lots: Number(nextLots || 0),
+                                sl: Number(nextSl || 0),
+                                tp: Number(nextTp || 0),
+                                hideSl: Boolean(wantHideSl),
+                                hideTp: Boolean(wantHideTp),
+                                dynRule: pending.stagedDynRule !== undefined
+                                    ? (pending.stagedDynRule || null)
+                                    : (this._getDynamicSlRuleForPos ? this._getDynamicSlRuleForPos({ ...curOrd, ticket: finalTicket }) : null)
+                            }
+                        }).catch(() => {});
                     } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
                         window.TVFleetMirror.markSelfEdited(curOrd.account_id, finalTicket);
                     }
@@ -9353,6 +9374,27 @@
                             hideTp: wantHideTp,
                             dynSlRule: pending.stagedDynRule || null,
                             linkType: pending.stagedLinkMeta.linkType || 'matched'
+                        }).catch(() => {});
+                    } else if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                        const curPosSide = String(curPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                        window.TVFleetMirror.publishLinkedTradeUpdate({
+                            accountId: curPos.account_id,
+                            ticket: curPos.ticket,
+                            isPending: false,
+                            explicitTargets: {
+                                kind: 'position',
+                                orderType: curPosSide,
+                                side: curPosSide,
+                                entry: Number(curPos.open_price || 0),
+                                lots: Number(curPos.lots || 0),
+                                sl: Number(nextSl || 0),
+                                tp: Number(nextTp || 0),
+                                hideSl: Boolean(wantHideSl),
+                                hideTp: Boolean(wantHideTp),
+                                dynRule: pending.stagedDynRule !== undefined
+                                    ? (pending.stagedDynRule || null)
+                                    : (this._getDynamicSlRuleForPos ? this._getDynamicSlRuleForPos(curPos) : null)
+                            }
                         }).catch(() => {});
                     } else if (window.TVFleetMirror && typeof window.TVFleetMirror.markSelfEdited === 'function') {
                         window.TVFleetMirror.markSelfEdited(curPos.account_id, curPos.ticket);
@@ -11292,6 +11334,14 @@
                 if (!isDelete && pending._hardSlUserEdited && Number(pending.dynHardSl) > 0) {
                     this._setCustomHardSlLocked(curPos.ticket, true);
                 }
+                if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                    window.TVFleetMirror.publishLinkedTradeUpdate({
+                        accountId: curPos.account_id,
+                        ticket: curPos.ticket,
+                        trade: curPos,
+                        isPending: Boolean(isPendingOrd)
+                    }).catch(() => {});
+                }
                 if (data && !data.destroyed) {
                     data.pendingDynSlPrice = null;
                     data.pendingDynSlCancel = false;
@@ -12561,6 +12611,15 @@
                                 } else {
                                     data.lastPrice = p;
                                     if (data.ord) data.ord = { ...curOrd, price: p };
+                                    if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                                        window.TVFleetMirror.publishLinkedTradeUpdate({
+                                            accountId: curOrd.account_id,
+                                            ticket: res && (res.new_ticket || res.ticket) ? (res.new_ticket || res.ticket) : curOrd.ticket,
+                                            prevTicket: curOrd.ticket,
+                                            trade: data.ord || { ...curOrd, price: p },
+                                            isPending: true
+                                        }).catch(() => {});
+                                    }
                                     const activePend = this._pendingTargetConfirm;
                                     if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
                                         activePend.nextPrice = p;
@@ -13569,6 +13628,14 @@
                             this.logActivity('Dynamic SL', `Ticket #${pos.ticket} Removed`);
                         }
 
+                        if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                            window.TVFleetMirror.publishLinkedTradeUpdate({
+                                accountId: pos.account_id,
+                                ticket: pos.ticket,
+                                trade: pos,
+                                isPending: Boolean(pos.isPending || String(pos.mt5_type || '').includes('LIMIT') || String(pos.mt5_type || '').includes('STOP'))
+                            }).catch(() => {});
+                        }
                         this.syncNativeChartLines();
                         if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
                             window.FyersAPI.showToast(`✓ Protection updated`, 'success');
