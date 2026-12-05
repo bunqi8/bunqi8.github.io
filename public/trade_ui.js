@@ -904,6 +904,9 @@
 
         detectSymbolChange() {
             try {
+                if (typeof window !== 'undefined' && window.tvWidget && window.__tvChartReady === false) {
+                    return;
+                }
                 let newSym = '';
                 try {
                     if (window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
@@ -2544,11 +2547,15 @@
                     const chosen = items.find(x => String(x.account.id) === String(targetId));
                     if (!chosen) return;
                     const sameExchange = Boolean(curChartEx && chosen.exchange && curChartEx === chosen.exchange);
+                    const nextSym = (!sameExchange && chosen.exchange) ? `${chosen.exchange}:${cleanSym}` : this.currentSymbol;
                     this._hasBrokerBidAsk = false;
                     this.clearAllNativeChartLines();
                     await api.setActiveAccount(targetId, null, sameExchange);
                     const accNow = api.getActiveAccount();
                     const activeId = accNow ? String(accNow.id) : String(targetId);
+                    if (nextSym && nextSym !== this.currentSymbol) {
+                        this.currentSymbol = nextSym;
+                    }
                     this.positions = Array.isArray(api.positions) ? api.positions.filter(p => !p.account_id || String(p.account_id) === activeId) : [];
                     this.orders = Array.isArray(api.orders) ? api.orders.filter(o => !o.account_id || String(o.account_id) === activeId) : [];
                     if (typeof api.subscribeQuotes === 'function') {

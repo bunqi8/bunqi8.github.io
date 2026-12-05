@@ -460,6 +460,7 @@ function bootWidget() {
         ]
     };
 
+    window.__tvChartReady = false;
     const widget = new TradingView.widget(widgetOptions);
     window.tvWidget = widget;
     
@@ -624,17 +625,6 @@ function bootWidget() {
 
         const activeChart = widget.activeChart();
 
-        // 3. Force URL overrides if they differ from the loaded layout memory
-        const currentSymbol = activeChart.symbol();
-        const currentInterval = activeChart.resolution();
-        
-        if (urlSymbol && currentSymbol !== urlSymbol) {
-            activeChart.setSymbol(urlSymbol, () => {});
-        }
-        if (urlInterval && currentInterval !== urlInterval) {
-            activeChart.setResolution(urlInterval, () => {});
-        }
-
         // 4. Bind URL synchronization (Always clean URL parameters)
         const updateUrl = () => {
             const currentUrl = new URL(window.location.origin + window.location.pathname);
@@ -655,8 +645,35 @@ function bootWidget() {
         };
         window.__tvUpdateUrlParams = updateUrl;
 
-        activeChart.onSymbolChanged().subscribe(null, updateUrl);
+        const finishReadySync = () => {
+            if (window.__tvChartReady) return;
+            window.__tvChartReady = true;
+            updateUrl();
+            if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
+                try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
+            }
+            if (window.WatchlistUI && typeof window.WatchlistUI.highlightActiveRow === 'function') {
+                try {
+                    window.WatchlistUI.activeChartSymbol = activeChart.symbol().toUpperCase();
+                    window.WatchlistUI.highlightActiveRow();
+                } catch (_) {}
+            }
+            if (window.MT5API && typeof window.MT5API.syncActiveAccountForSymbolExchange === 'function') {
+                try { window.MT5API.syncActiveAccountForSymbolExchange(activeChart.symbol()); } catch (_) {}
+            }
+            if (window.MT5API && typeof window.MT5API.refreshActiveChart === 'function') {
+                setTimeout(() => {
+                    try { window.MT5API.refreshActiveChart(false); } catch (_) {}
+                }, 350);
+            }
+        };
+
         activeChart.onSymbolChanged().subscribe(null, () => {
+            if (!window.__tvChartReady) return;
+            updateUrl();
+        });
+        activeChart.onSymbolChanged().subscribe(null, () => {
+            if (!window.__tvChartReady) return;
             if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
                 try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
             }
@@ -667,12 +684,55 @@ function bootWidget() {
                 } catch (_) {}
             }
         });
-        activeChart.onIntervalChanged().subscribe(null, updateUrl);
-        
-        // Push initial state
-        updateUrl();
-        if (window.TradeUIInstance && typeof window.TradeUIInstance.detectSymbolChange === 'function') {
-            try { window.TradeUIInstance.detectSymbolChange(); } catch (_) {}
+        activeChart.onIntervalChanged().subscribe(null, () => {
+            if (!window.__tvChartReady) return;
+            updateUrl();
+        });
+
+        // 3. Force URL overrides before enabling chart-ready URL sync so load_last_chart cannot overwrite URL symbol/account
+        const currentSymbol = activeChart.symbol();
+        const currentInterval = activeChart.resolution();
+        const needSymOverride = Boolean(urlSymbol && currentSymbol !== urlSymbol && (urlParams.has('symbol') || search.includes('symbol=')));
+        const needResOverride = Boolean(urlInterval && currentInterval !== urlInterval && (urlParams.has('interval') || search.includes('interval=')));
+
+        if (needSymOverride) {
+            const safetyTimer = setTimeout(finishReadySync, 2000);
+            try {
+                Promise.resolve(activeChart.setSymbol(urlSymbol, () => {
+                    clearTimeout(safetyTimer);
+                    if (needResOverride) {
+                        try {
+                            Promise.resolve(activeChart.setResolution(urlInterval, finishReadySync)).catch(finishReadySync);
+                        } catch (_) {
+                            finishReadySync();
+                        }
+                    } else {
+                        finishReadySync();
+                    }
+                })).catch(() => {
+                    clearTimeout(safetyTimer);
+                    finishReadySync();
+                });
+            } catch (_) {
+                clearTimeout(safetyTimer);
+                finishReadySync();
+            }
+        } else if (needResOverride) {
+            const safetyTimer = setTimeout(finishReadySync, 2000);
+            try {
+                Promise.resolve(activeChart.setResolution(urlInterval, () => {
+                    clearTimeout(safetyTimer);
+                    finishReadySync();
+                })).catch(() => {
+                    clearTimeout(safetyTimer);
+                    finishReadySync();
+                });
+            } catch (_) {
+                clearTimeout(safetyTimer);
+                finishReadySync();
+            }
+        } else {
+            finishReadySync();
         }
     });
 }

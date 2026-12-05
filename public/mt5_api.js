@@ -2039,7 +2039,19 @@
             this.notifyAccountListeners();
         }
 
+        _isChartModelReady(chartArg = null) {
+            if (typeof window === 'undefined' || !window.tvWidget || window.__tvChartReady === false) return false;
+            let chart = chartArg;
+            try {
+                if (!chart && typeof window.tvWidget.activeChart === 'function') chart = window.tvWidget.activeChart();
+                return Boolean(chart && chart._chartWidget && typeof chart._chartWidget.model === 'function' && chart._chartWidget.model());
+            } catch (_) {
+                return false;
+            }
+        }
+
         async refreshActiveChart(forceReset = false) {
+            if (typeof window !== 'undefined' && window.__tvChartReady === false) return;
             let chart = null;
             let currentSymbol = null;
             if (window.tvWidget && typeof window.tvWidget.activeChart === 'function') {
@@ -2051,7 +2063,7 @@
                 } catch (_) {}
             }
 
-            if (!chart || !currentSymbol) return;
+            if (!chart || !currentSymbol || !this._isChartModelReady(chart)) return;
 
             const cleanTicker = currentSymbol.split(':').pop().toUpperCase().trim();
             const activeAcc = this.getActiveAccount();
@@ -2116,8 +2128,8 @@
                     try {
                         if (typeof chart.resetData === 'function') {
                             chart.resetData();
-                        } else if (typeof chart.setSymbol === 'function') {
-                            chart.setSymbol(currentSymbol);
+                        } else if (typeof chart.setSymbol === 'function' && this._isChartModelReady(chart)) {
+                            Promise.resolve(chart.setSymbol(currentSymbol)).catch(() => {});
                         }
                     } catch (_) {}
                 }
@@ -2180,12 +2192,12 @@
         }
 
         recoverEmptyChartSeries(chartArg = null, symArg = null, resArg = null) {
-            if (typeof window === 'undefined' || !window.tvWidget) return;
+            if (typeof window === 'undefined' || !window.tvWidget || window.__tvChartReady === false) return;
             let chart = chartArg;
             try {
                 if (!chart && typeof window.tvWidget.activeChart === 'function') chart = window.tvWidget.activeChart();
             } catch (_) {}
-            if (!chart) return;
+            if (!chart || !this._isChartModelReady(chart)) return;
 
             let curSym = symArg;
             let curRes = resArg || this.activeResolution || '5';
@@ -2208,10 +2220,10 @@
             } catch (_) {}
 
             try {
-                if (typeof chart.setSymbol === 'function') {
-                    chart.setSymbol(curSym, () => {
+                if (typeof chart.setSymbol === 'function' && this._isChartModelReady(chart)) {
+                    Promise.resolve(chart.setSymbol(curSym, () => {
                         try { if (typeof chart.resetData === 'function') chart.resetData(); } catch (_) {}
-                    });
+                    })).catch(() => {});
                 }
             } catch (_) {}
 
@@ -2221,15 +2233,16 @@
                 this._seriesNudgePending = true;
                 setTimeout(() => {
                     this._seriesNudgePending = false;
-                    if (hasBarsRendered()) return;
+                    if (hasBarsRendered() || !this._isChartModelReady(chart)) return;
                     try {
                         const tmpRes = String(curRes) === '1' ? '5' : '1';
                         if (typeof chart.setResolution === 'function') {
-                            chart.setResolution(tmpRes, () => {
+                            Promise.resolve(chart.setResolution(tmpRes, () => {
                                 setTimeout(() => {
-                                    try { chart.setResolution(curRes); } catch (_) {}
+                                    if (!this._isChartModelReady(chart)) return;
+                                    try { Promise.resolve(chart.setResolution(curRes)).catch(() => {}); } catch (_) {}
                                 }, 80);
-                            });
+                            })).catch(() => {});
                         } else if (typeof chart.resetData === 'function') {
                             chart.resetData();
                         }
@@ -2704,7 +2717,7 @@
                 this.notifyAccountListeners();
                 this.notifyPositionListeners(this.positions);
                 this.notifyOrderListeners(this.orders);
-                this.reconnectWebSocket();
+                this.ensureWebSocket();
                 this.fetchDynamicSlRules(id).catch(() => {});
                 this.fetchStealthTargets(id).catch(() => {});
 
@@ -2815,8 +2828,16 @@
             }
 
             try {
+                if (!this._isChartModelReady(chart)) return;
                 if (chart.symbol() !== targetSymbol && typeof chart.setSymbol === 'function') {
-                    chart.setSymbol(targetSymbol);
+                    Promise.resolve(chart.setSymbol(targetSymbol, () => {
+                        try {
+                            if (typeof window.__tvUpdateUrlParams === 'function') window.__tvUpdateUrlParams();
+                            if (window.tvWidget && typeof window.tvWidget.saveChartToServer === 'function') {
+                                window.tvWidget.saveChartToServer();
+                            }
+                        } catch (_) {}
+                    })).catch(() => {});
                 } else if (typeof chart.resetData === 'function') {
                     chart.resetData();
                 }
