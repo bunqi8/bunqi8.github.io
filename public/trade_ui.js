@@ -8885,9 +8885,11 @@
                     throw new Error((res && res.error) ? res.error : 'Broker rejected pending SL/TP update');
                 }
                 const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
+                const finalOrdTicket = res.new_ticket || res.ticket || curOrd.ticket;
                 if (data && !data.destroyed) {
                     data.ord = {
                         ...curOrd,
+                        ticket: finalOrdTicket,
                         tp: nextTp,
                         sl: nextSl,
                         hide_tp: wantHideTp,
@@ -8902,6 +8904,29 @@
                     }
                 }
                 this.logActivity('Order Modified', `Pending #${curOrd.ticket} ${isTpEdit ? 'TP' : 'SL'} -> ${rounded || 'None'}${pending.hideTarget && rounded > 0 ? ' (🥷 Stealth)' : ''}`);
+                if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                    const ordSide = String(curOrd.type || '').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                    const effOrder = (data && data.ord) ? data.ord : curOrd;
+                    window.TVFleetMirror.publishLinkedTradeUpdate({
+                        accountId: curOrd.account_id,
+                        ticket: finalOrdTicket,
+                        prevTicket: curOrd.ticket,
+                        trade: effOrder,
+                        isPending: true,
+                        explicitTargets: {
+                            kind: 'pending',
+                            orderType: curOrd.mt5_type || curOrd.orderType || (ordSide === 'BUY' ? 'BUY_LIMIT' : 'SELL_LIMIT'),
+                            side: ordSide,
+                            entry: Number(curOrd.price || 0),
+                            lots: Number(curOrd.lots || 0),
+                            sl: Number(nextSl || 0),
+                            tp: Number(nextTp || 0),
+                            hideSl: Boolean(wantHideSl),
+                            hideTp: Boolean(wantHideTp),
+                            dynRule: this._getDynamicSlRuleForPos ? this._getDynamicSlRuleForPos({ ...curOrd, ticket: finalOrdTicket }) : null
+                        }
+                    }).catch(() => {});
+                }
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
 
@@ -11171,6 +11196,30 @@
                     const ok = await this._modifyPositionTarget(data, curPos, { sl: 0 }, data ? data.slLine : null, pending);
                     if (!ok) return;
                 } else {
+                    if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                        const side = String(curPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                        const effTp = Number(this._getEffectiveTargetPrice(curPos, 'tp') || 0);
+                        const sRule = this._getStealthRuleForPos ? this._getStealthRuleForPos(curPos) : null;
+                        const hideTp = effTp > 0 ? Boolean((sRule && sRule.hide_tp) || curPos.hide_tp) : false;
+                        window.TVFleetMirror.publishLinkedTradeUpdate({
+                            accountId: curPos.account_id,
+                            ticket: curPos.ticket,
+                            trade: curPos,
+                            isPending: Boolean(isPendingOrd),
+                            explicitTargets: {
+                                kind: isPendingOrd ? 'pending' : 'position',
+                                orderType: isPendingOrd ? (curPos.mt5_type || curPos.orderType || side) : side,
+                                side,
+                                entry: Number(isPendingOrd ? (curPos.price || 0) : (curPos.open_price || 0)),
+                                lots: Number(curPos.lots || 0),
+                                sl: 0,
+                                tp: effTp,
+                                hideSl: false,
+                                hideTp,
+                                dynRule: null
+                            }
+                        }).catch(() => {});
+                    }
                     this.syncNativeChartLines();
                     pending.status = 'done';
                     pending.statusText = '✓ Both Removed';
@@ -11394,11 +11443,46 @@
                     this._setCustomHardSlLocked(curPos.ticket, true);
                 }
                 if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                    const side = String(curPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                    const effSl = Number(this._getEffectiveTargetPrice(curPos, 'sl') || curPos.sl || 0);
+                    const effTp = Number(this._getEffectiveTargetPrice(curPos, 'tp') || curPos.tp || 0);
+                    const sRule = this._getStealthRuleForPos ? this._getStealthRuleForPos(curPos) : null;
+                    const hideSl = effSl > 0 ? Boolean((!isDelete && pending.dynStealth) || (sRule && sRule.hide_sl) || curPos.hide_sl) : false;
+                    const hideTp = effTp > 0 ? Boolean((!isDelete && pending.dynStealth) || (sRule && sRule.hide_tp) || curPos.hide_tp) : false;
+                    const dynRule = isDelete
+                        ? null
+                        : ((res && res.rule) || (this._getDynamicSlRuleForPos ? this._getDynamicSlRuleForPos(curPos) : null) || {
+                            trigger_price: nextPrice,
+                            timeframe: pending.dynTf || this._getDefaultDynamicSlTimeframe(curPos).timeframe,
+                            fallback_timeframe: this._getActiveChartResolution(),
+                            exit_mode: pending.dynExitMode || 'market',
+                            exit_preset: pending.dynExitMode === 'specific_price' ? (pending.dynExitPreset || 'last_candle_close') : 'market',
+                            exit_price: (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
+                                ? this._roundTargetPrice(pending.dynExitPrice, curPos.symbol)
+                                : 0,
+                            hard_sl: effSl,
+                            wick_trail: pending.dynWickTrail !== false,
+                            hard_sl_locked: Boolean(pending._hardSlUserEdited || this._isCustomHardSlLocked(curPos)),
+                            hide_sl: Boolean(pending.dynStealth),
+                            hide_tp: Boolean(pending.dynStealth)
+                        });
                     window.TVFleetMirror.publishLinkedTradeUpdate({
                         accountId: curPos.account_id,
                         ticket: curPos.ticket,
                         trade: curPos,
-                        isPending: Boolean(isPendingOrd)
+                        isPending: Boolean(isPendingOrd),
+                        explicitTargets: {
+                            kind: isPendingOrd ? 'pending' : 'position',
+                            orderType: isPendingOrd ? (curPos.mt5_type || curPos.orderType || side) : side,
+                            side,
+                            entry: Number(isPendingOrd ? (curPos.price || 0) : (curPos.open_price || 0)),
+                            lots: Number(curPos.lots || 0),
+                            sl: effSl,
+                            tp: effTp,
+                            hideSl,
+                            hideTp,
+                            dynRule
+                        }
                     }).catch(() => {});
                 }
                 if (data && !data.destroyed) {
@@ -11627,6 +11711,8 @@
                 const confirmedBrokerTp = res.broker_tp !== undefined ? Number(res.broker_tp) : (res.tp !== undefined ? Number(res.tp) : prevTp);
                 curPos.sl = confirmedBrokerSl;
                 curPos.tp = confirmedBrokerTp;
+                if (hideSlArg !== undefined) curPos.hide_sl = Boolean(hideSlArg);
+                if (hideTpArg !== undefined) curPos.hide_tp = Boolean(hideTpArg);
                 const effectiveConfirmedSl = hideSlArg ? nextSl : confirmedBrokerSl;
                 const effectiveConfirmedTp = hideTpArg ? nextTp : confirmedBrokerTp;
                 const confirmedSl = this._roundTargetPrice(effectiveConfirmedSl || 0, curPos.symbol);
@@ -11696,6 +11782,36 @@
                 const stealthLabel = (isTpEdit ? hideTpArg : hideSlArg) ? ' (🥷 Stealth Hidden)' : '';
                 const targetLabel = isTpEdit ? `TP ${confirmedTp || 'None'}${stealthLabel}` : `SL ${confirmedSl || 'None'}${stealthLabel}`;
                 this.logActivity('Position Modified', `Ticket #${curPos.ticket} ${targetLabel} (${transportDesc})`);
+                if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                    const side = String(curPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                    const sRule = this._getStealthRuleForPos ? this._getStealthRuleForPos(curPos) : null;
+                    const finalSl = isTpEdit ? Number(this._getEffectiveTargetPrice(curPos, 'sl') || curPos.sl || 0) : confirmedSl;
+                    const finalTp = isTpEdit ? confirmedTp : Number(this._getEffectiveTargetPrice(curPos, 'tp') || curPos.tp || 0);
+                    const finalHideSl = finalSl > 0
+                        ? (hideSlArg !== undefined ? Boolean(hideSlArg) : Boolean((sRule && sRule.hide_sl) || curPos.hide_sl))
+                        : false;
+                    const finalHideTp = finalTp > 0
+                        ? (hideTpArg !== undefined ? Boolean(hideTpArg) : Boolean((sRule && sRule.hide_tp) || curPos.hide_tp))
+                        : false;
+                    window.TVFleetMirror.publishLinkedTradeUpdate({
+                        accountId: curPos.account_id,
+                        ticket: curPos.ticket,
+                        trade: curPos,
+                        isPending: false,
+                        explicitTargets: {
+                            kind: 'position',
+                            orderType: side,
+                            side,
+                            entry: Number(curPos.open_price || 0),
+                            lots: Number(curPos.lots || 0),
+                            sl: finalSl,
+                            tp: finalTp,
+                            hideSl: finalHideSl,
+                            hideTp: finalHideTp,
+                            dynRule: this._getDynamicSlRuleForPos ? this._getDynamicSlRuleForPos(curPos) : null
+                        }
+                    }).catch(() => {});
+                }
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
 
@@ -13707,11 +13823,42 @@
                         }
 
                         if (window.TVFleetMirror && typeof window.TVFleetMirror.publishLinkedTradeUpdate === 'function') {
+                            const isPendPos = Boolean(pos.isPending || String(pos.mt5_type || '').includes('LIMIT') || String(pos.mt5_type || '').includes('STOP'));
+                            const posSide = String(pos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY';
+                            const finalDynRule = dynOn
+                                ? ((this._getDynamicSlRuleForPos && this._getDynamicSlRuleForPos(pos)) || {
+                                    trigger_price: this._roundTargetPrice(dynTrig, pos.symbol),
+                                    timeframe: dynTf,
+                                    fallback_timeframe: this._getActiveChartResolution(),
+                                    exit_mode: exitMode,
+                                    exit_preset: exitMode === 'specific_price' ? exitPreset : 'market',
+                                    exit_price: (exitMode === 'specific_price' && exitPreset === 'custom')
+                                        ? this._roundTargetPrice(dynCustomExit, pos.symbol)
+                                        : 0,
+                                    hard_sl: newSl > 0 ? this._roundTargetPrice(newSl, pos.symbol) : 0,
+                                    wick_trail: wickCheck ? Boolean(wickCheck.checked) : true,
+                                    hard_sl_locked: Boolean(slUserEdited && newSl > 0),
+                                    hide_sl: wantHideSl,
+                                    hide_tp: wantHideTp
+                                })
+                                : null;
                             window.TVFleetMirror.publishLinkedTradeUpdate({
                                 accountId: pos.account_id,
                                 ticket: pos.ticket,
                                 trade: pos,
-                                isPending: Boolean(pos.isPending || String(pos.mt5_type || '').includes('LIMIT') || String(pos.mt5_type || '').includes('STOP'))
+                                isPending: isPendPos,
+                                explicitTargets: {
+                                    kind: isPendPos ? 'pending' : 'position',
+                                    orderType: isPendPos ? (pos.mt5_type || pos.orderType || posSide) : posSide,
+                                    side: posSide,
+                                    entry: Number(isPendPos ? (pos.price || 0) : (pos.open_price || 0)),
+                                    lots: Number(pos.lots || 0),
+                                    sl: newSl > 0 ? this._roundTargetPrice(newSl, pos.symbol) : 0,
+                                    tp: newTp > 0 ? this._roundTargetPrice(newTp, pos.symbol) : 0,
+                                    hideSl: newSl > 0 ? Boolean(wantHideSl) : false,
+                                    hideTp: newTp > 0 ? Boolean(wantHideTp) : false,
+                                    dynRule: finalDynRule
+                                }
                             }).catch(() => {});
                         }
                         this.syncNativeChartLines();
