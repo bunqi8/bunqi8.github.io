@@ -1076,6 +1076,7 @@
                     font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
                     font-size: 12px !important;
                     font-weight: 600 !important;
+                    font-variant-numeric: tabular-nums !important;
                     line-height: 16px !important;
                     letter-spacing: normal !important;
                     text-align: center !important;
@@ -5620,7 +5621,7 @@
             this._confirmTrackerRaf = requestAnimationFrame(tick);
         }
 
-        _openInlineProtectionEditor(data, fallbackPos, lineObj) {
+        _openInlineProtectionEditor(data, fallbackPos, lineObj, opts = {}) {
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos) return;
             const decimals = this._getSymbolDecimals(curPos.symbol);
@@ -5648,10 +5649,12 @@
                 isTpEdit: false,
                 prevTp: curTp,
                 prevSl: curSl,
-                nextTp: curTp,
-                nextSl: curSl,
-                hideTp: stealthRule ? Boolean(stealthRule.hide_tp) : globalStealth,
-                hideSl: stealthRule ? Boolean(stealthRule.hide_sl) : globalStealth,
+                nextTp: opts && opts.nextTp !== undefined ? Number(opts.nextTp || 0) : curTp,
+                nextSl: opts && opts.nextSl !== undefined ? Number(opts.nextSl || 0) : curSl,
+                hideTp: opts && opts.hideTp !== undefined ? Boolean(opts.hideTp) : (stealthRule ? Boolean(stealthRule.hide_tp) : globalStealth),
+                hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : (stealthRule ? Boolean(stealthRule.hide_sl) : globalStealth),
+                stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
+                stagedLinkMeta: opts && opts.stagedLinkMeta ? opts.stagedLinkMeta : null,
                 prevPrice: Number(curPos.open_price || 0),
                 nextPrice: 0,
                 mode: 'edit_both',
@@ -7190,7 +7193,7 @@
             return this._roundTargetPrice(rawFallback, sym);
         }
 
-        openPendingOrderInlineEditor(ord, data = null, lineObj = null) {
+        openPendingOrderInlineEditor(ord, data = null, lineObj = null, opts = {}) {
             if (!ord) return;
             const now = Date.now();
             if (now - (this._lastProtectionModalAt || 0) < 180) return;
@@ -7224,15 +7227,17 @@
                 lineObj: resolvedLine,
                 isTpEdit: false,
                 prevLots: curLots,
-                nextLots: curLots,
+                nextLots: opts && opts.nextLots !== undefined ? Number(opts.nextLots) : curLots,
                 prevPrice: curPrice,
-                nextPrice: curPrice,
+                nextPrice: opts && opts.nextPrice !== undefined ? Number(opts.nextPrice) : curPrice,
                 prevTp: curTp,
-                nextTp: curTp,
+                nextTp: opts && opts.nextTp !== undefined ? Number(opts.nextTp || 0) : curTp,
                 prevSl: curSl,
-                nextSl: curSl,
-                hideTp: this._resolveInitialPendingStealth(curOrd, 'tp'),
-                hideSl: this._resolveInitialPendingStealth(curOrd, 'sl'),
+                nextSl: opts && opts.nextSl !== undefined ? Number(opts.nextSl || 0) : curSl,
+                hideTp: opts && opts.hideTp !== undefined ? Boolean(opts.hideTp) : this._resolveInitialPendingStealth(curOrd, 'tp'),
+                hideSl: opts && opts.hideSl !== undefined ? Boolean(opts.hideSl) : this._resolveInitialPendingStealth(curOrd, 'sl'),
+                stagedDynRule: opts && opts.stagedDynRule !== undefined ? opts.stagedDynRule : undefined,
+                stagedLinkMeta: opts && opts.stagedLinkMeta ? opts.stagedLinkMeta : null,
                 mode: 'edit_pending_order',
                 status: 'idle',
                 statusText: '',
@@ -7395,6 +7400,12 @@
                         });
                         return;
                     }
+                    if (pending.stagedLinkMeta && window.MT5API && typeof window.MT5API.ensureAutoTradingEnabled === 'function') {
+                        const algoRes = await window.MT5API.ensureAutoTradingEnabled(curOrd.account_id);
+                        if (algoRes && algoRes.success === false && algoRes.trade_allowed === false) {
+                            throw new Error(`Could not auto-enable Algo Trading: ${algoRes.error || 'denied'}`);
+                        }
+                    }
                     const res = await window.TradingEngine.modifyOrder({
                         ticket: curOrd.ticket,
                         accountId: curOrd.account_id,
@@ -7411,6 +7422,52 @@
                     const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
                     const finalTicket = res.new_ticket || res.ticket || curOrd.ticket;
                     const replacedNote = res.replaced ? ` (replaced #${curOrd.ticket} → #${finalTicket})` : '';
+                    if (pending.stagedDynRule !== undefined) {
+                        if (pending.stagedDynRule && pending.stagedDynRule.trigger_price > 0 && typeof window.TradingEngine.setDynamicSlRule === 'function') {
+                            try {
+                                await window.TradingEngine.setDynamicSlRule({
+                                    accountId: curOrd.account_id,
+                                    ticket: finalTicket,
+                                    symbol: curOrd.symbol || this.currentSymbol,
+                                    triggerPrice: pending.stagedDynRule.trigger_price,
+                                    timeframe: pending.stagedDynRule.timeframe,
+                                    fallbackTimeframe: pending.stagedDynRule.fallback_timeframe || this._getActiveChartResolution(),
+                                    exitMode: pending.stagedDynRule.exit_mode || 'market',
+                                    exitPreset: pending.stagedDynRule.exit_preset || 'market',
+                                    exitPrice: pending.stagedDynRule.exit_price || 0,
+                                    hardSl: nextSl > 0 ? nextSl : (pending.stagedDynRule.hard_sl || 0),
+                                    digits: pending.decimals,
+                                    wickTrail: pending.stagedDynRule.wick_trail !== false,
+                                    hardSlLocked: Boolean(pending.stagedDynRule.hard_sl_locked),
+                                    hideSl: Boolean(pending.stagedDynRule.hide_sl),
+                                    hideTp: Boolean(pending.stagedDynRule.hide_sl)
+                                });
+                            } catch (_) {}
+                        } else if (pending.stagedDynRule === null && typeof window.TradingEngine.deleteDynamicSlRule === 'function') {
+                            try { await window.TradingEngine.deleteDynamicSlRule(finalTicket, curOrd.account_id); } catch (_) {}
+                        }
+                    }
+                    if (pending.stagedLinkMeta && window.TVFleetMirror && typeof window.TVFleetMirror.recordClonedLink === 'function') {
+                        window.TVFleetMirror.recordClonedLink({
+                            targetAccountId: curOrd.account_id,
+                            targetTicket: finalTicket,
+                            sourceAccountId: pending.stagedLinkMeta.sourceAccountId,
+                            sourceTicket: pending.stagedLinkMeta.sourceTicket,
+                            symbol: curOrd.symbol || this.currentSymbol,
+                            sourceSymbol: pending.stagedLinkMeta.sourceSymbol || curOrd.symbol || this.currentSymbol,
+                            side: isBuy ? 'BUY' : 'SELL',
+                            kind: 'pending',
+                            orderType: curOrd.mt5_type || curOrd.orderType || '',
+                            price: nextPrice,
+                            lots: nextLots,
+                            sl: nextSl,
+                            tp: nextTp,
+                            hideSl: wantHideSl,
+                            hideTp: wantHideTp,
+                            dynSlRule: pending.stagedDynRule || null,
+                            linkType: pending.stagedLinkMeta.linkType || 'copied'
+                        }).catch(() => {});
+                    }
                     if (pending.data && !pending.data.destroyed) {
                         pending.data.pendingTpPrice = null;
                         pending.data.pendingSlPrice = null;
@@ -7975,6 +8032,12 @@
                 curPos.sl = wantHideSl ? 0 : nextSl;
                 try {
                     const t0 = Date.now();
+                    if (pending.stagedLinkMeta && window.MT5API && typeof window.MT5API.ensureAutoTradingEnabled === 'function') {
+                        const algoRes = await window.MT5API.ensureAutoTradingEnabled(curPos.account_id);
+                        if (algoRes && algoRes.success === false && algoRes.trade_allowed === false) {
+                            throw new Error(`Could not auto-enable Algo Trading: ${algoRes.error || 'denied'}`);
+                        }
+                    }
                     const res = await window.TradingEngine.modifyPosition({
                         ticket: curPos.ticket,
                         tp: nextTp,
@@ -7988,6 +8051,52 @@
                     }
                     if (res.broker_tp !== undefined) curPos.tp = Number(res.broker_tp);
                     if (res.broker_sl !== undefined) curPos.sl = Number(res.broker_sl);
+                    if (pending.stagedDynRule !== undefined) {
+                        if (pending.stagedDynRule && pending.stagedDynRule.trigger_price > 0 && typeof window.TradingEngine.setDynamicSlRule === 'function') {
+                            try {
+                                await window.TradingEngine.setDynamicSlRule({
+                                    accountId: curPos.account_id,
+                                    ticket: curPos.ticket,
+                                    symbol: curPos.symbol || this.currentSymbol,
+                                    triggerPrice: pending.stagedDynRule.trigger_price,
+                                    timeframe: pending.stagedDynRule.timeframe,
+                                    fallbackTimeframe: pending.stagedDynRule.fallback_timeframe || this._getActiveChartResolution(),
+                                    exitMode: pending.stagedDynRule.exit_mode || 'market',
+                                    exitPreset: pending.stagedDynRule.exit_preset || 'market',
+                                    exitPrice: pending.stagedDynRule.exit_price || 0,
+                                    hardSl: nextSl > 0 ? nextSl : (pending.stagedDynRule.hard_sl || 0),
+                                    digits: pending.decimals,
+                                    wickTrail: pending.stagedDynRule.wick_trail !== false,
+                                    hardSlLocked: Boolean(pending.stagedDynRule.hard_sl_locked),
+                                    hideSl: Boolean(pending.stagedDynRule.hide_sl),
+                                    hideTp: Boolean(pending.stagedDynRule.hide_sl)
+                                });
+                            } catch (_) {}
+                        } else if (pending.stagedDynRule === null && typeof window.TradingEngine.deleteDynamicSlRule === 'function') {
+                            try { await window.TradingEngine.deleteDynamicSlRule(curPos.ticket, curPos.account_id); } catch (_) {}
+                        }
+                    }
+                    if (pending.stagedLinkMeta && window.TVFleetMirror && typeof window.TVFleetMirror.recordClonedLink === 'function') {
+                        window.TVFleetMirror.recordClonedLink({
+                            targetAccountId: curPos.account_id,
+                            targetTicket: curPos.ticket,
+                            sourceAccountId: pending.stagedLinkMeta.sourceAccountId,
+                            sourceTicket: pending.stagedLinkMeta.sourceTicket,
+                            symbol: curPos.symbol || this.currentSymbol,
+                            sourceSymbol: pending.stagedLinkMeta.sourceSymbol || curPos.symbol || this.currentSymbol,
+                            side: String(curPos.type || 'BUY').toUpperCase().includes('SELL') ? 'SELL' : 'BUY',
+                            kind: 'position',
+                            orderType: String(curPos.type || 'BUY').toUpperCase(),
+                            price: Number(curPos.open_price || 0),
+                            lots: Number(curPos.lots || 0),
+                            sl: nextSl,
+                            tp: nextTp,
+                            hideSl: wantHideSl,
+                            hideTp: wantHideTp,
+                            dynSlRule: pending.stagedDynRule || null,
+                            linkType: pending.stagedLinkMeta.linkType || 'matched'
+                        }).catch(() => {});
+                    }
                     const elapsed = Number.isFinite(res.latencyMs) ? res.latencyMs : (Date.now() - t0);
                     const via = res.transport === 'websocket'
                         ? `Applied via WS · ${elapsed}ms`
