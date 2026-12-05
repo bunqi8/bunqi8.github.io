@@ -6318,20 +6318,127 @@
                     : allEntries;
 
                 let layoutChanged = false;
-                // Single-order fast path: restore any prior column/stagger offsets cleanly
-                if (visibleEntries.length <= 1) {
-                    for (const [, data] of visibleEntries) {
-                        if (!data || data.destroyed) continue;
-                        for (const adapter of [data.posLine, data.line, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine, data.tpArmLine, data.slArmLine]) {
-                            if (restoreAdapterLayout(adapter, data)) layoutChanged = true;
+                const ensureBaseLoc = (adapter, isLeftSide) => {
+                    if (!adapter || adapter._tvBaseLineLoc) return;
+                    adapter._tvBaseLineLoc = isLeftSide
+                        ? { len: -16, unit: 'pixel', leftDist: 16, isLeft: true }
+                        : { len: 16, unit: 'pixel', rightDist: 16, isLeft: false };
+                };
+
+                const layoutSide = (sideItems, isLeftSide) => {
+                    if (sideItems.length <= 1) {
+                        for (const it of sideItems) {
+                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                        }
+                        return;
+                    }
+                    const assignBands = (subset) => {
+                        subset.sort((a, b) => a.y - b.y);
+                        let curBandY = null;
+                        let prevY = null;
+                        for (const it of subset) {
+                            if (prevY === null || Math.abs(it.y - prevY) > 23) curBandY = it.y;
+                            it.bandMinY = curBandY;
+                            prevY = it.y;
+                        }
+                    };
+                    assignBands(sideItems.filter(it => (roleRank[it.role] ?? 9) === 0));
+                    assignBands(sideItems.filter(it => (roleRank[it.role] ?? 9) !== 0));
+
+                    sideItems.sort((a, b) => {
+                        const ra = roleRank[a.role] ?? 9;
+                        const rb = roleRank[b.role] ?? 9;
+                        if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
+                        if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
+                        const otA = Number((a.pos && a.pos.open_time) || 0);
+                        const otB = Number((b.pos && b.pos.open_time) || 0);
+                        if (otA !== otB) return otB - otA;
+                        if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
+                        return ra - rb;
+                    });
+
+                    const placed = [];
+                    for (const it of sideItems) {
+                        const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
+                        if (isLeftSide) {
+                            const overlapsLeft = (candLeft) => {
+                                const clampedLeft = Math.min(Math.max(12, candLeft), Math.max(12, it.paneW - it.width - 12));
+                                const candRight = clampedLeft + it.width;
+                                return peers.some(p => !(candRight <= p.left - 10 || candLeft >= p.right + 10));
+                            };
+                            if (peers.length === 0 || !overlapsLeft(it.natDist)) {
+                                if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                                placed.push({ y: it.y, left: it.natDist, right: it.natDist + it.width });
+                                continue;
+                            }
+                            const minLeftPx = 16;
+                            const maxLeftDist = Math.max(minLeftPx, it.paneW - it.width - 16);
+                            let chosenLeft = null;
+                            const stepRightCands = peers.map(p => p.right + 10).sort((a, b) => a - b);
+                            for (const cLeft of stepRightCands) {
+                                const clamped = Math.round(Math.max(minLeftPx, Math.min(maxLeftDist, cLeft)));
+                                if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
+                            }
+                            if (chosenLeft !== null) {
+                                const targetLen = -chosenLeft;
+                                const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                                const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                                if (curUnit !== 'pixel' || Math.abs(Number(curLen) - targetLen) > 2) {
+                                    it.adapter.setLineLength(targetLen, 'pixel');
+                                    it.adapter._tvStaggerApplied = true;
+                                    this._forceLineRedraw(it.adapter);
+                                    layoutChanged = true;
+                                }
+                                placed.push({ y: it.y, left: chosenLeft, right: chosenLeft + it.width });
+                            } else {
+                                placed.push({ y: it.y, left: it.natDist, right: it.natDist + it.width });
+                            }
+                            continue;
+                        }
+
+                        const overlapsRight = (candDist) => {
+                            const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                            const candLeft = candRight - it.width;
+                            return peers.some(p => !(candRight <= p.left - 10 || candLeft >= p.right + 10));
+                        };
+                        if (peers.length === 0 || !overlapsRight(it.natDist)) {
+                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                            const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
+                            placed.push({ y: it.y, left: natRight - it.width, right: natRight });
+                            continue;
+                        }
+                        const minRightPx = 16;
+                        const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 16);
+                        let chosenDist = null;
+                        const stepLeftCands = peers.map(p => (it.paneW - p.left) + 10).sort((a, b) => a - b);
+                        for (const cDist of stepLeftCands) {
+                            const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                            if (!overlapsRight(clamped)) { chosenDist = clamped; break; }
+                        }
+                        if (chosenDist !== null) {
+                            const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                            const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                            if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
+                                it.adapter.setLineLength(chosenDist, 'pixel');
+                                it.adapter._tvStaggerApplied = true;
+                                this._forceLineRedraw(it.adapter);
+                                layoutChanged = true;
+                            }
+                            const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
+                            placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
+                        } else {
+                            const natRight = it.paneW - Math.min(it.paneW - it.width, it.natDist);
+                            placed.push({ y: it.y, left: natRight - it.width, right: natRight });
                         }
                     }
-                }
+                };
 
-                const items = [];
+                const rightItems = [];
+                const leftItems = [];
                 const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
                 for (const [ticket, data] of visibleEntries) {
                     if (!data || data.destroyed) continue;
+                    const isLeftSide = Boolean(data.isPendingOrderData);
                     const entryAdapter = data.posLine || data.line;
                     const entryPos = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
                     for (const [role, adapter] of [['pos', entryAdapter], ['tp', data.tpLine], ['sl', data.slLine], ['dyn', data.dynSlLine], ['proj_tp', data.projTpLine], ['tp_arm', data.tpArmLine], ['sl_arm', data.slArmLine]]) {
@@ -6339,113 +6446,23 @@
                         if (!adapter._tvOrderRendererPatched) {
                             this._patchLineOrderIdCanvasRenderer(adapter, ticket);
                         }
+                        ensureBaseLoc(adapter, isLeftSide);
                         const m = this._getLineCanvasHitMetrics(adapter);
                         if (!m || !Number.isFinite(m.y)) continue;
                         const c = m.cache;
                         if (!c || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
-                        const width = Math.max(60, Math.round(c.right - c.left));
+                        const width = Math.max(50, Math.round(c.right - c.left));
                         const paneW = (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width()))
                             ? Number(m.pane.width())
                             : Math.max(820, Math.round(c.right * 1.9));
-                        if (!adapter._tvBaseLineLoc && (!adapter.getLineLengthUnit || adapter.getLineLengthUnit() !== 'pixel')) {
-                            adapter._tvBaseLineLoc = {
-                                len: typeof adapter.getLineLength === 'function' ? adapter.getLineLength() : 50,
-                                unit: typeof adapter.getLineLengthUnit === 'function' ? adapter.getLineLengthUnit() : 'percentage',
-                                rightDist: Math.max(20, Math.round(paneW - c.right))
-                            };
-                        }
-                        const natRightDist = adapter._tvBaseLineLoc
-                            ? adapter._tvBaseLineLoc.rightDist
-                            : Math.max(20, Math.round(paneW - c.right));
-                        items.push({ ticket, pos: entryPos, data, role, adapter, y: m.y, width, paneW, natRightDist });
+                        const natDist = isLeftSide ? (adapter._tvBaseLineLoc.leftDist || 16) : (adapter._tvBaseLineLoc.rightDist || 16);
+                        const item = { ticket, pos: entryPos, data, role, adapter, y: m.y, width, paneW, natDist };
+                        if (isLeftSide) leftItems.push(item);
+                        else rightItems.push(item);
                     }
                 }
-                if (visibleEntries.length > 1) {
-                    if (items.length <= 1) {
-                        for (const it of items) {
-                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
-                        }
-                    } else {
-                        // Partition overlapping vertical bands (within 23px pill height) per role class
-                        // so clicking/focusing stacked orders never swaps their horizontal slots
-                        const assignBands = (subset) => {
-                            subset.sort((a, b) => a.y - b.y);
-                            let curBandY = null;
-                            let prevY = null;
-                            for (const it of subset) {
-                                if (prevY === null || Math.abs(it.y - prevY) > 23) {
-                                    curBandY = it.y;
-                                }
-                                it.bandMinY = curBandY;
-                                prevY = it.y;
-                            }
-                        };
-                        assignBands(items.filter(it => (roleRank[it.role] ?? 9) === 0));
-                        assignBands(items.filter(it => (roleRank[it.role] ?? 9) !== 0));
-
-                        // Strictly deterministic sort (invariant to click/focus/hover):
-                        // Entry pills first, grouped by vertical band, then fixed chronological/ticket order
-                        items.sort((a, b) => {
-                            const ra = roleRank[a.role] ?? 9;
-                            const rb = roleRank[b.role] ?? 9;
-                            if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
-                            if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
-                            const otA = Number((a.pos && a.pos.open_time) || 0);
-                            const otB = Number((b.pos && b.pos.open_time) || 0);
-                            if (otA !== otB) return otB - otA;
-                            if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
-                            return ra - rb;
-                        });
-
-                        const placed = [];
-                        for (const it of items) {
-                            const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
-                            const overlaps = (candDist) => {
-                                const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
-                                const candLeft = candRight - it.width;
-                                return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
-                            };
-
-                            if (peers.length === 0 || !overlaps(it.natRightDist)) {
-                                if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
-                                const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
-                                placed.push({ y: it.y, left: natRight - it.width, right: natRight });
-                                continue;
-                            }
-
-                            const minRightPx = 24;
-                            const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
-                            let chosenDist = null;
-                            const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
-                            for (const cDist of stepLeftCands) {
-                                const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                                if (!overlaps(clamped)) { chosenDist = clamped; break; }
-                            }
-                            if (chosenDist === null) {
-                                const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
-                                for (const cDist of stepRightCands) {
-                                    const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                                    if (!overlaps(clamped)) { chosenDist = clamped; break; }
-                                }
-                            }
-                            if (chosenDist !== null) {
-                                const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
-                                const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
-                                if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
-                                    it.adapter.setLineLength(chosenDist, 'pixel');
-                                    it.adapter._tvStaggerApplied = true;
-                                    this._forceLineRedraw(it.adapter);
-                                    layoutChanged = true;
-                                }
-                                const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
-                                placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
-                            } else {
-                                const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
-                                placed.push({ y: it.y, left: natRight - it.width, right: natRight });
-                            }
-                        }
-                    }
-                }
+                layoutSide(rightItems, false);
+                layoutSide(leftItems, true);
                 if (layoutChanged) {
                     requestAnimationFrame(() => this._refreshOrderGroupHighlight());
                 }
@@ -6638,19 +6655,24 @@
                 const tam = data.tpArmLine ? this._getLineCanvasHitMetrics(data.tpArmLine) : null;
                 const sam = data.slArmLine ? this._getLineCanvasHitMetrics(data.slArmLine) : null;
 
+                const isLeftRail = Boolean(data.isPendingOrderData);
                 let ys = [];
                 let rightEdges = [];
+                let leftEdges = [];
                 if (!multi && stealthFocus) {
                     if (this._hoveredStealthTarget.field === 'tp') {
                         ys = [tm?.y, tam?.y].filter(y => Number.isFinite(y));
                         rightEdges = [tm?.cache?.right, tam?.cache?.right].filter(x => Number.isFinite(x));
+                        leftEdges = [tm?.cache?.left, tam?.cache?.left].filter(x => Number.isFinite(x));
                     } else {
                         ys = [sm?.y, dm?.y, sam?.y].filter(y => Number.isFinite(y));
                         rightEdges = [sm?.cache?.right, dm?.cache?.right, sam?.cache?.right].filter(x => Number.isFinite(x));
+                        leftEdges = [sm?.cache?.left, dm?.cache?.left, sam?.cache?.left].filter(x => Number.isFinite(x));
                     }
                 } else {
                     ys = [pm?.y, tm?.y, sm?.y, dm?.y, tam?.y, sam?.y].filter(y => Number.isFinite(y));
                     rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right, dm?.cache?.right].filter(x => Number.isFinite(x));
+                    leftEdges = [pm?.cache?.left, tm?.cache?.left, sm?.cache?.left, dm?.cache?.left].filter(x => Number.isFinite(x));
                 }
                 if (ys.length < 2) {
                     if (rail) rail.style.display = 'none';
@@ -6659,9 +6681,9 @@
 
                 const canvas = this._getMainChartPaneCanvas(iframeDoc, pm || tm || sm || dm || tam || sam);
                 const cRect = canvas && typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : { top: 0, left: 0, width: 800, height: 500 };
-                const anchorX = rightEdges.length > 0
-                    ? Math.min(cRect.width - 14, Math.max(...rightEdges) + 8)
-                    : Math.max(40, cRect.width - 80);
+                const anchorX = isLeftRail
+                    ? (leftEdges.length > 0 ? Math.max(4, Math.min(...leftEdges) - 8) : 8)
+                    : (rightEdges.length > 0 ? Math.min(cRect.width - 6, Math.max(...rightEdges) + 6) : Math.max(40, cRect.width - 10));
 
                 const minY = Math.min(...ys);
                 const maxY = Math.max(...ys);
@@ -11752,7 +11774,9 @@
                     .setLineColor(isBuy ? '#2962ff' : '#f23645')
                     .setLineStyle(0) // Solid 1px line for executed positions
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof posLine.setLineLength === 'function') posLine.setLineLength(16, 'pixel'); } catch (_) {}
+                posLine
                     .setCloseTooltip("Close Position")
                     .setTooltip("Drag up/down to set TP / SL")
                     .setProtectTooltip("Double-click to edit SL / TP")
@@ -11825,7 +11849,9 @@
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(desiredTpStyle)
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof tpLine.setLineLength === 'function') tpLine.setLineLength(16, 'pixel'); } catch (_) {}
+                tpLine
                     .setCancelTooltip("Cancel Take Profit")
                     .setModifyTooltip(tpTip)
                     .setCancellable(true)
@@ -11932,7 +11958,9 @@
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(desiredSlStyle)
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof slLine.setLineLength === 'function') slLine.setLineLength(16, 'pixel'); } catch (_) {}
+                slLine
                     .setCancelTooltip("Cancel Stop Loss")
                     .setModifyTooltip(slTip)
                     .setCancellable(true)
@@ -12023,7 +12051,9 @@
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(1)
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof dynLine.setLineLength === 'function') dynLine.setLineLength(data && data.isPendingOrderData ? -16 : 16, 'pixel'); } catch (_) {}
+                dynLine
                     .setCancelTooltip("Delete Dynamic Candle-Close SL")
                     .setModifyTooltip("Drag to adjust Dynamic SL trigger · Double-click to edit Dynamic SL")
                     .setCancellable(true)
@@ -12095,7 +12125,9 @@
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(2) // Dotted read-only forecast line
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof projLine.setLineLength === 'function') projLine.setLineLength(data && data.isPendingOrderData ? -16 : 16, 'pixel'); } catch (_) {}
+                projLine
                     .setModifyTooltip(projTip)
                     .setTooltip(projTip)
                     .setCancellable(false)
@@ -12128,13 +12160,14 @@
             const sameAsTrig = Boolean(projInfo.sameAsTrig);
             if (data.lastProjTpSameAsTrig !== sameAsTrig && typeof projLine.setLineLength === 'function') {
                 data.lastProjTpSameAsTrig = sameAsTrig;
+                const isPendProj = Boolean(data && data.isPendingOrderData);
                 try {
                     if (sameAsTrig) {
-                        projLine.setLineLength(26, 'percentage');
+                        projLine.setLineLength(isPendProj ? -180 : 180, 'pixel');
                     } else if (projLine._tvBaseLineLoc) {
                         projLine.setLineLength(projLine._tvBaseLineLoc.len, projLine._tvBaseLineLoc.unit);
                     } else {
-                        projLine.setLineLength(50, 'percentage');
+                        projLine.setLineLength(isPendProj ? -16 : 16, 'pixel');
                     }
                     this._forceLineRedraw(projLine);
                 } catch (_) {}
@@ -12602,7 +12635,9 @@
                     .setLineColor(isBuy ? '#2962ff' : '#f23645')
                     .setLineStyle(2) // Dashed 1px line for pending orders
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof line.setLineLength === 'function') line.setLineLength(-16, 'pixel'); } catch (_) {}
+                line
                     .setCancelTooltip(ord.isDraft ? "Remove Draft Line" : "Cancel Order")
                     .setModifyTooltip("Drag line to move Entry Price · Double-click for inline Qty / Px / TP / SL")
                     .setCancellable(true)
@@ -12752,7 +12787,9 @@
                     .setDirection(isBuy ? 'sell' : 'buy')
                     .setLineStyle(desiredStyle)
                     .setLineWidth(1)
-                    .setExtendLeft(true)
+                    .setExtendLeft(true);
+                try { if (typeof targetLine.setLineLength === 'function') targetLine.setLineLength(-16, 'pixel'); } catch (_) {}
+                targetLine
                     .setCancelTooltip(isTp ? 'Cancel Pending TP' : 'Cancel Pending SL')
                     .setModifyTooltip(tip)
                     .setCancellable(true)

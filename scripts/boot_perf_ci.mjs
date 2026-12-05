@@ -265,8 +265,20 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             const hoveredOut = ui._hoveredOrderTicket == null;
             ui._hoveredOrderTicket = prevHover;
             const posEntry = ui.nativeLines?.get(paperPos.ticket)?.posLine;
-            const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1) : true;
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
+            const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1 && posEntry.getLineLengthUnit?.() === 'pixel' && posEntry.getLineLength?.() === 16) : true;
+            let pendLeftOk = true;
+            if (window.PaperTrading && typeof window.PaperTrading.placeOrder === 'function') {
+              const pRes = window.PaperTrading.placeOrder({ symbol: 'DERIV:BTCUSD', type: 'BUY', orderType: 'limit', lots: 0.1, price: 85000 });
+              if (pRes && pRes.ticket) {
+                ui.syncNativeChartLines();
+                await new Promise((r) => setTimeout(r, 80));
+                const pendLine = ui.nativeOrderLines?.get(pRes.ticket)?.line;
+                if (pendLine) {
+                  pendLeftOk = pendLine.getLineLengthUnit?.() === 'pixel' && pendLine.getLineLength?.() === -16 && pendLine.getLineStyle?.() === 2;
+                }
+              }
+            }
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('BUY +$12.50') && hovSlTxt.includes('SL') && minQty === '+0.1' && minSellQty === '-0.1';
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
