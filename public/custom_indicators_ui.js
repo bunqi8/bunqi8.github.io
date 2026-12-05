@@ -1,6 +1,4 @@
 function setupCustomIndicatorsDialog(widget) {
-    if (!widget || window.__tvCustomIndDialogInstalled) return;
-    window.__tvCustomIndDialogInstalled = true;
     widget.headerReady().then(function() {
         const iframe = document.querySelector('#tv_chart_container iframe');
         const iframeDoc = iframe.contentWindow.document;
@@ -3523,7 +3521,4 @@ function setupCustomIndicatorsDialog(widget) {
             }
         });
     });
-}
-if (typeof window !== 'undefined' && window.tvWidget && !window.__tvCustomIndDialogInstalled) {
-    setupCustomIndicatorsDialog(window.tvWidget);
 }

@@ -1326,15 +1326,10 @@ window.loadSymbol = function(symbol) {
     }
 };
 
-const initOptionsChainUI = () => {
+window.addEventListener('DOMContentLoaded', () => {
     buildModal();
     fetchExpiries();
-};
-if (document.readyState === 'loading') {
-    window.addEventListener('DOMContentLoaded', initOptionsChainUI);
-} else {
-    initOptionsChainUI();
-}
+});
 
 window.addEventListener('hf_expiry_updated', (e) => {
     // If the modal is currently open, auto-refresh the list when background sync completes a folder

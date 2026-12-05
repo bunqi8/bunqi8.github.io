@@ -335,79 +335,48 @@
             }, 1000);
         })();
     </script>
-    <!-- Stage 1: Critical-path scripts ONLY for fast chart render -->
+    <!-- Blackbox Flight Recorder & Crash Forensics Engine (Continuous Telemetry & Hourly Auto-Download) -->
+    <script defer src="flight_recorder.js?v=20261205fastboot4"></script>
+
+    <!-- Load the lightly obfuscated core engine -->
     <script defer src="chart_engine/core.standalone.js?v=20261022log3"></script>
-    <script>
-        (function () {
-            const sym = String(new URLSearchParams(window.location.search).get('symbol') || '').toUpperCase();
-            const needsDuckDbNow = !sym || /^(NSE:|BSE:|MCX:|FYERS:)/.test(sym) || /(NIFTY|SENSEX|BANKEX|CRUDE|NATURALGAS|GOLDM?|SILVERM?|COPPER|ZINC)/.test(sym);
-            const injectScript = (src, opts = {}) => {
-                const s = document.createElement('script');
-                s.src = src;
-                if (opts.type) s.type = opts.type;
-                s.async = Boolean(opts.async);
-                if (opts.defer) s.defer = true;
-                if (opts.onload) s.onload = opts.onload;
-                document.head.appendChild(s);
-                return s;
-            };
-            if (needsDuckDbNow) {
-                window.__tvDuckDbInjected = true;
-                injectScript('duckdb-init.js?v=20261007a', { type: 'module', async: true });
-            }
-            window.__tvLoadDeferredUI = function (reason) {
-                if (window.__tvDeferredUILoaded) return;
-                window.__tvDeferredUILoaded = true;
-                try { if (window.__tvBootTrace) window.__tvBootTrace.mark('ui:deferred_wave_start', String(reason || 'ready')); } catch (_) {}
-                const onUiLoaded = () => {
-                    try { if (typeof window.__tvMountDeferredButtons === 'function') window.__tvMountDeferredButtons(); } catch (_) {}
-                };
-                // Wave 1 (ordered async=false): Active trading & toolbar suite immediately after chart renders
-                const wave1 = [
-                    'fleet_mirror.js?v=20261205fleetui1',
-                    'trade_ui.js?v=20261205trace1',
-                    'mt5_ui.js?v=20261205sync1',
-                    'watchlist_ui.js?v=20261205trace1',
-                    'fyers_ui.js?v=20261021zb'
-                ];
-                // Wave 2 (non-blocking async): Secondary modals & telemetry after Wave 1 starts
-                const wave2 = [
-                    { src: 'custom_indicators_ui.js?v=20261205fastboot5', ordered: true },
-                    { src: 'strategy_engine.js?v=20261125exec1', ordered: true },
-                    { src: 'strategy_tester_ui.js?v=20261205fastboot5', ordered: true },
-                    { src: 'bar_limit_ui.js?v=20261023tvbtn5' },
-                    { src: 'dataset_timing.js?v=20261129mcxfix3' },
-                    { src: 'options_chain.js?v=20261205fastboot5', type: 'module' },
-                    { src: 'build_status.js?v=20261205fastboot2' },
-                    { src: 'flight_recorder.js?v=20261205fastboot4' },
-                    { src: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs/loader.min.js' }
-                ];
-                wave1.forEach(src => injectScript(src, { async: false, onload: onUiLoaded }));
-                setTimeout(() => {
-                    if (!window.__tvDuckDbInjected) {
-                        window.__tvDuckDbInjected = true;
-                        injectScript('duckdb-init.js?v=20261007a', { type: 'module', async: true });
-                    }
-                    wave2.forEach(item => injectScript(item.src, {
-                        type: item.type || undefined,
-                        async: !item.ordered,
-                        onload: onUiLoaded
-                    }));
-                }, 400);
-            };
-        })();
-    </script>
+    <script type="module" async src="duckdb-init.js?v=20261007a"></script>
+    <script defer src="dataset_timing.js?v=20261129mcxfix3"></script>
+    <script defer src="bar_limit_ui.js?v=20261023tvbtn5"></script>
     <script defer src="mt5_parquet.js?v=20261205hfdisabled1"></script>
     <script defer src="datafeed.js?v=20261205trace1"></script>
     <script defer src="cache.js?v=20261205fastboot4"></script>
+    <script type="module" src="options_chain.js?v=20261129mcxfix2"></script>
     <script defer src="preseeded_indicators.js?v=20261021a"></script>
-    <script defer src="script_repo_manager.js?v=20261205fastboot5"></script>
+    <script defer src="script_repo_manager.js?v=20261205trace1"></script>
     <script defer src="custom_indicators.js?v=20261021b"></script>
+    <script defer src="custom_indicators_ui.js?v=20261205fastboot4"></script>
+    <script defer src="strategy_engine.js?v=20261125exec1"></script>
+    <script defer src="strategy_tester_ui.js?v=20261017q"></script>
+    
+    <!-- Monaco Editor Loader (non-blocking; only needed when Pine/Indicator code editor is opened) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs/loader.min.js" async defer></script>
+
     <script defer src="fyers_api.js?v=20261201tabtitle1"></script>
+    <script defer src="fyers_ui.js?v=20261021zb"></script>
+
+    <!-- MetaTrader 5 (MT5) Cloud Bridge & Multi-Account Fleet -->
     <script defer src="mt5_api.js?v=20261205fastboot5"></script>
+    <script defer src="mt5_ui.js?v=20261205sync1"></script>
+    <script defer src="build_status.js?v=20261205fastboot2"></script>
+
+    <!-- Paper Trading Engine (Simulation Broker for All Markets) -->
     <script defer src="paper_trading.js?v=20261205exactlimit1"></script>
+
+    <!-- Broker-Agnostic Interactive On-Chart Trading Suite -->
     <script defer src="trade_manager.js?v=20261205orders1"></script>
-    <script defer src="main.js?v=20261205fastboot5"></script>
+    <script defer src="fleet_mirror.js?v=20261205fleetui1"></script>
+    <script defer src="trade_ui.js?v=20261205trace1"></script>
+
+    <!-- TradingView-Style Multi-Watchlist Suite -->
+    <script defer src="watchlist_ui.js?v=20261205trace1"></script>
+
+    <script defer src="main.js?v=20261205fastboot4"></script>
 </head>
 <body>
     <div id="tv_chart_container"></div>
