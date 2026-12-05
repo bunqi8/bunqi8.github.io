@@ -461,6 +461,8 @@
                 pill = iframeDoc.createElement('button');
                 pill.id = 'tv-fleet-mirror-pill';
                 pill.type = 'button';
+                pill.onpointerdown = (e) => e.stopPropagation();
+                pill.onmousedown = (e) => e.stopPropagation();
                 pill.onclick = (e) => {
                     e.stopPropagation();
                     this.togglePopover(pill, iframeDoc);
@@ -540,6 +542,12 @@
         togglePopover(pillEl, iframeDoc) {
             this.isPopoverOpen = !this.isPopoverOpen;
             if (this.isPopoverOpen) {
+                if (typeof window.__tvCloseOtherFloatingPopups === 'function') {
+                    window.__tvCloseOtherFloatingPopups('fleet');
+                }
+                if (typeof window.__tvEnsureIframePopupOutsideClose === 'function') {
+                    window.__tvEnsureIframePopupOutsideClose();
+                }
                 this._lastPopHtmlKey = '';
                 this._anchorPos = null; // Fresh anchor on explicit user open
                 if (window.MT5API && typeof window.MT5API.fetchFleetMirrorSnapshot === 'function') {

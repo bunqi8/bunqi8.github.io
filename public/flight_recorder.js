@@ -1047,9 +1047,10 @@
                     syncHudExpanded();
                 }, 220);
             };
+            this.hudPill.onmousedown = (e) => { if (e) e.stopPropagation(); };
             this.hudPill.onclick = (e) => {
+                if (e) e.stopPropagation();
                 if (e && e.target && e.target.id === 'tv-fr-hud-pin') {
-                    e.stopPropagation();
                     this.hudPinned = !this.hudPinned;
                     try { localStorage.setItem('tv_fr_hud_pinned', this.hudPinned ? '1' : '0'); } catch (_) {}
                     syncHudExpanded();
@@ -1068,6 +1069,86 @@
             }
             dock.appendChild(this.hudPill);
             syncHudExpanded();
+            this._installGlobalPopupCloseListeners();
+        }
+
+        closeInspectorModal() {
+            const existing = document.getElementById('tv-fr-inspector-modal');
+            if (existing) {
+                existing.remove();
+                if (typeof this._syncHudExpanded === 'function') this._syncHudExpanded();
+            }
+        }
+
+        _installGlobalPopupCloseListeners() {
+            if (window.__tvGlobalPopupOutsideInstalled) return;
+            window.__tvGlobalPopupOutsideInstalled = true;
+
+            const closeAllIfOutside = (target, fromIframe = false) => {
+                const insideFleetPop = !fromIframe && target && target.closest && target.closest('#tv-fleet-mirror-popover');
+                const insideCommitPop = !fromIframe && target && target.closest && target.closest('#tv-commit-popover');
+                const insideFrPop = !fromIframe && target && target.closest && target.closest('#tv-fr-inspector-modal');
+                const insideFleetPill = target && target.closest && target.closest('#tv-fleet-mirror-pill');
+                const insideCommitPill = !fromIframe && target && target.closest && target.closest('#tv-commit-pill');
+                const insideFrPill = !fromIframe && target && target.closest && target.closest('#tv-fr-hud-pill');
+
+                if (!insideFleetPop && !insideFleetPill && window.TVFleetMirror && window.TVFleetMirror.isPopoverOpen) {
+                    window.TVFleetMirror.isPopoverOpen = false;
+                    const fp = document.getElementById('tv-fleet-mirror-popover');
+                    if (fp) fp.style.display = 'none';
+                    if (typeof window.TVFleetMirror.refreshUI === 'function') window.TVFleetMirror.refreshUI();
+                }
+                if (!insideCommitPop && !insideCommitPill && window.TVCommitStatus && window.TVCommitStatus.isPopoverOpen) {
+                    window.TVCommitStatus.isPopoverOpen = false;
+                    if (window.TVCommitStatus.popover) window.TVCommitStatus.popover.style.display = 'none';
+                    if (typeof window.TVCommitStatus.render === 'function') window.TVCommitStatus.render();
+                }
+                if (!insideFrPop && !insideFrPill && document.getElementById('tv-fr-inspector-modal')) {
+                    this.closeInspectorModal();
+                }
+            };
+
+            const closeAllForce = () => closeAllIfOutside(null, true);
+            window.__tvCloseOtherFloatingPopups = (keepId) => {
+                if (keepId !== 'fleet' && window.TVFleetMirror && window.TVFleetMirror.isPopoverOpen) {
+                    window.TVFleetMirror.isPopoverOpen = false;
+                    const fp = document.getElementById('tv-fleet-mirror-popover');
+                    if (fp) fp.style.display = 'none';
+                    if (typeof window.TVFleetMirror.refreshUI === 'function') window.TVFleetMirror.refreshUI();
+                }
+                if (keepId !== 'commit' && window.TVCommitStatus && window.TVCommitStatus.isPopoverOpen) {
+                    window.TVCommitStatus.isPopoverOpen = false;
+                    if (window.TVCommitStatus.popover) window.TVCommitStatus.popover.style.display = 'none';
+                    if (typeof window.TVCommitStatus.render === 'function') window.TVCommitStatus.render();
+                }
+                if (keepId !== 'fr' && document.getElementById('tv-fr-inspector-modal')) {
+                    this.closeInspectorModal();
+                }
+            };
+
+            document.addEventListener('pointerdown', (e) => closeAllIfOutside(e.target, false), true);
+            document.addEventListener('keydown', (e) => {
+                if (e && e.key === 'Escape') closeAllForce();
+            }, true);
+
+            const bindIframes = () => {
+                const iframes = document.querySelectorAll('#tv_chart_container iframe, iframe');
+                iframes.forEach((fr) => {
+                    try {
+                        const doc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
+                        if (!doc || doc._tvPopupOutsideBound) return;
+                        doc._tvPopupOutsideBound = true;
+                        doc.addEventListener('pointerdown', (e) => closeAllIfOutside(e.target, true), true);
+                        doc.addEventListener('mousedown', (e) => closeAllIfOutside(e.target, true), true);
+                        doc.addEventListener('keydown', (e) => {
+                            if (e && e.key === 'Escape') closeAllForce();
+                        }, true);
+                    } catch (_) {}
+                });
+            };
+            window.__tvEnsureIframePopupOutsideClose = bindIframes;
+            bindIframes();
+            setInterval(bindIframes, 1200);
         }
 
         updateHUD(snapshot) {
@@ -1112,25 +1193,35 @@
                 existing.remove();
                 return;
             }
+            if (typeof window.__tvCloseOtherFloatingPopups === 'function') {
+                window.__tvCloseOtherFloatingPopups('fr');
+            }
+            if (typeof window.__tvEnsureIframePopupOutsideClose === 'function') {
+                window.__tvEnsureIframePopupOutsideClose();
+            }
 
             const current = this.takeSnapshot();
             const uptimeMinutes = Math.floor((Date.now() - this.startTime) / 60000);
 
             const modal = document.createElement('div');
             modal.id = 'tv-fr-inspector-modal';
+            modal.onclick = (e) => { if (e) e.stopPropagation(); };
             modal.style.cssText = `
                 position: fixed;
-                bottom: 45px;
-                right: 12px;
+                bottom: 36px;
+                left: 50%;
+                transform: translateX(-50%);
                 width: 380px;
+                max-width: calc(100vw - 24px);
+                max-height: calc(100vh - 64px);
+                overflow-y: auto;
                 background: #131722;
                 border: 1px solid rgba(41, 98, 255, 0.35);
                 border-radius: 10px;
                 box-shadow: 0 10px 30px rgba(0,0,0,0.6);
-                z-index: 99999;
+                z-index: 100025;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 color: #e5e7eb;
-                overflow: hidden;
                 animation: tvFrFadeIn 0.15s ease-out;
             `;
 
@@ -1192,7 +1283,7 @@
             document.body.appendChild(modal);
 
             // Bindings
-            document.getElementById('tv-fr-btn-close-inspector').onclick = () => modal.remove();
+            document.getElementById('tv-fr-btn-close-inspector').onclick = () => this.closeInspectorModal();
             document.getElementById('tv-fr-cb-auto-dl').onchange = (e) => {
                 this.settings.autoDownloadHourly = e.target.checked;
                 this.saveSettings();

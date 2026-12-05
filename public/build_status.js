@@ -574,6 +574,14 @@
         togglePopover() {
             this.isPopoverOpen = !this.isPopoverOpen;
             if (!this.popover) return;
+            if (this.isPopoverOpen) {
+                if (typeof window.__tvCloseOtherFloatingPopups === 'function') {
+                    window.__tvCloseOtherFloatingPopups('commit');
+                }
+                if (typeof window.__tvEnsureIframePopupOutsideClose === 'function') {
+                    window.__tvEnsureIframePopupOutsideClose();
+                }
+            }
             this.popover.style.display = this.isPopoverOpen ? 'block' : 'none';
             this.render();
             if (this.isPopoverOpen) {
