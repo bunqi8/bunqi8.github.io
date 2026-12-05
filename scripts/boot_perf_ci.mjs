@@ -938,6 +938,26 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             const fleetNoOtherTicker204 = !document.querySelector('tr[data-flt-key="acc_b:204"]');
 
             ui.syncNativeChartLines();
+            // Verify Fleet preview toggles ss2 renderer patching + price-scale auto-expansion (for out-of-viewport targets)
+            let fleetPreviewOk = false;
+            let fleetPreviewDbg = null;
+            try {
+              const ghostBtn = document.querySelector('.tv-bp-flt-ghost[data-key="acc_b:202"]');
+              if (ghostBtn) ghostBtn.click();
+              await new Promise((r) => setTimeout(r, 350));
+              const ghostGrp = fm.ghostChartLines?.get('acc_b:202');
+              const ghostPatched = Boolean(ghostGrp && (!ghostGrp.entryLine || ghostGrp.entryLine._tvOrderRendererPatched) && (!ghostGrp.tpLine || ghostGrp.tpLine._tvOrderRendererPatched));
+              const fleetPrices = window.TVHoverPriceScale?.collectOrderScalePrices?.(ui, '__FLEET__:acc_b:202') || [];
+              const collectedFleet = window.TVHoverPriceScale?.computeExpandedPriceRange?.({ from: 43000, to: 45000 }, fleetPrices, 500, false);
+              const chartPr = window.tvWidget?.activeChart?.()?.getPanes?.()?.[0]?.getMainSourcePriceScale?.()?.getVisiblePriceRange?.();
+              const scaleExpanded = (!chartPr || !Number.isFinite(chartPr.to)) ? (fleetPrices.includes(96000) && Boolean(collectedFleet && collectedFleet.to > 96000)) : (chartPr.to >= 95000);
+              const ghostBtnAfter = document.querySelector('.tv-bp-flt-ghost[data-key="acc_b:202"]');
+              if (ghostBtnAfter) ghostBtnAfter.click(); // toggle back off via live DOM node
+              await new Promise((r) => setTimeout(r, 80));
+              fleetPreviewOk = ghostPatched && scaleExpanded && Boolean(collectedFleet && collectedFleet.to > 96000) && fm.plottedGhosts.size === 0;
+              fleetPreviewDbg = { hasBtn: Boolean(ghostBtn), hasBtnAfter: Boolean(ghostBtnAfter), ghostPatched, fleetPrices, scaleExpanded, chartPr, plottedSize: fm.plottedGhosts.size };
+            } catch (e) { fleetPreviewDbg = { err: String(e && e.message || e) }; }
+
             const copyBtn = document.querySelector('.tv-bp-flt-copy[data-key="acc_b:202"]');
             if (copyBtn) copyBtn.click();
             const draftOk = Boolean(ui._draftPendingOrder && ui._draftPendingOrder.copiedFrom && Number(ui._draftPendingOrder.copiedFrom.source_ticket) === 202);
@@ -953,8 +973,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               await new Promise((r) => setTimeout(r, 30));
             }
             const unlinkedOk = unlinkCalled && (fm.getDiscoveryState()?.counts?.diff || 0) === 0;
-            fleetUiWorks = noLegacyFleetDom && ordHasLinkAndWarn && mt5SubBadgeWarn && fleetHasDiffBtn && fleetHas202 && fleetNoExecuted203 && fleetNoOtherTicker204 && draftOk && chartHasReviewReject && unlinkedOk;
-            fleetDebug = { noLegacyFleetDom, ordHasLinkAndWarn, mt5SubBadgeWarn, fleetHasDiffBtn, fleetHas202, fleetNoExecuted203, fleetNoOtherTicker204, draftOk, chartHasReviewReject, unlinkedOk };
+            fleetUiWorks = noLegacyFleetDom && ordHasLinkAndWarn && mt5SubBadgeWarn && fleetHasDiffBtn && fleetHas202 && fleetNoExecuted203 && fleetNoOtherTicker204 && fleetPreviewOk && draftOk && chartHasReviewReject && unlinkedOk;
+            fleetDebug = { noLegacyFleetDom, ordHasLinkAndWarn, mt5SubBadgeWarn, fleetHasDiffBtn, fleetHas202, fleetNoExecuted203, fleetNoOtherTicker204, fleetPreviewOk, fleetPreviewDbg, draftOk, chartHasReviewReject, unlinkedOk };
           } finally {
             fm.clearAllGhosts();
             api.accounts = prevAccs;

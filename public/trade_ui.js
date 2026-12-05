@@ -5852,7 +5852,19 @@
                         patchedAny = true;
                     }
                 }
-                if (patchedAny) adapter._tvOrderRendererPatched = true;
+                if (patchedAny) {
+                    adapter._tvOrderRendererPatched = true;
+                    adapter._tvPatchRetryScheduled = false;
+                } else if (!adapter._tvPatchRetryScheduled && (adapter._tvPatchRetryCount || 0) < 12) {
+                    adapter._tvPatchRetryScheduled = true;
+                    adapter._tvPatchRetryCount = (adapter._tvPatchRetryCount || 0) + 1;
+                    requestAnimationFrame(() => {
+                        adapter._tvPatchRetryScheduled = false;
+                        if (this._patchLineOrderIdCanvasRenderer(adapter, adapter._tvGroupTicket, adapter._tvGroupOpacity, adapter._tvCardRole)) {
+                            this._forceLineRedraw(adapter);
+                        }
+                    });
+                }
                 return patchedAny;
             } catch (_) {
                 return false;
@@ -7579,19 +7591,20 @@
                 const ghostColor = isTp ? 'rgba(8, 153, 129, 0.5)' : (isDyn ? 'rgba(139, 92, 246, 0.5)' : 'rgba(242, 54, 69, 0.5)');
                 const txt = isTp
                     ? `Prev ${this._formatTpText(latestPos, latestOrig)}`
-                    : (isDyn ? `Prev ${this._getOrderTicketTag(latestPos)}Dyn (${this._roundTargetPrice(latestOrig, latestPos.symbol)})` : `Prev ${this._formatSlText(latestPos, latestOrig)}`);
+                    : (isDyn ? `Prev ${this._formatDynSlText(latestPos, latestRule, latestOrig)}` : `Prev ${this._formatSlText(latestPos, latestOrig)}`);
                 try {
                     decoy
                         .setDirection(isBuy ? 'sell' : 'buy')
                         .setPrice(latestOrig)
                         .setText(txt)
-                        .setQuantity(String(latestPos.lots))
+                        .setQuantity(this._formatCardQuantity(latestPos.lots, !isBuy))
                         .setLineStyle(2) // Dotted anchor at original level
                         .setLineWidth(1)
                         .setExtendLeft(true)
                         .setCancellable(false)
                         .setEditable(false)
                         .setTooltip(isDyn ? 'Previous Dynamic SL level before edit' : 'Original level before edit');
+                    try { if (typeof decoy.setLineLength === 'function') decoy.setLineLength(16, 'pixel'); } catch (_) {}
                     this._styleOrderTargetLine(decoy, ghostColor, 0.72);
                     this._patchLineOrderIdCanvasRenderer(decoy, latestPos.ticket, 0.72, isTp ? 'tp' : 'sl');
                     this._forceLineRedraw(decoy);

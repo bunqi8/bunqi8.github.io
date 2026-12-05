@@ -2596,6 +2596,24 @@
                         if (fm.qtyOverrides) fm.qtyOverrides.set(k, next);
                     };
                 });
+                slot.querySelectorAll('tr[data-flt-key]').forEach((row) => {
+                    const k = row.getAttribute('data-flt-key');
+                    if (!k) return;
+                    row.addEventListener('mouseenter', () => {
+                        const ui = fm && typeof fm._getTradeUI === 'function' ? fm._getTradeUI() : window.TradeUIInstance;
+                        if (ui && window.TVHoverPriceScale && typeof window.TVHoverPriceScale.sync === 'function') {
+                            window.TVHoverPriceScale.sync(ui, `__FLEET__:${k}`, null);
+                        }
+                    });
+                    row.addEventListener('mouseleave', () => {
+                        const ui = fm && typeof fm._getTradeUI === 'function' ? fm._getTradeUI() : window.TradeUIInstance;
+                        if (ui && fm && typeof fm._syncPreviewPriceScale === 'function') {
+                            fm._syncPreviewPriceScale(ui, null);
+                        } else if (ui && window.TVHoverPriceScale && typeof window.TVHoverPriceScale.sync === 'function') {
+                            window.TVHoverPriceScale.sync(ui, null, null);
+                        }
+                    });
+                });
                 slot.querySelectorAll('.tv-bp-flt-ghost').forEach((btn) => {
                     btn.onclick = () => {
                         const k = btn.getAttribute('data-key');

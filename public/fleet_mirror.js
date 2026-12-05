@@ -602,16 +602,37 @@
             return st;
         }
 
+        _syncPreviewPriceScale(ui, focusKey = null, forceReset = false) {
+            if (!window.TVHoverPriceScale || typeof window.TVHoverPriceScale.sync !== 'function') return;
+            const tradeUI = ui || this._getTradeUI();
+            if (!tradeUI) return;
+            if (forceReset && tradeUI._hoverScaleState && tradeUI._hoverScaleState.userModifiedScale && typeof window.TVHoverPriceScale.cancel === 'function') {
+                window.TVHoverPriceScale.cancel(tradeUI);
+            }
+            if (focusKey && this.plottedGhosts.has(focusKey)) {
+                window.TVHoverPriceScale.sync(tradeUI, `__FLEET__:${focusKey}`, null);
+            } else if (this.plottedGhosts.size > 0) {
+                window.TVHoverPriceScale.sync(tradeUI, '__FLEET_ALL__', null);
+            } else if (!tradeUI._hoveredOrderTicket) {
+                window.TVHoverPriceScale.sync(tradeUI, null, null);
+            }
+        }
+
         toggleGhostPlot(key) {
             if (!key) return;
+            let added = false;
             if (this.plottedGhosts.has(key)) {
                 this.plottedGhosts.delete(key);
             } else {
                 const st = this._lastDiscovery || this.getDiscoveryState();
                 const item = st.allByKey.get(key);
-                if (item) this.plottedGhosts.set(key, item);
+                if (item) {
+                    this.plottedGhosts.set(key, item);
+                    added = true;
+                }
             }
             this.refreshUI();
+            this._syncPreviewPriceScale(null, added ? key : null, added);
         }
 
         _removeGhostGroup(group) {
@@ -653,7 +674,7 @@
             }
 
             const epoch = this._ghostEpoch;
-            const ensureLine = (grp, prop, createFlag, price, color, style, text, lots, isLeftPend) => {
+            const ensureLine = (grp, prop, createFlag, price, color, style, text, lots, isLeftPend, role) => {
                 if (!(price > 0)) {
                     if (grp[prop]) {
                         try { grp[prop].remove(); } catch (_) {}
@@ -680,6 +701,9 @@
                             if (typeof ui._styleOrderTargetLine === 'function') {
                                 ui._styleOrderTargetLine(ln, color, 0.78);
                             }
+                        }
+                        if (typeof ui._patchLineOrderIdCanvasRenderer === 'function' && !ln._tvOrderRendererPatched) {
+                            ui._patchLineOrderIdCanvasRenderer(ln, `__FLEET__:${grp.key}`, 0.78, role || 'sl');
                         }
                     } catch (_) {}
                 };
@@ -711,10 +735,11 @@
                 const isPend = item.itemType === 'pending';
                 const lotsStr = `${t.side === 'BUY' ? '+' : '-'}${t.lots}`;
                 const entryColor = '#8b5cf6';
-                ensureLine(grp, 'entryLine', '_cEntry', isPend ? t.entry : 0, entryColor, 2, `${tag} · ${String(t.orderType || t.side).replace(/^(BUY|SELL)[_\s]+/i, '').replace(/_/g, ' ')}`, lotsStr, isPend);
-                ensureLine(grp, 'tpLine', '_cTp', t.tp, '#089981', 1, `${tag} TP${t.hideTp ? ' 🥷' : ''}`, lotsStr, isPend);
-                ensureLine(grp, 'slLine', '_cSl', t.sl, '#f97316', 1, `${tag} SL${t.hideSl ? ' 🥷' : ''}`, lotsStr, isPend);
-                ensureLine(grp, 'dynLine', '_cDyn', t.dynRule ? Number(t.dynRule.trigger_price) : 0, '#8b5cf6', 1, `${tag} DynSL`, lotsStr, isPend);
+                const dynTf = (t.dynRule && t.dynRule.timeframe && typeof ui._formatDynTfLabel === 'function') ? ` ${ui._formatDynTfLabel(t.dynRule.timeframe)}` : '';
+                ensureLine(grp, 'entryLine', '_cEntry', isPend ? t.entry : 0, entryColor, 2, `${tag} · ${String(t.orderType || t.side).replace(/^(BUY|SELL)[_\s]+/i, '').replace(/_/g, ' ')}`, lotsStr, isPend, 'main');
+                ensureLine(grp, 'tpLine', '_cTp', t.tp, '#089981', 1, `${tag} TP${t.hideTp ? ' 🥷' : ''}`, lotsStr, isPend, 'tp');
+                ensureLine(grp, 'slLine', '_cSl', t.sl, '#f97316', 1, `${tag} SL${t.hideSl ? ' 🥷' : ''}`, lotsStr, isPend, 'sl');
+                ensureLine(grp, 'dynLine', '_cDyn', t.dynRule ? Number(t.dynRule.trigger_price) : 0, '#8b5cf6', 1, `${tag} ⚡${dynTf}`, lotsStr, isPend, 'sl');
             }
         }
 
@@ -723,7 +748,10 @@
             this._autoPreviewGhostKeys.delete(key);
             this.plottedGhosts.delete(key);
             const ui = this._getTradeUI();
-            if (ui) this.syncGhostLines(ui);
+            if (ui) {
+                this.syncGhostLines(ui);
+                this._syncPreviewPriceScale(ui, null);
+            }
         }
 
         clearAllGhosts() {
@@ -734,6 +762,7 @@
                 this._removeGhostGroup(grp);
             }
             this.ghostChartLines.clear();
+            this._syncPreviewPriceScale(null, null);
         }
 
         async clonePendingToDraft(item, customLots = null) {

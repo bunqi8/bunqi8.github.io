@@ -36,15 +36,44 @@
 
     function collectOrderScalePrices(ui, ticket) {
         const prices = [];
-        if (!ui || ticket == null || typeof ui._getAllChartGroupEntries !== 'function') return prices;
-        const found = ui._getAllChartGroupEntries().find(([t]) => String(t) === String(ticket));
-        const entry = found && found[1];
-        if (!entry || entry.destroyed) return prices;
+        if (!ui || ticket == null) return prices;
 
         const pushPx = (v) => {
             const n = Number(v);
             if (Number.isFinite(n) && n > 0) prices.push(n);
         };
+
+        const tStr = String(ticket);
+        if (tStr === '__FLEET_ALL__' || tStr.startsWith('__FLEET__:')) {
+            const fm = window.TVFleetMirror;
+            if (!fm) return prices;
+            const addFleetItem = (item) => {
+                const t = item && item.targets;
+                if (!t) return;
+                pushPx(t.entry);
+                pushPx(t.tp);
+                pushPx(t.sl);
+                if (t.dynRule) pushPx(t.dynRule.trigger_price);
+            };
+            if (tStr === '__FLEET_ALL__') {
+                if (fm.plottedGhosts) {
+                    for (const item of fm.plottedGhosts.values()) addFleetItem(item);
+                }
+            } else {
+                const k = tStr.slice('__FLEET__:'.length);
+                const item = (fm.plottedGhosts && fm.plottedGhosts.get(k))
+                    || (fm._lastDiscovery && fm._lastDiscovery.allByKey && fm._lastDiscovery.allByKey.get(k))
+                    || null;
+                addFleetItem(item);
+            }
+            return prices;
+        }
+
+        if (typeof ui._getAllChartGroupEntries !== 'function') return prices;
+        const found = ui._getAllChartGroupEntries().find(([t]) => String(t) === tStr);
+        const entry = found && found[1];
+        if (!entry || entry.destroyed) return prices;
+
         const posLike = entry.pos || (entry.ord && typeof ui._asPositionLikeForOrd === 'function' ? ui._asPositionLikeForOrd(entry.ord) : null);
 
         if (entry.posLine && typeof entry.posLine.getPrice === 'function') pushPx(entry.posLine.getPrice());
@@ -299,6 +328,13 @@
         const psCtx = getMainPriceScaleApi();
         if (!psCtx) return;
 
+        if (ticketOrNull == null) {
+            if (hasActiveInteractionLock(ui)) return;
+            const fm = window.TVFleetMirror;
+            if (fm && fm.plottedGhosts && fm.plottedGhosts.size > 0 && !(ui._hoverScaleState && ui._hoverScaleState.userModifiedScale)) {
+                ticketOrNull = '__FLEET_ALL__';
+            }
+        }
         if (ticketOrNull == null) {
             if (hasActiveInteractionLock(ui)) return;
             if (!ui._hoverScaleState || !ui._hoverScaleState.isExpanded || ui._hoverScaleState.userModifiedScale) {
@@ -1204,5 +1240,6 @@
         computeExpandedPriceRange,
         patchRoundedCardRenderer,
         isCardHoveredForClose,
+        collectOrderScalePrices,
     };
 })();
