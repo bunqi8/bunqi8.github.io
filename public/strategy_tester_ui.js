@@ -121,6 +121,9 @@
         applyStateToDOM() {
             // 1. Detached popup vs docked bottom panel
             if (this.isDetached) {
+                if (this.container.parentElement !== document.body) {
+                    document.body.appendChild(this.container);
+                }
                 this.container.classList.add('detached');
                 const isMobile = window.innerWidth <= 768;
                 const width = this.popupWidth || (isMobile ? Math.min(window.innerWidth - 20, 360) : Math.min(880, window.innerWidth * 0.92));
@@ -1679,6 +1682,9 @@
             }
 
             if (this.isDetached) {
+                if (this.container.parentElement !== document.body) {
+                    document.body.appendChild(this.container);
+                }
                 this.container.classList.add('detached');
                 const isMobile = window.innerWidth <= 768;
                 const width = isMobile ? Math.min(window.innerWidth - 20, 360) : Math.min(880, window.innerWidth * 0.92);

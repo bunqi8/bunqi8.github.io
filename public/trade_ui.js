@@ -15829,6 +15829,10 @@
         // 6. DEDICATED BOTTOM TRADING ACTIVITY PANEL (100% Match to Images 3, 4, 5)
         // ==========================================
         renderBottomTradingPanel() {
+            if (window.__tvBottomDockActive && window.TVBrokerPanel) {
+                window.TVBrokerPanel.scheduleRefresh();
+                return;
+            }
             let panel = document.getElementById(this.bottomPanelId);
             if (!panel) {
                 panel = document.createElement('div');
@@ -16848,8 +16852,12 @@
         openBottomPanel(tab = 'positions') {
             this.bottomActiveTab = tab;
             if (window.__tvBottomDockActive && window.TVBottomDock) {
-                window.TVBottomDock.openTab('trading');
-                window.TVBottomDock.syncTradingControls();
+                const brokerId = window.TVBottomDock.getPreferredBrokerTabId();
+                if (window.TVBrokerPanel) {
+                    const mapped = (tab === 'history' || tab === 'trades') ? 'history' : (tab === 'orders' ? 'orders' : (tab === 'activity' ? 'activity' : 'positions'));
+                    window.TVBrokerPanel.subTabs[brokerId] = mapped;
+                }
+                window.TVBottomDock.openTab(brokerId);
                 return;
             }
             this.isBottomPanelOpen = true;
@@ -16872,10 +16880,11 @@
 
         toggleBottomPanel() {
             if (window.__tvBottomDockActive && window.TVBottomDock) {
-                if (window.TVBottomDock.isOpen && window.TVBottomDock.activeTabId === 'trading') {
+                const brokerId = window.TVBottomDock.getPreferredBrokerTabId();
+                if (window.TVBottomDock.isOpen && window.TVBottomDock.activeTabId === brokerId) {
                     window.TVBottomDock.collapse();
                 } else {
-                    window.TVBottomDock.openTab('trading');
+                    window.TVBottomDock.openTab(brokerId);
                 }
                 return;
             }

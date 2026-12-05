@@ -166,15 +166,19 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
   const chartReadyWallMs = Date.now() - t0;
 
   if (!adverseMode) {
-    // Verify post-chart lazy BottomDock mounts, switches tabs, resizes chart, and supports strategy detach/redock
-    await page.waitForFunction(() => Boolean(window.TVBottomDock && window.__tvBottomDockActive), null, { timeout: 8000 });
+    // Verify post-chart lazy BottomDock + TVBrokerPanel mount, tab switching, strip height, and strategy detach/redock
+    await page.waitForFunction(() => Boolean(window.TVBottomDock && window.TVBrokerPanel && window.__tvBottomDockActive), null, { timeout: 8000 });
     const dockCheck = await page.evaluate(() => {
       const dock = window.TVBottomDock;
       const rootEl = document.getElementById('tv-bottom-dock');
-      dock.openTab('trading');
+      const stripEl = document.getElementById('tv-dock-strip');
+      dock.openTab('mt5');
       const openH = parseInt(rootEl?.style.height || '0', 10);
-      const chartBottomOpen = document.getElementById('tv_chart_container')?.style.bottom || '';
-      dock.registerTab({ id: 'ci_orders', title: 'Orders Probe', order: 30, visible: true });
+      const stripH = stripEl ? stripEl.getBoundingClientRect().height : 0;
+      const noRightClutter = !document.getElementById('tv-dock-acc-chip') && !document.getElementById('tv-dock-exit-all');
+      dock.openTab('paper');
+      const activePaper = dock.activeTabId;
+      dock.registerTab({ id: 'ci_orders', title: 'Orders Probe', order: 50, visible: true });
       dock.openTab('ci_orders');
       const activeCustom = dock.activeTabId;
       let strategyWorks = false;
@@ -182,20 +186,20 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
         window.StrategyTesterUI.show();
         const dockedInTab = dock.activeTabId === 'strategy' && dock.isOpen;
         dock.detachActiveTab();
-        const detached = Boolean(window.StrategyTesterUI.isDetached);
+        const detachedFloatingWhileOnOtherTab = Boolean(window.StrategyTesterUI.isDetached) && dock.activeTabId !== 'strategy' && document.getElementById('strategy-tester-panel')?.parentElement === document.body;
         dock.openTab('strategy');
         const redocked = !window.StrategyTesterUI.isDetached && dock.activeTabId === 'strategy';
         window.StrategyTesterUI.destroyAll();
-        strategyWorks = dockedInTab && detached && redocked;
+        strategyWorks = dockedInTab && detachedFloatingWhileOnOtherTab && redocked;
       }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, isOpenAfterOpen: chartBottomOpen, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter, activePaper, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
     });
-    if (dockCheck.openH < 150 || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
+    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || dockCheck.activePaper !== 'paper' || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
     }
-    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px closedH=${dockCheck.closedH}px strategyDetachRedock=${dockCheck.strategyWorks}`);
+    console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px stripH=${dockCheck.stripH}px closedH=${dockCheck.closedH}px strategyDetachRedock=${dockCheck.strategyWorks}`);
   }
 
   const metrics = await page.evaluate(async () => {

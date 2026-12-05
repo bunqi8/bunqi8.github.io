@@ -1,18 +1,21 @@
 /**
  * Unified Resizable & Pluggable Bottom Dock (Lazy-Loaded Post-Chart-Ready)
  *
- * Unifies Trading Panel, Strategy Tester, future pluggable module tabs,
- * live account / Exit All quick controls, and status pills into a single
- * TradingView-style bottom strip + draggable/collapsible/detachable drawer.
+ * Tabs:
+ *  - MT5 | Fyers | Paper Trading (rendered via TVBrokerPanel with per-broker
+ *    separated accounts, independent inspection, real-time PnL/orders, and exits)
+ *  - Strategy Tester (preserves full original StrategyTesterUI header & mode UI;
+ *    can float/detach freely while switching broker tabs underneath)
+ *  - Extensible TVBottomDock.registerTab(...) for future panels
  */
 (function (window) {
     'use strict';
 
     if (window.TVBottomDock) return;
 
-    const STORAGE_KEY = 'tv_bottom_dock_state_v1';
+    const STORAGE_KEY = 'tv_bottom_dock_state_v2';
     const STRIP_HEIGHT = 34;
-    const MIN_HEIGHT = 170;
+    const MIN_HEIGHT = 180;
 
     function escHtml(s) {
         return String(s == null ? '' : s)
@@ -26,17 +29,16 @@
         constructor() {
             this.tabs = new Map();
             this.tabOrder = [];
-            this.activeTabId = 'trading';
+            this.activeTabId = 'mt5';
             this.isOpen = false;
             this.isFullscreen = false;
-            this.height = 300;
+            this.height = 310;
             this.root = null;
             this.bodyEl = null;
             this.tabsEl = null;
             this.slots = new Map();
             this._statusObserver = null;
-            this._syncTimer = null;
-            this._lastSyncSig = '';
+            this._lastLayoutSig = '';
 
             this.loadState();
             this.injectStyles();
@@ -49,7 +51,9 @@
             window.__tvBottomDockActive = true;
             this.applyInitialExistingPanels();
             this.renderTabs();
-            this.syncTradingControls();
+            if (window.TVBrokerPanel && typeof window.TVBrokerPanel.syncBadgesToDock === 'function') {
+                window.TVBrokerPanel.syncBadgesToDock();
+            }
             this.syncLayout();
         }
 
@@ -75,7 +79,7 @@
                 localStorage.setItem(STORAGE_KEY, JSON.stringify({
                     activeTabId: this.activeTabId,
                     isOpen: this.isOpen,
-                    height: Math.round(this.height || 300)
+                    height: Math.round(this.height || 310)
                 }));
             } catch (_) {}
         }
@@ -87,7 +91,7 @@
                     const t = tradeUI.getTheme();
                     return {
                         isDark: Boolean(t.isDark),
-                        stripBg: t.isDark ? '#181c27' : '#f4f6fa',
+                        stripBg: t.isDark ? '#181c27' : '#f1f4f9',
                         panelBg: t.panelBg || (t.isDark ? '#131722' : '#ffffff'),
                         text: t.text || (t.isDark ? '#d1d4dc' : '#131722'),
                         textMuted: t.textMuted || (t.isDark ? '#868993' : '#64748b'),
@@ -97,13 +101,10 @@
                     };
                 } catch (_) {}
             }
-            const isDark = Boolean(
-                (window.tvWidget && typeof window.tvWidget.getTheme === 'function' && String(window.tvWidget.getTheme()).toLowerCase() === 'dark') ||
-                document.documentElement.classList.contains('theme-dark')
-            );
+            const isDark = document.documentElement.classList.contains('theme-dark');
             return {
                 isDark,
-                stripBg: isDark ? '#181c27' : '#f4f6fa',
+                stripBg: isDark ? '#181c27' : '#f1f4f9',
                 panelBg: isDark ? '#131722' : '#ffffff',
                 text: isDark ? '#d1d4dc' : '#131722',
                 textMuted: isDark ? '#868993' : '#64748b',
@@ -127,7 +128,7 @@
                     display: flex;
                     flex-direction: column;
                     box-sizing: border-box;
-                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
                     box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.06);
                     transition: height 0.16s cubic-bezier(0.4, 0, 0.2, 1);
                 }
@@ -161,8 +162,10 @@
                     background: linear-gradient(to bottom, transparent 2px, #2962ff 3px, #2962ff 5px, transparent 5px);
                 }
                 #tv-dock-strip {
+                    flex: 0 0 ${STRIP_HEIGHT}px;
                     height: ${STRIP_HEIGHT}px;
                     min-height: ${STRIP_HEIGHT}px;
+                    max-height: ${STRIP_HEIGHT}px;
                     display: flex;
                     align-items: stretch;
                     justify-content: space-between;
@@ -171,25 +174,26 @@
                     box-sizing: border-box;
                     user-select: none;
                     position: relative;
-                    z-index: 15;
+                    z-index: 20;
+                    overflow: hidden;
                 }
                 #tv-dock-tabs {
                     display: flex;
                     align-items: flex-end;
-                    gap: 2px;
+                    gap: 3px;
                     overflow-x: auto;
                     scrollbar-width: none;
                     flex: 1 1 auto;
                     min-width: 0;
-                    padding-top: 3px;
+                    height: 100%;
                 }
                 #tv-dock-tabs::-webkit-scrollbar { display: none; }
                 .tv-dock-tab-btn {
                     display: inline-flex;
                     align-items: center;
                     gap: 6px;
-                    height: 30px;
-                    padding: 0 12px;
+                    height: 29px;
+                    padding: 0 13px;
                     border: 1px solid transparent;
                     border-bottom: none;
                     border-radius: 6px 6px 0 0;
@@ -200,11 +204,7 @@
                     white-space: nowrap;
                     flex-shrink: 0;
                     transition: background 0.12s, color 0.12s;
-                    position: relative;
-                }
-                .tv-dock-tab-btn.active.dock-is-open {
-                    margin-bottom: -1px;
-                    height: 31px;
+                    box-sizing: border-box;
                 }
                 .tv-dock-tab-badge {
                     font-size: 10px;
@@ -224,20 +224,8 @@
                 #tv-dock-right {
                     display: flex;
                     align-items: center;
-                    gap: 6px;
-                    flex-shrink: 0;
-                }
-                .tv-dock-chip-btn {
-                    display: inline-flex;
-                    align-items: center;
                     gap: 5px;
-                    height: 24px;
-                    padding: 0 8px;
-                    border-radius: 4px;
-                    font-size: 11px;
-                    font-weight: 600;
-                    cursor: pointer;
-                    white-space: nowrap;
+                    flex-shrink: 0;
                 }
                 #tv-dock-status-slot {
                     display: inline-flex;
@@ -262,8 +250,11 @@
                     cursor: pointer;
                     padding: 0;
                 }
+                .tv-dock-win-btn:hover {
+                    background: rgba(100, 116, 139, 0.12);
+                }
                 #tv-dock-body {
-                    flex: 1 1 auto;
+                    flex: 1 1 0%;
                     min-height: 0;
                     position: relative;
                     overflow: hidden;
@@ -284,25 +275,7 @@
                 .tv-dock-slot.active {
                     display: flex;
                 }
-                /* Hosted child overrides so native panels fit seamlessly inside the dock */
-                #tv-dock-body #tv-trade-bottom-panel {
-                    position: relative !important;
-                    left: auto !important;
-                    right: auto !important;
-                    bottom: auto !important;
-                    width: 100% !important;
-                    height: 100% !important;
-                    flex: 1 1 auto !important;
-                    border-top: none !important;
-                    box-shadow: none !important;
-                    z-index: 1 !important;
-                }
-                #tv-dock-body #tv-bottom-drag-handle,
-                #tv-dock-body #tv-bottom-btn-min,
-                #tv-dock-body #tv-bottom-btn-max,
-                #tv-dock-body #tv-bottom-btn-close {
-                    display: none !important;
-                }
+                /* Keep Strategy Tester's full original UI intact inside its slot, hiding only outer bottom-edge drag bar */
                 #tv-dock-body #strategy-tester-panel:not(.detached) {
                     position: relative !important;
                     left: auto !important;
@@ -317,19 +290,17 @@
                     z-index: 1 !important;
                 }
                 #tv-dock-body #strategy-tester-panel:not(.detached) #st-drag-resizer,
-                #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-collapse,
-                #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-maximize,
-                #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-detach,
-                #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-close {
+                #tv-dock-body #strategy-tester-panel:not(.detached) #st-btn-collapse {
                     display: none !important;
                 }
+                /* Suppress legacy bottom launchers / unslotted old panels */
                 #tv-trade-bottom-launcher,
+                #tv-trade-bottom-panel,
                 #st-launcher-pill {
                     display: none !important;
                 }
-                @media (max-width: 780px) {
+                @media (max-width: 720px) {
                     #tv-dock-status-slot { display: none !important; }
-                    #tv-dock-acc-bal { display: none !important; }
                 }
             `;
             document.head.appendChild(style);
@@ -342,19 +313,13 @@
             const root = document.createElement('div');
             root.id = 'tv-bottom-dock';
             root.innerHTML = `
-                <div id="tv-dock-resizer" title="Drag to resize bottom panel (Double-click to toggle)"></div>
+                <div id="tv-dock-resizer" title="Drag to resize (Double-click to toggle)"></div>
                 <div id="tv-dock-strip">
                     <div id="tv-dock-tabs"></div>
                     <div id="tv-dock-right">
-                        <button id="tv-dock-acc-chip" type="button" class="tv-dock-chip-btn" style="display:none;">
-                            <span id="tv-dock-acc-dot" style="width:6.5px;height:6.5px;border-radius:50%;flex-shrink:0;"></span>
-                            <span id="tv-dock-acc-name">Account</span>
-                            <span id="tv-dock-acc-bal" style="padding-left:6px;font-weight:700;font-variant-numeric:tabular-nums;"></span>
-                        </button>
-                        <button id="tv-dock-exit-all" type="button" class="tv-dock-chip-btn" style="display:none;">✕ Exit All</button>
                         <div id="tv-dock-status-slot"></div>
-                        <button id="tv-dock-btn-detach" type="button" class="tv-dock-win-btn" title="Pop out active tab to floating window" style="display:none;">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                        <button id="tv-dock-btn-detach" type="button" class="tv-dock-win-btn" title="Float Strategy window" style="display:none;">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                         </button>
                         <button id="tv-dock-btn-maximize" type="button" class="tv-dock-win-btn" title="Maximize panel"></button>
                         <button id="tv-dock-btn-collapse" type="button" class="tv-dock-win-btn" title="Expand / Collapse panel"></button>
@@ -371,17 +336,6 @@
             root.querySelector('#tv-dock-btn-collapse').onclick = () => this.toggleOpen();
             root.querySelector('#tv-dock-btn-maximize').onclick = () => this.toggleFullscreen();
             root.querySelector('#tv-dock-btn-detach').onclick = () => this.detachActiveTab();
-            root.querySelector('#tv-dock-acc-chip').onclick = () => {
-                if (window.TradeUIInstance) {
-                    window.TradeUIInstance.bottomActiveTab = 'balance';
-                }
-                this.openTab('trading');
-            };
-            root.querySelector('#tv-dock-exit-all').onclick = (e) => {
-                if (window.TradeUIInstance && typeof window.TradeUIInstance.openExitAllConfirmModal === 'function') {
-                    window.TradeUIInstance.openExitAllConfirmModal({ includePending: Boolean(e && e.shiftKey) });
-                }
-            };
 
             this.applyTheme();
         }
@@ -442,37 +396,29 @@
         }
 
         registerBuiltInTabs() {
-            this.registerTab({
-                id: 'trading',
-                title: 'Trading Panel',
-                order: 10,
+            const makeBrokerTab = (id, title, order) => ({
+                id,
+                title,
+                order,
                 visible: true,
                 canDetach: false,
                 icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>`,
                 mount: (slot) => {
-                    const ui = window.TradeUIInstance;
-                    if (!ui) return;
-                    ui.isBottomPanelOpen = true;
-                    ui.renderBottomTradingPanel();
-                    const panel = document.getElementById(ui.bottomPanelId);
-                    if (panel && panel.parentElement !== slot) {
-                        slot.appendChild(panel);
-                    }
-                    if (panel) panel.style.display = 'flex';
+                    if (window.TVBrokerPanel) window.TVBrokerPanel.mount(id, slot);
                 },
                 unmount: () => {
-                    const ui = window.TradeUIInstance;
-                    if (!ui) return;
-                    ui.isBottomPanelOpen = false;
-                    const panel = document.getElementById(ui.bottomPanelId);
-                    if (panel) panel.style.display = 'none';
+                    if (window.TVBrokerPanel) window.TVBrokerPanel.unmount(id);
                 }
             });
+
+            this.registerTab(makeBrokerTab('mt5', 'MT5', 10));
+            this.registerTab(makeBrokerTab('fyers', 'Fyers', 20));
+            this.registerTab(makeBrokerTab('paper', 'Paper Trading', 30));
 
             this.registerTab({
                 id: 'strategy',
                 title: 'Strategy Tester',
-                order: 20,
+                order: 40,
                 visible: this.hasActiveStrategy(),
                 canDetach: true,
                 icon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
@@ -480,7 +426,7 @@
                     const st = window.StrategyTesterUI;
                     if (!st || !st.container) return;
                     if (st.isDetached) {
-                        // Re-dock smoothly when user opens the Strategy tab inside the dock
+                        // Snap floating window back into its dock tab when explicitly clicked/docked
                         st.isDetached = false;
                         st.isCollapsed = false;
                         st.isFullscreen = false;
@@ -509,15 +455,20 @@
                         st.toggleDetach();
                         st.container.style.display = 'flex';
                         this.updateTab('strategy', { subBadge: 'Floating' });
-                        const fallback = this.getVisibleTabs().find((t) => t.id !== 'strategy');
-                        if (fallback) {
-                            this.openTab(fallback.id);
-                        } else {
-                            this.collapse();
-                        }
+                        this.openTab(this.getPreferredBrokerTabId());
                     }
                 }
             });
+        }
+
+        getPreferredBrokerTabId() {
+            const eng = window.TradingEngine;
+            const ui = window.TradeUIInstance;
+            if (eng && typeof eng.getActiveBrokerKey === 'function') {
+                const k = eng.getActiveBrokerKey(ui && ui.currentSymbol);
+                if (this.tabs.has(k)) return k;
+            }
+            return 'mt5';
         }
 
         hasActiveStrategy() {
@@ -531,20 +482,14 @@
         applyInitialExistingPanels() {
             const st = window.StrategyTesterUI;
             if (st && st.container && this.hasActiveStrategy()) {
-                this.syncStrategyTab({ name: st.currentData && st.currentData.strategyName });
-                if (st.isDetached) {
-                    this.updateTab('strategy', { subBadge: 'Floating' });
-                } else if (st.container.style.display !== 'none' && !st.isCollapsed) {
+                this.syncStrategyTab({ name: st.currentData && st.currentData.strategyName, detached: st.isDetached });
+                if (!st.isDetached && st.container.style.display !== 'none' && !st.isCollapsed) {
                     this.activeTabId = 'strategy';
                     this.isOpen = true;
                 }
             }
-            const ui = window.TradeUIInstance;
-            if (ui && ui.isBottomPanelOpen) {
-                if (!this.isOpen) {
-                    this.activeTabId = 'trading';
-                    this.isOpen = true;
-                }
+            if (!this.tabs.has(this.activeTabId)) {
+                this.activeTabId = this.getPreferredBrokerTabId();
             }
             if (this.isOpen) {
                 this.mountTab(this.activeTabId);
@@ -568,9 +513,10 @@
             this.tabsEl.innerHTML = '';
             for (const tab of visible) {
                 const isActive = tab.id === this.activeTabId;
+                const isFloatingStrategy = tab.id === 'strategy' && Boolean(window.StrategyTesterUI && window.StrategyTesterUI.isDetached);
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = `tv-dock-tab-btn${isActive ? ' active' : ''}${this.isOpen ? ' dock-is-open' : ''}`;
+                btn.className = `tv-dock-tab-btn${isActive ? ' active' : ''}`;
                 btn.dataset.dockTab = tab.id;
 
                 if (isActive && this.isOpen) {
@@ -602,7 +548,10 @@
                     if (!(isActive && this.isOpen)) btn.style.background = 'transparent';
                 };
                 btn.onclick = () => {
-                    if (isActive && this.isOpen && !(tab.id === 'strategy' && window.StrategyTesterUI && window.StrategyTesterUI.isDetached)) {
+                    if (isFloatingStrategy) {
+                        // Clicking Strategy tab when floating re-docks it cleanly into the drawer
+                        this.openTab('strategy');
+                    } else if (isActive && this.isOpen) {
                         this.collapse();
                     } else {
                         this.openTab(tab.id);
@@ -632,14 +581,15 @@
         }
 
         openTab(id) {
-            const tab = this.tabs.get(id);
+            const targetId = this.tabs.has(id) ? id : this.getPreferredBrokerTabId();
+            const tab = this.tabs.get(targetId);
             if (!tab) return;
             if (!tab.visible) tab.visible = true;
-            this.activeTabId = id;
+            this.activeTabId = targetId;
             this.isOpen = true;
             this.applyTheme();
             this.renderTabs();
-            this.mountTab(id);
+            this.mountTab(targetId);
             this.updateWindowButtons();
             this.syncLayout();
             this.saveState();
@@ -729,7 +679,7 @@
                 if (!this.isOpen || this.isFullscreen) return;
                 dragging = true;
                 startY = e.clientY;
-                startH = this.height || 300;
+                startH = this.height || 310;
                 handle.classList.add('active');
                 document.body.classList.add('st-resizing', 'st-resizing-ns');
                 document.querySelectorAll('iframe').forEach((f) => { f.style.pointerEvents = 'none'; });
@@ -767,7 +717,7 @@
             const ui = window.TradeUIInstance;
             const isSideDocked = Boolean(ui && ui.isOrderTicketOpen && ui.dockMode === 'docked');
             const sideWidth = isSideDocked ? 315 : 0;
-            const dockHeight = this.isFullscreen ? window.innerHeight : (this.isOpen ? Math.round(this.height || 300) : STRIP_HEIGHT);
+            const dockHeight = this.isFullscreen ? window.innerHeight : (this.isOpen ? Math.round(this.height || 310) : STRIP_HEIGHT);
 
             if (!this.isFullscreen) {
                 this.root.style.height = `${dockHeight}px`;
@@ -809,6 +759,7 @@
                     chartCont.style.height = `calc(100% - ${dockHeight}px)`;
                 }
             }
+
             const layoutSig = `${this.isFullscreen}|${dockHeight}|${isSideDocked ? ui.dockSide : 'none'}`;
             if (layoutSig !== this._lastLayoutSig) {
                 this._lastLayoutSig = layoutSig;
@@ -817,64 +768,8 @@
         }
 
         syncTradingControls() {
-            if (!this.root) return;
-            const ui = window.TradeUIInstance;
-            const accChip = this.root.querySelector('#tv-dock-acc-chip');
-            const exitBtn = this.root.querySelector('#tv-dock-exit-all');
-            if (!ui || typeof ui._getLiveAccountStatusDisplay !== 'function') return;
-
-            const theme = this.getTheme();
-            const accDisp = ui._getLiveAccountStatusDisplay();
-            const curPositions = (window.PaperTrading && (!window.TradingEngine || window.TradingEngine.getActiveBrokerKey(ui.currentSymbol) === 'paper'))
-                ? window.PaperTrading.getPositions()
-                : (ui.positions || []);
-            const posCount = curPositions.length;
-
-            const tradingTab = this.tabs.get('trading');
-            const nextBadge = posCount > 0 ? String(posCount) : '';
-            if (tradingTab && tradingTab.badge !== nextBadge) {
-                this.updateTab('trading', { badge: nextBadge });
-            }
-
-            const sig = `${accDisp.accBadgeLabel}|${accDisp.balanceText}|${accDisp.pnlBadgeText}|${accDisp.openPosCount}|${accDisp.pendingOrderCount}|${accDisp.isBrokerConnected}|${theme.isDark}`;
-            if (sig === this._lastSyncSig) return;
-            this._lastSyncSig = sig;
-
-            if (accChip) {
-                accChip.style.display = 'inline-flex';
-                accChip.title = accDisp.liveTitle || '';
-                accChip.style.background = theme.isDark ? '#1e222d' : '#ffffff';
-                accChip.style.color = theme.text;
-                accChip.style.border = `1px solid ${theme.border}`;
-                const dot = this.root.querySelector('#tv-dock-acc-dot');
-                const nameEl = this.root.querySelector('#tv-dock-acc-name');
-                const balEl = this.root.querySelector('#tv-dock-acc-bal');
-                if (dot) dot.style.background = accDisp.isBrokerConnected ? '#089981' : '#f23645';
-                if (nameEl) nameEl.textContent = accDisp.accBadgeLabel || 'Account';
-                const balText = accDisp.balanceText ? `${accDisp.balanceText}${accDisp.pnlBadgeText ? ` (${accDisp.pnlBadgeText})` : ''}` : '';
-                if (balEl) {
-                    balEl.textContent = balText;
-                    balEl.style.display = balText ? 'inline' : 'none';
-                    balEl.style.borderLeft = `1px solid ${theme.border}`;
-                    balEl.style.color = accDisp.pnlSign === 'neg'
-                        ? (theme.isDark ? '#f87171' : '#f23645')
-                        : (theme.isDark ? '#34d399' : '#089981');
-                }
-            }
-
-            if (exitBtn) {
-                const hasOrders = accDisp.openPosCount > 0 || accDisp.pendingOrderCount > 0;
-                exitBtn.style.display = 'inline-flex';
-                exitBtn.disabled = !hasOrders;
-                exitBtn.title = accDisp.exitAllTitle || '';
-                exitBtn.style.background = hasOrders ? 'rgba(242, 54, 69, 0.14)' : (theme.isDark ? '#1e222d' : '#ffffff');
-                exitBtn.style.color = hasOrders ? '#f23645' : theme.textMuted;
-                exitBtn.style.border = `1px solid ${hasOrders ? 'rgba(242, 54, 69, 0.50)' : theme.border}`;
-                exitBtn.style.cursor = hasOrders ? 'pointer' : 'not-allowed';
-                exitBtn.style.opacity = hasOrders ? '1' : '0.48';
-                exitBtn.textContent = accDisp.openPosCount > 0
-                    ? `✕ Exit All (${accDisp.openPosCount})`
-                    : (accDisp.pendingOrderCount > 0 ? `✕ Cancel Pending (${accDisp.pendingOrderCount})` : '✕ Exit All');
+            if (window.TVBrokerPanel && typeof window.TVBrokerPanel.syncBadgesToDock === 'function') {
+                window.TVBrokerPanel.syncBadgesToDock();
             }
         }
 
@@ -890,17 +785,22 @@
                 subBadge: isVis && isDet ? 'Floating' : ''
             });
 
+            if (isVis && isDet) {
+                // Keep Strategy floating smoothly on document.body while allowing any other tab below
+                if (st && st.container && st.container.parentElement !== document.body) {
+                    document.body.appendChild(st.container);
+                    st.container.style.display = 'flex';
+                }
+                if (this.activeTabId === 'strategy') {
+                    this.openTab(this.getPreferredBrokerTabId());
+                }
+                return;
+            }
+
             if (isVis && activate && !isDet) {
                 this.openTab('strategy');
             } else if (!isVis && this.activeTabId === 'strategy') {
-                const fallback = this.getVisibleTabs()[0];
-                if (fallback) {
-                    this.activeTabId = fallback.id;
-                    if (this.isOpen) this.mountTab(fallback.id);
-                    else this.collapse();
-                } else {
-                    this.collapse();
-                }
+                this.openTab(this.getPreferredBrokerTabId());
             }
         }
 
@@ -950,7 +850,6 @@
                     this.root.style.height = `${window.innerHeight}px`;
                 }
             });
-            this._syncTimer = setInterval(() => this.syncTradingControls(), 1200);
         }
     }
 

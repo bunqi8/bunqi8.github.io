@@ -842,7 +842,9 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock1');
+        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock2')
+            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock2'))
+            .catch((err) => console.error('[BottomDock] Lazy load failed:', err));
     });
 
     bootWhenReady();
