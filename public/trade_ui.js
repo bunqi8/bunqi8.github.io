@@ -12097,7 +12097,7 @@
                 hide_sl: ov.hide_sl !== undefined ? Boolean(ov.hide_sl) : globalStealth,
                 hide_tp: ov.hide_tp !== undefined ? Boolean(ov.hide_tp) : globalStealth,
                 account_id: activeAcc ? (activeAcc.id || activeAcc.account_id || null) : null,
-                dynSlRule,
+                dynSlRule: dynRule,
                 copiedFrom: ov.copiedFrom || null,
                 _editorOpts: ov.editorOpts || null,
                 _autoOpenEditor: true
