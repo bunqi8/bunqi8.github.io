@@ -175,7 +175,12 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       dock.openTab('mt5');
       const openH = parseInt(rootEl?.style.height || '0', 10);
       const stripH = stripEl ? stripEl.getBoundingClientRect().height : 0;
-      const noRightClutter = !document.getElementById('tv-dock-acc-chip') && !document.getElementById('tv-dock-exit-all');
+      const noRightClutter = !document.getElementById('tv-dock-acc-chip') && !document.getElementById('tv-dock-exit-all') && !document.getElementById('tv-native-bottom-launcher-bar');
+      // Also verify TradeUI.renderBottomLauncherBar never recreates legacy strip when called directly
+      if (window.TradeUIInstance && typeof window.TradeUIInstance.renderBottomLauncherBar === 'function') {
+        window.TradeUIInstance.renderBottomLauncherBar();
+      }
+      const noLegacyLauncher = !document.getElementById('tv-native-bottom-launcher-bar');
       const iframeDoc = document.querySelector('iframe')?.contentDocument;
       const chartNoExitNoBal = iframeDoc
         ? (!iframeDoc.getElementById('tv-native-btn-exit-all') && !iframeDoc.getElementById('tv-native-acc-bal'))
@@ -380,7 +385,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       }
       dock.collapse();
       const closedH = parseInt(rootEl?.style.height || '0', 10);
-      return { openH, stripH, noRightClutter, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
+      return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, activeCustom, strategyWorks, closedH, isClosedAfter: !dock.isOpen };
     });
     if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
