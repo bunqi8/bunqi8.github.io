@@ -1740,12 +1740,27 @@
             // Prevent crosshair candle hover from corrupting live market prices
             if (!iframeDoc._hasTradeHoverTracker) {
                 iframeDoc._hasTradeHoverTracker = true;
-                iframeDoc.addEventListener('mouseenter', () => { this.isMouseOverChart = true; });
+                iframeDoc.addEventListener('mouseenter', () => {
+                    this.isMouseOverChart = true;
+                    this._clearOrderHoverExit();
+                });
                 iframeDoc.addEventListener('mouseleave', () => {
                     this.isMouseOverChart = false;
                     this._clearOrderHoverDwell();
-                    this._clearOrderHoverExit();
                     if (this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
+                    if (this._hoverScaleState && this._hoverScaleState.isExpanded) {
+                        if (!this._orderHoverExitTimer) {
+                            this._orderHoverExitTimer = setTimeout(() => {
+                                this._orderHoverExitTimer = null;
+                                if (this.isMouseOverChart || this._pendingTargetConfirm || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
+                                this._hoveredLineTarget = null;
+                                this._hideLineHoverProjection();
+                                this._applyChartHoverState(null, null, iframeDoc);
+                            }, 380);
+                        }
+                        return;
+                    }
+                    this._clearOrderHoverExit();
                     this._hoveredLineTarget = null;
                     this._hideLineHoverProjection();
                     this._applyChartHoverState(null, null, iframeDoc);
@@ -5756,6 +5771,17 @@
                                 return res;
                             };
                         }
+                        if (typeof r.hitTest === 'function' && !r._tvPatchedHitTest) {
+                            const origHitTest = r.hitTest;
+                            r._tvPatchedHitTest = true;
+                            r.hitTest = function () {
+                                try {
+                                    const la = this._tvLineAdapter;
+                                    if (la && Number.isFinite(la._tvGroupOpacity) && la._tvGroupOpacity <= 0.01) return null;
+                                } catch (_) {}
+                                return origHitTest.apply(this, arguments);
+                            };
+                        }
                         if (!r._tvPatchedDrawBodyText) {
                             const origDrawBodyText = r._drawBodyText;
                             r._tvPatchedDrawBodyText = true;
@@ -6199,7 +6225,8 @@
                         const paneW0 = ch0?._chartWidget?._paneWidgets?.[0];
                         const cv0 = paneW0 && (typeof paneW0.canvas === 'function' ? paneW0.canvas() : paneW0._canvas);
                         const r0 = cv0 && cv0.getBoundingClientRect ? cv0.getBoundingClientRect() : null;
-                        if (this._hoveredOrderTicket != null && r0 && e.clientX >= r0.left && e.clientX <= r0.right && e.clientY >= r0.top && e.clientY <= r0.bottom && window.TVHoverPriceScale && window.TVHoverPriceScale.isInOrderCorridor(this, this._hoveredOrderTicket, e.clientX - r0.left, e.clientY - r0.top)) {
+                        const rightAllow = (this._hoverScaleState && this._hoverScaleState.isExpanded) ? 90 : 0;
+                        if (this._hoveredOrderTicket != null && r0 && e.clientX >= r0.left && e.clientX <= r0.right + rightAllow && e.clientY >= r0.top && e.clientY <= r0.bottom && window.TVHoverPriceScale && window.TVHoverPriceScale.isInOrderCorridor(this, this._hoveredOrderTicket, e.clientX - r0.left, e.clientY - r0.top)) {
                             this._clearOrderHoverExit();
                             return;
                         }
@@ -6579,108 +6606,9 @@
         }
 
         _renderOrderGroupBracket(iframeDocOverride = null, activeTicket = null) {
-            try {
-                const iframeDoc = this._resolveIframeDoc(iframeDocOverride);
-                if (!iframeDoc) return;
-
-                let rail = iframeDoc.getElementById('tv-order-group-bracket');
-                const multi = this._getChartGroupCount() > 1;
-                const stealthFocus = Boolean(this._hoveredStealthTarget && String(this._hoveredStealthTarget.ticket) === String(activeTicket));
-                const data = activeTicket != null
-                    ? (this.nativeLines.get(activeTicket) || this.nativeOrderLines.get(activeTicket))
-                    : null;
-                if (!data || data.destroyed || (!data.tpLine && !data.slLine && !data.dynSlLine && !data.tpArmLine && !data.slArmLine)) {
-                    if (rail) rail.style.display = 'none';
-                    return;
-                }
-
-                const pm = this._getLineCanvasHitMetrics(data.posLine || data.line);
-                const tm = data.tpLine ? this._getLineCanvasHitMetrics(data.tpLine) : null;
-                const sm = data.slLine ? this._getLineCanvasHitMetrics(data.slLine) : null;
-                const dm = data.dynSlLine ? this._getLineCanvasHitMetrics(data.dynSlLine) : null;
-                const tam = data.tpArmLine ? this._getLineCanvasHitMetrics(data.tpArmLine) : null;
-                const sam = data.slArmLine ? this._getLineCanvasHitMetrics(data.slArmLine) : null;
-
-                const isLeftRail = Boolean(data.isPendingOrderData);
-                let ys = [];
-                let rightEdges = [];
-                let leftEdges = [];
-                if (!multi && stealthFocus) {
-                    if (this._hoveredStealthTarget.field === 'tp') {
-                        ys = [tm?.y, tam?.y].filter(y => Number.isFinite(y));
-                        rightEdges = [tm?.cache?.right, tam?.cache?.right].filter(x => Number.isFinite(x));
-                        leftEdges = [tm?.cache?.left, tam?.cache?.left].filter(x => Number.isFinite(x));
-                    } else {
-                        ys = [sm?.y, dm?.y, sam?.y].filter(y => Number.isFinite(y));
-                        rightEdges = [sm?.cache?.right, dm?.cache?.right, sam?.cache?.right].filter(x => Number.isFinite(x));
-                        leftEdges = [sm?.cache?.left, dm?.cache?.left, sam?.cache?.left].filter(x => Number.isFinite(x));
-                    }
-                } else {
-                    ys = [pm?.y, tm?.y, sm?.y, dm?.y, tam?.y, sam?.y].filter(y => Number.isFinite(y));
-                    rightEdges = [pm?.cache?.right, tm?.cache?.right, sm?.cache?.right, dm?.cache?.right].filter(x => Number.isFinite(x));
-                    leftEdges = [pm?.cache?.left, tm?.cache?.left, sm?.cache?.left, dm?.cache?.left].filter(x => Number.isFinite(x));
-                }
-                if (ys.length < 2) {
-                    if (rail) rail.style.display = 'none';
-                    return;
-                }
-
-                const canvas = this._getMainChartPaneCanvas(iframeDoc, pm || tm || sm || dm || tam || sam);
-                const cRect = canvas && typeof canvas.getBoundingClientRect === 'function' ? canvas.getBoundingClientRect() : { top: 0, left: 0, width: 800, height: 500 };
-                const anchorX = isLeftRail
-                    ? (leftEdges.length > 0 ? Math.max(4, Math.min(...leftEdges) - 8) : 8)
-                    : (rightEdges.length > 0 ? Math.min(cRect.width - 6, Math.max(...rightEdges) + 6) : Math.max(40, cRect.width - 10));
-
-                const minY = Math.min(...ys);
-                const maxY = Math.max(...ys);
-                const h = Math.max(2, Math.round(maxY - minY));
-
-                if (!rail) {
-                    rail = iframeDoc.createElement('div');
-                    rail.id = 'tv-order-group-bracket';
-                    iframeDoc.body.appendChild(rail);
-                }
-
-                const posLikeRail = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
-                const isBuyRail = String((posLikeRail && posLikeRail.type) || 'BUY').toUpperCase().includes('BUY');
-                const sideColor = isBuyRail ? '#2962ff' : '#f23645';
-                const ticks = (!multi && stealthFocus)
-                    ? (this._hoveredStealthTarget.field === 'tp'
-                        ? [
-                            tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
-                            tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null
-                        ].filter(Boolean)
-                        : [
-                            sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f97316' } : null,
-                            dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
-                            sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
-                        ].filter(Boolean))
-                    : [
-                        pm && Number.isFinite(pm.y) ? { y: pm.y - minY, color: sideColor } : null,
-                        tm && Number.isFinite(tm.y) ? { y: tm.y - minY, color: '#089981' } : null,
-                        tam && Number.isFinite(tam.y) ? { y: tam.y - minY, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null,
-                        sm && Number.isFinite(sm.y) ? { y: sm.y - minY, color: '#f97316' } : null,
-                        dm && Number.isFinite(dm.y) ? { y: dm.y - minY, color: '#8b5cf6' } : null,
-                        sam && Number.isFinite(sam.y) ? { y: sam.y - minY, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
-                    ].filter(Boolean);
-
-                rail.style.cssText = `
-                    position: fixed;
-                    pointer-events: none;
-                    z-index: 9992;
-                    top: ${Math.round(cRect.top + minY)}px;
-                    left: ${Math.round(cRect.left + anchorX)}px;
-                    width: 14px;
-                    height: ${h}px;
-                    display: block;
-                `;
-                rail.style.display = 'block';
-                const dotsHtml = ticks.map(t => `<span style="position:absolute;left:-2.5px;top:${Math.round(t.y) - 3}px;width:6px;height:6px;border-radius:50%;background:${t.color};box-shadow:0 0 0 1px ${sideColor};"></span>`).join('');
-                rail.innerHTML = `
-                    <div style="position:absolute;left:0;top:0;bottom:0;width:1px;border-left:1px solid ${sideColor};"></div>
-                    ${dotsHtml}
-                `;
-            } catch (_) {}
+            if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.renderOrderGroupBrackets === 'function') {
+                window.TVHoverPriceScale.renderOrderGroupBrackets(this, iframeDocOverride, activeTicket);
+            }
         }
 
         _openProtectionModalSafe(pos, data = null, lineObj = null) {

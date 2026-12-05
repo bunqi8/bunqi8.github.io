@@ -431,10 +431,34 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   isolatedOrder = 7330;
                   hps.layoutOverlappingChartLines(mockUiIso);
                   const hoverRestoresNormalOk = (posA._tvSqueezeTier || 0) === 0 && (slA._tvSqueezeTier || 0) === 0 && posA.getLineLength() === 16 && slA.getLineLength() >= 75;
-                  // Expanded scale corridor holds generous TP-SL travel zone
+                  // Expanded scale corridor holds generous TP-SL travel zone (including brushing price-axis edge)
                   mockUiIso._hoverScaleState = { isExpanded: true };
-                  const expandedCorrOk = hps.isInOrderCorridor(mockUiIso, 7330, 650, 190) === true && hps.isInOrderCorridor(mockUiIso, 7330, 100, 190) === false;
-                  squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk && hoverRestoresNormalOk && expandedCorrOk);
+                  const expandedCorrOk = hps.isInOrderCorridor(mockUiIso, 7330, 650, 190) === true && hps.isInOrderCorridor(mockUiIso, 7330, 940, 190) === true && hps.isInOrderCorridor(mockUiIso, 7330, 100, 190) === false;
+                  // Multi-order overlapping visible brackets reserve clean rail gutter space and draw distinct X lanes
+                  let multiRailOk = false;
+                  try {
+                    const posB = makeMockAdapter(16, false, { y: 150, w: 96 });
+                    const slB = makeMockAdapter(16, true, { y: 80, w: 100 });
+                    const multiEntries = [
+                      [7330, { pos: { ticket: 7330, type: 'BUY', open_time: 2 }, posLine: posA, slLine: slA, tpLine: tpFar }],
+                      [7332, { pos: { ticket: 7332, type: 'SELL', open_time: 3 }, posLine: posB, slLine: slB }],
+                    ];
+                    const bracketDoc = document.implementation.createHTMLDocument('rail');
+                    const mockMultiUi = {
+                      ...mockUi,
+                      _getAllChartGroupEntries: () => multiEntries,
+                      _resolveIframeDoc: () => bracketDoc,
+                      _getMainChartPaneCanvas: () => ({ getBoundingClientRect: () => ({ top: 0, left: 0, width: 900, height: 500 }) }),
+                      getTheme: () => ({ isDark: false }),
+                    };
+                    hps.layoutOverlappingChartLines(mockMultiUi);
+                    hps.renderOrderGroupBrackets(mockMultiUi, bracketDoc, 7330);
+                    const railHost = bracketDoc.getElementById('tv-order-group-bracket');
+                    const rails = railHost ? Array.from(railHost.children) : [];
+                    const xs = rails.map((el) => parseInt(el.style.left || '0', 10));
+                    multiRailOk = rails.length === 2 && xs.length === 2 && Math.abs(xs[0] - xs[1]) >= 8 && (mockMultiUi._tvRightRailReserve || 0) >= 24 && posB.getLineLength() >= 24;
+                  } catch (_) {}
+                  squeezeLayoutOk = Boolean(rightOrderOk && leftOrderOk && corrMidOk && corrOutOk && dragLockOk && hoverRestoresNormalOk && expandedCorrOk && multiRailOk);
                 } catch (_) {}
                 if (posEntry) {
                   window.PaperTrading?.modifyPosition?.({ ticket: paperPos.ticket, sl: 85000, tp: 95000 });

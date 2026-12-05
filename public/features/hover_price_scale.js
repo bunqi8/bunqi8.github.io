@@ -205,6 +205,26 @@
         );
     }
 
+    function getMainSeriesPriceToY(ui) {
+        try {
+            if (!window.tvWidget) return null;
+            const ch = window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart();
+            const model = ch && ch._chartWidget && ch._chartWidget.model ? ch._chartWidget.model().model() : null;
+            const ms = model && typeof model.mainSeries === 'function' ? model.mainSeries() : null;
+            const ps = ms && typeof ms.priceScale === 'function' ? ms.priceScale() : null;
+            const firstVal = ms && typeof ms.firstValue === 'function' ? ms.firstValue() : NaN;
+            if (!ps || typeof ps.priceToCoordinate !== 'function' || !Number.isFinite(firstVal)) return null;
+            return (px) => {
+                const n = Number(px);
+                if (!Number.isFinite(n) || n <= 0) return NaN;
+                const y = ps.priceToCoordinate(n, firstVal);
+                return Number.isFinite(y) ? y : NaN;
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
     function isInOrderCorridor(ui, ticket, localX, localY) {
         if (!ui || ticket == null || typeof ui._getAllChartGroupEntries !== 'function' || typeof ui._getLineCanvasHitMetrics !== 'function') {
             return false;
@@ -224,25 +244,46 @@
         for (const a of adapters) {
             if (!a) continue;
             const m = ui._getLineCanvasHitMetrics(a);
+            if (m && Number.isFinite(m.y)) {
+                if (m.y - 10 < minTop) minTop = m.y - 10;
+                if (m.y + 10 > maxBottom) maxBottom = m.y + 10;
+            }
             const c = m && m.cache;
+            if (m && m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width())) {
+                paneW = Math.max(paneW, Number(m.pane.width()));
+            }
             if (!c || !Number.isFinite(c.top) || !Number.isFinite(c.bottom) || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
             count++;
             if (c.top < minTop) minTop = c.top;
             if (c.bottom > maxBottom) maxBottom = c.bottom;
             if (c.left < minLeft) minLeft = c.left;
             if (c.right > maxRight) maxRight = c.right;
-            if (m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width())) {
-                paneW = Math.max(paneW, Number(m.pane.width()));
+        }
+
+        // Also include exact price->Y coordinates for all order targets so off-screen/unpainted TP/SL anchors still guard corridor
+        const isExpanded = Boolean(ui._hoverScaleState && ui._hoverScaleState.isExpanded);
+        if (isExpanded) {
+            const p2y = getMainSeriesPriceToY(ui);
+            if (p2y) {
+                for (const px of collectOrderScalePrices(ui, ticket)) {
+                    const cy = p2y(px);
+                    if (Number.isFinite(cy)) {
+                        if (cy - 12 < minTop) minTop = cy - 12;
+                        if (cy + 12 > maxBottom) maxBottom = cy + 12;
+                    }
+                }
             }
         }
-        if (count === 0) return false;
-        if (!(paneW > 0)) paneW = Math.max(820, maxRight + 32);
 
-        const isExpanded = Boolean(ui._hoverScaleState && ui._hoverScaleState.isExpanded);
-        const padX = isExpanded ? 240 : 64;
-        const padY = isExpanded ? 48 : 36;
+        if (count === 0 && !Number.isFinite(minTop)) return false;
+        if (!(paneW > 0)) paneW = Math.max(820, (Number.isFinite(maxRight) ? maxRight + 32 : 820));
+        if (!Number.isFinite(minLeft)) minLeft = Math.max(0, paneW - 180);
+        if (!Number.isFinite(maxRight)) maxRight = Math.min(paneW, 180);
+
+        const padX = isExpanded ? 320 : 64;
+        const padY = isExpanded ? 52 : 36;
         const corrLeft = isLeft ? 0 : Math.max(0, minLeft - padX);
-        const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : paneW;
+        const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : (isExpanded ? paneW + 90 : paneW);
         return localX >= corrLeft && localX <= corrRight && localY >= (minTop - padY) && localY <= (maxBottom + padY);
     }
 
@@ -401,12 +442,48 @@
                 ? allEntries.filter(([t, d]) => String(t) === String(isolateTarget) || ui._isDraftGroupEntry(d))
                 : allEntries;
 
+            const railRes = computeSideRailReserves(ui, visibleEntries, isolateTarget);
+            const rightReserve = railRes.rightDist;
+            const leftReserve = railRes.leftDist;
+            ui._tvRightRailReserve = rightReserve;
+            ui._tvLeftRailReserve = leftReserve;
+
             let layoutChanged = false;
             const ensureBaseLoc = (adapter, isLeftSide) => {
-                if (!adapter || adapter._tvBaseLineLoc) return;
-                adapter._tvBaseLineLoc = isLeftSide
-                    ? { len: -16, unit: 'pixel', leftDist: 16, isLeft: true }
-                    : { len: 16, unit: 'pixel', rightDist: 16, isLeft: false };
+                const dist = isLeftSide ? leftReserve : rightReserve;
+                if (!adapter) return;
+                if (!adapter._tvBaseLineLoc) {
+                    adapter._tvBaseLineLoc = isLeftSide
+                        ? { len: -dist, unit: 'pixel', leftDist: dist, isLeft: true }
+                        : { len: dist, unit: 'pixel', rightDist: dist, isLeft: false };
+                    if (!adapter._tvStaggerApplied && typeof adapter.setLineLength === 'function') {
+                        const curLen = typeof adapter.getLineLength === 'function' ? Number(adapter.getLineLength()) : null;
+                        const wantLen = isLeftSide ? -dist : dist;
+                        if (curLen == null || Math.abs(curLen - wantLen) > 1) {
+                            adapter.setLineLength(wantLen, 'pixel');
+                            ui._forceLineRedraw(adapter);
+                            layoutChanged = true;
+                        }
+                    }
+                    return;
+                }
+                if (isLeftSide && adapter._tvBaseLineLoc.leftDist !== dist) {
+                    adapter._tvBaseLineLoc.leftDist = dist;
+                    adapter._tvBaseLineLoc.len = -dist;
+                    if (!adapter._tvStaggerApplied && typeof adapter.setLineLength === 'function') {
+                        adapter.setLineLength(-dist, 'pixel');
+                        ui._forceLineRedraw(adapter);
+                        layoutChanged = true;
+                    }
+                } else if (!isLeftSide && adapter._tvBaseLineLoc.rightDist !== dist) {
+                    adapter._tvBaseLineLoc.rightDist = dist;
+                    adapter._tvBaseLineLoc.len = dist;
+                    if (!adapter._tvStaggerApplied && typeof adapter.setLineLength === 'function') {
+                        adapter.setLineLength(dist, 'pixel');
+                        ui._forceLineRedraw(adapter);
+                        layoutChanged = true;
+                    }
+                }
             };
 
             const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4 };
@@ -493,10 +570,10 @@
                             .sort((a, b) => a - b);
                         let chosenLeft = null;
                         for (const cLeft of cands) {
-                            const clamped = Math.round(Math.max(16, Math.min(maxLeftDist, cLeft)));
-                            if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
+                        const clamped = Math.round(Math.max(leftReserve, Math.min(maxLeftDist, cLeft)));
+                        if (!overlapsLeft(clamped)) { chosenLeft = clamped; break; }
                         }
-                        if (chosenLeft === null) chosenLeft = Math.round(Math.max(16, Math.min(maxLeftDist, cands[0] || it.natDist)));
+                        if (chosenLeft === null) chosenLeft = Math.round(Math.max(leftReserve, Math.min(maxLeftDist, cands[0] || it.natDist)));
                         const targetLen = -chosenLeft;
                         const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
                         const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
@@ -527,10 +604,10 @@
                         .sort((a, b) => a - b);
                     let chosenDist = null;
                     for (const cDist of cands) {
-                        const clamped = Math.round(Math.max(16, Math.min(maxRightDist, cDist)));
+                        const clamped = Math.round(Math.max(rightReserve, Math.min(maxRightDist, cDist)));
                         if (!overlapsRight(clamped)) { chosenDist = clamped; break; }
                     }
-                    if (chosenDist === null) chosenDist = Math.round(Math.max(16, Math.min(maxRightDist, cands[0] || it.natDist)));
+                    if (chosenDist === null) chosenDist = Math.round(Math.max(rightReserve, Math.min(maxRightDist, cands[0] || it.natDist)));
                     const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
                     const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
                     if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
@@ -595,6 +672,194 @@
         } catch (_) {}
     }
 
+    function collectRailSpecs(ui, entries, primaryTicket) {
+        const specs = [];
+        const isVis = (ad) => ad && (!Number.isFinite(ad._tvGroupOpacity) || ad._tvGroupOpacity > 0.05);
+        const multi = entries.length > 1;
+        const stealthTarget = ui._hoveredStealthTarget;
+
+        for (const [ticket, data] of entries) {
+            if (!data || data.destroyed) continue;
+            const entryAd = data.posLine || data.line;
+            if (!isVis(entryAd)) continue;
+            const pm = ui._getLineCanvasHitMetrics(entryAd);
+            if (!pm || !Number.isFinite(pm.y)) continue;
+
+            const stealthFocus = Boolean(stealthTarget && String(stealthTarget.ticket) === String(ticket));
+            const tm = isVis(data.tpLine) ? ui._getLineCanvasHitMetrics(data.tpLine) : null;
+            const sm = isVis(data.slLine) ? ui._getLineCanvasHitMetrics(data.slLine) : null;
+            const dm = isVis(data.dynSlLine) ? ui._getLineCanvasHitMetrics(data.dynSlLine) : null;
+            const prm = isVis(data.projTpLine) ? ui._getLineCanvasHitMetrics(data.projTpLine) : null;
+            const tam = isVis(data.tpArmLine) ? ui._getLineCanvasHitMetrics(data.tpArmLine) : null;
+            const sam = isVis(data.slArmLine) ? ui._getLineCanvasHitMetrics(data.slArmLine) : null;
+
+            const posLike = data.pos || (data.ord ? ui._asPositionLikeForOrd(data.ord) : null);
+            const isBuy = String((posLike && posLike.type) || 'BUY').toUpperCase().includes('BUY');
+            const sideColor = isBuy ? '#2962ff' : '#f23645';
+
+            let rawDots = [];
+            if (!multi && stealthFocus) {
+                rawDots = stealthTarget.field === 'tp'
+                    ? [
+                        tm && Number.isFinite(tm.y) ? { y: tm.y, m: tm, color: '#089981' } : null,
+                        tam && Number.isFinite(tam.y) ? { y: tam.y, m: tam, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null
+                    ].filter(Boolean)
+                    : [
+                        sm && Number.isFinite(sm.y) ? { y: sm.y, m: sm, color: '#f97316' } : null,
+                        dm && Number.isFinite(dm.y) ? { y: dm.y, m: dm, color: '#8b5cf6' } : null,
+                        sam && Number.isFinite(sam.y) ? { y: sam.y, m: sam, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
+                    ].filter(Boolean);
+            } else {
+                rawDots = [
+                    { y: pm.y, m: pm, color: sideColor, isEntry: true },
+                    tm && Number.isFinite(tm.y) ? { y: tm.y, m: tm, color: '#089981' } : null,
+                    tam && Number.isFinite(tam.y) ? { y: tam.y, m: tam, color: (data.lastTpArmMode === 'armed' ? '#8b5cf6' : '#0ea5e9') } : null,
+                    sm && Number.isFinite(sm.y) ? { y: sm.y, m: sm, color: '#f97316' } : null,
+                    dm && Number.isFinite(dm.y) ? { y: dm.y, m: dm, color: '#8b5cf6' } : null,
+                    prm && Number.isFinite(prm.y) ? { y: prm.y, m: prm, color: '#0d9488' } : null,
+                    sam && Number.isFinite(sam.y) ? { y: sam.y, m: sam, color: (data.lastSlArmMode === 'armed' ? '#8b5cf6' : '#f59e0b') } : null
+                ].filter(Boolean);
+            }
+            if (rawDots.length < 2) continue;
+
+            const ys = rawDots.map(d => d.y);
+            const minY = Math.min(...ys);
+            const maxY = Math.max(...ys);
+            const rightEdges = rawDots.map(d => d.m && d.m.cache ? d.m.cache.right : NaN).filter(Number.isFinite);
+            const leftEdges = rawDots.map(d => d.m && d.m.cache ? d.m.cache.left : NaN).filter(Number.isFinite);
+            const isPrimary = primaryTicket != null && String(ticket) === String(primaryTicket);
+
+            specs.push({
+                ticket,
+                data,
+                isLeft: Boolean(data.isPendingOrderData),
+                isPrimary,
+                sideColor,
+                minY,
+                maxY,
+                dots: rawDots,
+                rightEdges,
+                leftEdges,
+                sampleMetric: pm
+            });
+        }
+        return specs;
+    }
+
+    function assignRailLanes(sideSpecs) {
+        if (!sideSpecs.length) return 0;
+        sideSpecs.sort((a, b) => {
+            if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+            const spanA = a.maxY - a.minY;
+            const spanB = b.maxY - b.minY;
+            if (Math.abs(spanA - spanB) > 4) return spanA - spanB;
+            return a.minY - b.minY;
+        });
+        const laneSpans = [];
+        for (const spec of sideSpecs) {
+            let chosen = -1;
+            for (let li = 0; li < laneSpans.length; li++) {
+                const conflicts = laneSpans[li].some(iv => !(spec.maxY < iv.minY - 8 || spec.minY > iv.maxY + 8));
+                if (!conflicts) { chosen = li; break; }
+            }
+            if (chosen < 0) {
+                chosen = laneSpans.length;
+                laneSpans.push([]);
+            }
+            laneSpans[chosen].push({ minY: spec.minY, maxY: spec.maxY });
+            spec.lane = chosen;
+        }
+        return laneSpans.length;
+    }
+
+    function computeSideRailReserves(ui, visibleEntries, isolateTarget) {
+        if (isolateTarget != null || !visibleEntries || visibleEntries.length <= 1) {
+            return { rightDist: 16, leftDist: 16, rightLanes: 1, leftLanes: 1 };
+        }
+        const primaryT = (typeof ui._getIsolateOrderTicket === 'function' ? ui._getIsolateOrderTicket() : null) ?? ui._focusedOrderTicket ?? null;
+        const specs = collectRailSpecs(ui, visibleEntries, primaryT);
+        const rightLanes = assignRailLanes(specs.filter(s => !s.isLeft));
+        const leftLanes = assignRailLanes(specs.filter(s => s.isLeft));
+        const rightDist = rightLanes >= 2 ? Math.min(44, 8 + rightLanes * 9) : 16;
+        const leftDist = leftLanes >= 2 ? Math.min(44, 8 + leftLanes * 9) : 16;
+        return { rightDist, leftDist, rightLanes, leftLanes };
+    }
+
+    function renderOrderGroupBrackets(ui, iframeDocOverride = null, activeTicket = null) {
+        try {
+            if (!ui) return;
+            const iframeDoc = ui._resolveIframeDoc(iframeDocOverride);
+            if (!iframeDoc) return;
+            let rail = iframeDoc.getElementById('tv-order-group-bracket');
+            const allEntries = typeof ui._getAllChartGroupEntries === 'function' ? ui._getAllChartGroupEntries() : [];
+            if (!allEntries.length) {
+                if (rail) rail.style.display = 'none';
+                return;
+            }
+            const isolateTarget = ui._hoveredOrderTicket ?? ((ui._posDragSession && ui._posDragSession.pos && ui._posDragSession.pos.ticket) || ui._draggingTargetTicket || (ui._pendingTargetConfirm && ui._pendingTargetConfirm.ticket) || null);
+            const entries = isolateTarget != null
+                ? allEntries.filter(([t, d]) => String(t) === String(isolateTarget) || ui._isDraftGroupEntry(d))
+                : allEntries;
+            const primaryT = activeTicket ?? isolateTarget ?? ui._focusedOrderTicket ?? null;
+            const specs = collectRailSpecs(ui, entries, primaryT);
+            if (!specs.length) {
+                if (rail) rail.style.display = 'none';
+                return;
+            }
+
+            const sampleM = specs[0].sampleMetric;
+            const canvas = ui._getMainChartPaneCanvas(iframeDoc, sampleM);
+            const cRect = canvas && typeof canvas.getBoundingClientRect === 'function'
+                ? canvas.getBoundingClientRect()
+                : { top: 0, left: 0, width: 800, height: 500 };
+
+            const rightSpecs = specs.filter(s => !s.isLeft);
+            const leftSpecs = specs.filter(s => s.isLeft);
+            const rightLanes = assignRailLanes(rightSpecs);
+            const leftLanes = assignRailLanes(leftSpecs);
+            const isDark = Boolean(ui.getTheme && ui.getTheme().isDark);
+            const haloBg = isDark ? '#131722' : '#ffffff';
+
+            if (!rail) {
+                rail = iframeDoc.createElement('div');
+                rail.id = 'tv-order-group-bracket';
+                iframeDoc.body.appendChild(rail);
+            }
+            rail.style.cssText = `
+                position: fixed;
+                pointer-events: none;
+                z-index: 9992;
+                top: ${Math.round(cRect.top)}px;
+                left: ${Math.round(cRect.left)}px;
+                width: ${Math.round(cRect.width)}px;
+                height: ${Math.round(cRect.height)}px;
+                display: block;
+                overflow: visible;
+            `;
+
+            const renderSide = (list, laneTotal, isLeftSide) => list.map((s) => {
+                const stepPx = 9;
+                const x = isLeftSide
+                    ? Math.max(4, Math.min(Math.round(cRect.width - 8), (laneTotal <= 1 ? (s.leftEdges.length ? Math.min(...s.leftEdges) - 8 : 8) : (4 + (laneTotal - 1 - s.lane) * stepPx))))
+                    : Math.min(Math.round(cRect.width - 4), Math.max(20, (laneTotal <= 1 ? (s.rightEdges.length ? Math.max(...s.rightEdges) + 6 : cRect.width - 10) : (cRect.width - 5 - s.lane * stepPx))));
+                const h = Math.max(2, Math.round(s.maxY - s.minY));
+                const top = Math.round(s.minY);
+                const multiRailOp = (isolateTarget == null && specs.length > 1 && !s.isPrimary && primaryT != null) ? 0.86 : 1;
+                const lineW = (s.isPrimary || specs.length === 1) ? 1.5 : 1;
+                const dotsHtml = s.dots.map((d) => {
+                    const dy = Math.round(d.y - s.minY);
+                    return `<span style="position:absolute;left:-3px;top:${dy - 3}px;width:6px;height:6px;border-radius:50%;background:${d.color};box-shadow:0 0 0 1px ${s.sideColor},0 0 0 2px ${haloBg};"></span>`;
+                }).join('');
+                return `<div style="position:absolute;left:${Math.round(x)}px;top:${top}px;width:2px;height:${h}px;opacity:${multiRailOp};">
+                    <div style="position:absolute;left:0;top:0;bottom:0;width:${lineW}px;background:${s.sideColor};"></div>
+                    ${dotsHtml}
+                </div>`;
+            }).join('');
+
+            rail.innerHTML = renderSide(rightSpecs, rightLanes, false) + renderSide(leftSpecs, leftLanes, true);
+        } catch (_) {}
+    }
+
     window.TVHoverPriceScale = {
         sync,
         cancel,
@@ -604,6 +869,7 @@
         hasActiveInteractionLock,
         setCardSqueezeTier,
         layoutOverlappingChartLines,
+        renderOrderGroupBrackets,
         computeExpandedPriceRange,
     };
 })();
