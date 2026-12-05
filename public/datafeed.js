@@ -1950,11 +1950,15 @@ const Datafeed = {
                     });
                 }
 
-                // If fetchBars returned empty on firstDataRequest, retry up to 3 times with progressive backoff (accommodates worker restart & MT5 sync)
+                // If fetchBars returned empty on firstDataRequest, retry up to 3 times with progressive backoff (accommodates worker restart & MT5 history download)
                 if ((!mt5Bars || mt5Bars.length === 0) && firstDataRequest) {
-                    const retryDelays = [400, 800, 1400];
-                    for (const delayMs of retryDelays) {
+                    const retryDelays = [500, 900, 1400];
+                    for (let idx = 0; idx < retryDelays.length; idx++) {
+                        const delayMs = retryDelays[idx];
                         console.log(`[datafeed] Retrying initial bar fetch for ${cleanSym} in ${delayMs}ms (worker sync)...`);
+                        if (idx === 1 && targetAcc && targetAcc.is_connected && window.MT5UI && typeof window.MT5UI.showChartSyncingBanner === 'function') {
+                            window.MT5UI.showChartSyncingBanner({ acc: targetAcc, symbol: cleanSym, resolution, attempt: 1 });
+                        }
                         await new Promise(r => setTimeout(r, delayMs));
                         mt5Bars = await window.MT5API.fetchBars(cleanSym, resolution, rawFrom, rawTo, countBack || 500, accId);
                         if (mt5Bars && mt5Bars.length > 0) break;
@@ -1964,11 +1968,10 @@ const Datafeed = {
                     mt5Bars = await window.MT5API.fetchBars(cleanSym, resolution, rawFrom, rawTo, countBack || 500, accId);
                 }
 
-                // If still empty on firstDataRequest, NEVER poison the chart with noData: true! Report retryable status via onErrorCallback.
+                // If still empty on firstDataRequest, show clear feedback & start background auto-healing watcher
                 if (firstDataRequest && (!mt5Bars || mt5Bars.length === 0)) {
-                    console.warn(`[datafeed] MT5 bridge returned 0 bars for ${cleanSym} on firstDataRequest. Reporting synchronizing state rather than poisoning noData.`);
+                    console.warn(`[datafeed] MT5 bridge returned 0 bars for ${cleanSym} on firstDataRequest. Reporting synchronizing state & starting self-healer.`);
 
-                    // Visual clue on chart: if target account is connecting / handshaking, show banner & launch auto-healer
                     if (targetAcc && !targetAcc.is_connected) {
                         if (window.MT5UI && typeof window.MT5UI.showChartConnectingBanner === 'function') {
                             window.MT5UI.showChartConnectingBanner(targetAcc);
@@ -1976,10 +1979,12 @@ const Datafeed = {
                         if (window.MT5API && typeof window.MT5API.startAccountConnectingWatcher === 'function') {
                             window.MT5API.startAccountConnectingWatcher(targetAcc.id);
                         }
+                    } else if (window.MT5API && typeof window.MT5API.startSymbolSyncWatcher === 'function') {
+                        window.MT5API.startSymbolSyncWatcher(cleanSym, resolution, accId);
                     }
 
                     if (typeof onErrorCallback === 'function') {
-                        onErrorCallback('MT5 terminal synchronizing data, please retry');
+                        onErrorCallback('Syncing broker history — chart will auto-render shortly');
                         return;
                     }
                     onHistoryCallback([], { noData: false });

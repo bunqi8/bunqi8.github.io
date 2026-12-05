@@ -2078,7 +2078,7 @@
 
             if (!hasBar || pendingStitch || (forceReset && isSeverelyStaleBar)) {
                 const nowMs = Date.now();
-                if (this._lastChartResetAt && (nowMs - this._lastChartResetAt) < 8000) {
+                if (this._lastChartResetAt && (nowMs - this._lastChartResetAt) < 5000) {
                     return;
                 }
                 this._lastChartResetAt = nowMs;
@@ -2089,14 +2089,19 @@
                         if (k.endsWith(`_${cleanTicker}_${curRes}`)) delete window._tvPendingTailStitch[k];
                     }
                 }
-                console.log(`[MT5API] 🔄 ${pendingStitch ? 'Stitching offline Parquet tail with live MT5' : 'Recovering empty chart'} for ${currentSymbol} via resetData()...`);
-                try {
-                    if (typeof chart.resetData === 'function') {
-                        chart.resetData();
-                    } else if (typeof chart.setSymbol === 'function') {
-                        chart.setSymbol(currentSymbol);
-                    }
-                } catch (_) {}
+                if (!chartHasRenderedBars) {
+                    console.log(`[MT5API] 🔄 Recovering empty/error chart for ${currentSymbol} cleanly via series re-mount...`);
+                    this.recoverEmptyChartSeries(chart, currentSymbol, curRes);
+                } else {
+                    console.log(`[MT5API] 🔄 ${pendingStitch ? 'Stitching offline Parquet tail with live MT5' : 'Refreshing stale chart'} for ${currentSymbol} via resetData()...`);
+                    try {
+                        if (typeof chart.resetData === 'function') {
+                            chart.resetData();
+                        } else if (typeof chart.setSymbol === 'function') {
+                            chart.setSymbol(currentSymbol);
+                        }
+                    } catch (_) {}
+                }
             } else {
                 // Silent in-place wake: ensure live tick stream is active (datafeed.js backfills any missed gap bars silently)
                 this.triggerSelfHealingTickRecovery();
@@ -2153,6 +2158,126 @@
             } catch (_) {
                 return this.bridgeBuildInfo;
             }
+        }
+
+        recoverEmptyChartSeries(chartArg = null, symArg = null, resArg = null) {
+            if (typeof window === 'undefined' || !window.tvWidget) return;
+            let chart = chartArg;
+            try {
+                if (!chart && typeof window.tvWidget.activeChart === 'function') chart = window.tvWidget.activeChart();
+            } catch (_) {}
+            if (!chart) return;
+
+            let curSym = symArg;
+            let curRes = resArg || this.activeResolution || '5';
+            try {
+                if (!curSym && typeof chart.symbol === 'function') curSym = chart.symbol();
+                if (!resArg && typeof chart.resolution === 'function') curRes = chart.resolution() || curRes;
+            } catch (_) {}
+            if (!curSym) return;
+
+            const hasBarsRendered = () => {
+                try {
+                    const ms = chart._chartWidget?.model?.()?.mainSeries?.();
+                    const bars = ms && typeof ms.bars === 'function' ? ms.bars() : null;
+                    return Boolean(bars && typeof bars.size === 'function' && bars.size() > 0);
+                } catch (_) { return false; }
+            };
+
+            try {
+                if (typeof window.tvWidget.resetCache === 'function') window.tvWidget.resetCache();
+            } catch (_) {}
+
+            try {
+                if (typeof chart.setSymbol === 'function') {
+                    chart.setSymbol(curSym, () => {
+                        try { if (typeof chart.resetData === 'function') chart.resetData(); } catch (_) {}
+                    });
+                }
+            } catch (_) {}
+
+            // TradingView ignores setSymbol when the exact same symbol is already in SeriesError ('!') state;
+            // toggling resolution once cleanly re-subscribes and clears 'Unknown subscription'.
+            if (!this._seriesNudgePending) {
+                this._seriesNudgePending = true;
+                setTimeout(() => {
+                    this._seriesNudgePending = false;
+                    if (hasBarsRendered()) return;
+                    try {
+                        const tmpRes = String(curRes) === '1' ? '5' : '1';
+                        if (typeof chart.setResolution === 'function') {
+                            chart.setResolution(tmpRes, () => {
+                                setTimeout(() => {
+                                    try { chart.setResolution(curRes); } catch (_) {}
+                                }, 80);
+                            });
+                        } else if (typeof chart.resetData === 'function') {
+                            chart.resetData();
+                        }
+                    } catch (_) {}
+                }, 650);
+            }
+        }
+
+        startSymbolSyncWatcher(symbol, resolution, accountId = null) {
+            const cleanSym = String(symbol || '').split(':').pop().trim();
+            if (!cleanSym) return;
+            const targetId = accountId || this.activeAccountId;
+            const watcherKey = `${cleanSym}_${resolution}_${targetId || ''}`;
+            if (this._symbolSyncWatcherTimer && this._symbolSyncWatcherKey === watcherKey) {
+                return; // Already actively polling this exact empty symbol
+            }
+            if (this._symbolSyncWatcherTimer) {
+                clearInterval(this._symbolSyncWatcherTimer);
+                this._symbolSyncWatcherTimer = null;
+            }
+            this._symbolSyncWatcherKey = watcherKey;
+
+            const getAcc = () => (this.accounts || []).find(a => String(a.id) === String(targetId)) || this.getActiveAccount();
+            if (window.MT5UI && typeof window.MT5UI.showChartSyncingBanner === 'function') {
+                window.MT5UI.showChartSyncingBanner({ acc: getAcc(), symbol: cleanSym, resolution, attempt: 0 });
+            }
+
+            let attempts = 0;
+            const maxAttempts = 45; // 45 * 2s = 90s auto-healing window
+            this._symbolSyncWatcherTimer = setInterval(async () => {
+                if (typeof document !== 'undefined' && document.hidden) return;
+                attempts++;
+                const curChartSym = this.activeSymbol ? String(this.activeSymbol).split(':').pop().trim() : cleanSym;
+                if (curChartSym.toUpperCase() !== cleanSym.toUpperCase()) {
+                    clearInterval(this._symbolSyncWatcherTimer);
+                    this._symbolSyncWatcherTimer = null;
+                    this._symbolSyncWatcherKey = null;
+                    return;
+                }
+
+                try {
+                    const nowSec = Math.floor(Date.now() / 1000);
+                    const bars = await this.fetchBars(cleanSym, resolution, nowSec - 86400 * 7, nowSec + 120, 300, targetId);
+                    if (Array.isArray(bars) && bars.length > 0) {
+                        clearInterval(this._symbolSyncWatcherTimer);
+                        this._symbolSyncWatcherTimer = null;
+                        this._symbolSyncWatcherKey = null;
+                        console.log(`[MT5API] ✨ Broker history arrived for ${cleanSym} (${bars.length} bars) after ${attempts} polls. Rendering chart...`);
+                        if (window.MT5UI && typeof window.MT5UI.showChartConnectedBanner === 'function') {
+                            window.MT5UI.showChartConnectedBanner(getAcc());
+                        }
+                        this.recoverEmptyChartSeries();
+                        return;
+                    }
+                } catch (_) {}
+
+                if (attempts >= maxAttempts) {
+                    clearInterval(this._symbolSyncWatcherTimer);
+                    this._symbolSyncWatcherTimer = null;
+                    this._symbolSyncWatcherKey = null;
+                    if (window.MT5UI && typeof window.MT5UI.showChartConnectionErrorBanner === 'function') {
+                        window.MT5UI.showChartConnectionErrorBanner(getAcc(), `No historical bars returned yet for ${cleanSym}. Click Settings or reload when market opens.`);
+                    }
+                } else if (window.MT5UI && typeof window.MT5UI.showChartSyncingBanner === 'function') {
+                    window.MT5UI.showChartSyncingBanner({ acc: getAcc(), symbol: cleanSym, resolution, attempt: attempts });
+                }
+            }, 2000);
         }
 
         startAccountConnectingWatcher(accountId = null) {

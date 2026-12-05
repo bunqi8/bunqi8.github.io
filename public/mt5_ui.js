@@ -8093,6 +8093,79 @@
             }
         }
 
+        showChartSyncingBanner({ acc = null, symbol = '', resolution = '', attempt = 0 } = {}) {
+            this.ensureBannerStyles();
+            const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
+            const server = target ? (target.nickname || target.server || target.broker_name || 'MT5 Broker') : 'MT5 Broker';
+            const cleanSym = String(symbol || '').split(':').pop() || 'Symbol';
+            const tfLabel = String(resolution || '').toUpperCase() || '';
+            const attemptTag = attempt > 0 ? ` · Retry #${attempt}` : '';
+
+            let banner = document.getElementById('mt5-chart-connecting-banner');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.id = 'mt5-chart-connecting-banner';
+                document.body.appendChild(banner);
+            }
+
+            banner.style.cssText = `
+                position: fixed;
+                top: 52px;
+                left: 50%;
+                transform: translateX(-50%);
+                background: rgba(15, 23, 42, 0.94);
+                color: #ffffff;
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                border: 1px solid rgba(56, 189, 248, 0.55);
+                border-radius: 28px;
+                padding: 7px 14px 7px 14px;
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4), 0 0 18px rgba(56, 189, 248, 0.22);
+                z-index: 10000;
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                font-size: 12px;
+                pointer-events: auto;
+                transition: all 0.25s ease;
+            `;
+
+            banner.innerHTML = `
+                <span style="display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:50%; background:rgba(56,189,248,0.2); border:1px solid rgba(56,189,248,0.65); flex-shrink:0;">
+                    <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#38bdf8; animation:mt5Pulse 1.1s ease-in-out infinite;"></span>
+                </span>
+                <div style="display:flex; flex-direction:column; gap:1px;">
+                    <span style="font-weight:700; color:#fff; display:flex; align-items:center; gap:6px;">
+                        Syncing ${cleanSym}${tfLabel ? ` (${tfLabel})` : ''} candles
+                        <span style="font-size:10px; color:rgba(255,255,255,0.65); font-weight:500;">${server}${attemptTag}</span>
+                    </span>
+                    <span style="font-size:10.5px; color:rgba(255,255,255,0.82);">
+                        Live quotes active — broker history is still downloading. Chart will auto-render as soon as bars arrive.
+                    </span>
+                </div>
+                <button id="mt5-banner-btn-retry" style="background:rgba(56,189,248,0.22); border:1px solid rgba(56,189,248,0.55); color:#7dd3fc; border-radius:14px; padding:3px 9px; font-size:10.5px; font-weight:700; cursor:pointer; white-space:nowrap;">↻ Retry</button>
+                <button id="mt5-banner-btn-close" style="background:none; border:none; color:rgba(255,255,255,0.5); cursor:pointer; font-size:13px; line-height:1; padding:2px 4px;" title="Dismiss banner">✕</button>
+            `;
+
+            const btnRetry = banner.querySelector('#mt5-banner-btn-retry');
+            if (btnRetry) {
+                btnRetry.onclick = () => {
+                    if (window.MT5API && typeof window.MT5API.recoverEmptyChartSeries === 'function') {
+                        window.MT5API.recoverEmptyChartSeries();
+                    }
+                };
+            }
+            const btnClose = banner.querySelector('#mt5-banner-btn-close');
+            if (btnClose) {
+                btnClose.onclick = () => {
+                    banner.style.opacity = '0';
+                    banner.style.transform = 'translateX(-50%) translateY(-10px)';
+                    setTimeout(() => banner.remove(), 250);
+                };
+            }
+        }
+
         showChartConnectedBanner(acc = null) {
             this.ensureBannerStyles();
             const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
