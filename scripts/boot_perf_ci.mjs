@@ -484,6 +484,9 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             let draftUxOk = false;
             let draftDebug = null;
             try {
+              for (let w = 0; w < 20 && !window.TVDraftOrderModes; w++) {
+                await new Promise((r) => setTimeout(r, 40));
+              }
               const allCvs = Array.from(iframeDoc?.querySelectorAll('canvas') || []);
               const canvas = allCvs.find(c => ui._isMainChartCanvasTarget(c) && c.getBoundingClientRect().width > 150 && c.getBoundingClientRect().height > 100) || allCvs[0] || document.createElement('canvas');
               const rect = canvas.getBoundingClientRect?.() || { left: 0, top: 0, width: 900, height: 500 };
@@ -610,22 +613,61 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 await new Promise((r) => setTimeout(r, 30));
                 const hasLastCloseBtn = Boolean(document.getElementById('tv-pend-draft-last-close'));
                 const hasSnapMktBtn = Boolean(document.getElementById('tv-pend-draft-snap-mkt'));
+                const hasFixedBtn = Boolean(document.getElementById('tv-pend-draft-to-pend'));
+                // Verify Last Close tracks newly closed candles until placed, Market tracks ticks, and Fixed stays at specified price
                 useHa = true;
                 document.getElementById('tv-pend-draft-last-close')?.click();
                 await new Promise((r) => setTimeout(r, 30));
+                const lcTextInitial = dText;
                 const clickLastCloseOk = Boolean(
                   ui._draftPendingOrder
                   && ui._draftPendingOrder.draftPreset === 'last_close'
                   && !ui._draftPendingOrder.draftMarketLock
                   && Math.abs(Number(ui._draftPendingOrder.price) - 43137.5) < 0.01
+                  && lcTextInitial.includes('LAST CLOSE')
+                );
+                // Simulate new candle forming -> closed bar updates to 43228.5
+                mockHaNsBars.valueAt = (idx) => idx === 50 ? [1700000300, 43123, 43310, 43120, 43228.5, 12] : [1700000600, 43228.5, 43350, 43200, 43260, 5];
+                ui._syncLiveDraftOrderState({ refreshChartLine: true });
+                const lcNewCandleOk = Boolean(
+                  ui._draftPendingOrder
+                  && Math.abs(Number(ui._draftPendingOrder.price) - 43228.5) < 0.01
+                  && Math.abs(parseFloat(document.getElementById('tv-pend-inline-price')?.value || '0') - 43228.5) < 0.01
+                );
+                // Switch to Market -> follows live Ask updates
+                document.getElementById('tv-pend-draft-snap-mkt')?.click();
+                await new Promise((r) => setTimeout(r, 30));
+                ui.currentAsk = 43342.25;
+                ui._syncLiveDraftOrderState({ refreshChartLine: true });
+                const mktTracksOk = Boolean(
+                  ui._draftPendingOrder
+                  && ui._draftPendingOrder.draftMarketLock
+                  && Math.abs(Number(ui._draftPendingOrder.price) - 43342.25) < 0.01
+                  && dText.includes('MARKET')
+                );
+                // Switch to Fixed Limit -> stays pinned at specifiedPrice despite candle/tick moves
+                document.getElementById('tv-pend-draft-to-pend')?.click();
+                await new Promise((r) => setTimeout(r, 30));
+                const pinnedPx = Number(ui._draftPendingOrder?.price || 0);
+                ui.currentBid = 43190;
+                ui.currentAsk = 43210;
+                mockHaNsBars.valueAt = (idx) => idx === 50 ? [1700000600, 43200, 43300, 43150, 43244.0, 8] : [1700000900, 43244, 43290, 43200, 43250, 2];
+                ui._syncLiveDraftOrderState({ refreshChartLine: true });
+                const fixedStaysPinnedOk = Boolean(
+                  ui._draftPendingOrder
+                  && !ui._draftPendingOrder.draftMarketLock
+                  && ui._draftPendingOrder.draftPreset === null
+                  && pinnedPx > 0
+                  && Math.abs(Number(ui._draftPendingOrder.price) - pinnedPx) < 0.01
+                  && document.getElementById('tv-pend-draft-exec-badge')?.textContent === 'FIXED'
                 );
                 ui._dismissTargetConfirmBar({ revert: false });
                 ui._draftPendingOrder = null;
                 ui.nativeOrderLines.delete('__DRAFT__');
                 ui.syncPricesWithChart();
 
-                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, clickLastCloseOk, dLen };
-                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && clickLastCloseOk;
+                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, hasFixedBtn, clickLastCloseOk, lcNewCandleOk, mktTracksOk, fixedStaysPinnedOk, dLen };
+                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && hasFixedBtn && clickLastCloseOk && lcNewCandleOk && mktTracksOk && fixedStaysPinnedOk;
               } finally {
                 window.tvWidget = prevWidget;
                 ui.currentBid = prevBid;
