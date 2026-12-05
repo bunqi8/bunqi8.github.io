@@ -842,8 +842,8 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock4')
-            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock4'))
+        window.TVLazyLoadFeature('features/broker_panel.js?v=20261205dock5')
+            .then(() => window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock5'))
             .catch((err) => console.error('[BottomDock] Lazy load failed:', err));
     });
 

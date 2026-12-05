@@ -4592,110 +4592,6 @@
             }
         }
 
-        syncPanelEditToChart(draft) {
-            if (!draft || !draft.item) return false;
-            const item = draft.item;
-            const sym = item.symbol || this.currentSymbol;
-            if (!sym || this._normalizeCleanSymbol(sym) !== this._normalizeCleanSymbol(this.currentSymbol)) return false;
-            const accId = draft.accountId || item.account_id;
-            if (accId && window.MT5API && window.MT5API.activeAccountId && String(accId) !== String(window.MT5API.activeAccountId)) {
-                return false;
-            }
-            const isOrd = draft.kind === 'order';
-            const data = isOrd
-                ? (this.nativeOrderLines ? this.nativeOrderLines.get(item.ticket) : null)
-                : (this.nativeLines ? this.nativeLines.get(item.ticket) : null);
-            const decimals = this._getSymbolDecimals(sym);
-            const norm = (v) => (Number(v) > 0) ? (this._roundTargetPrice(Number(v), sym) || Number(Number(v).toFixed(decimals))) : 0;
-            const nextTp = norm(draft.tp);
-            const nextSl = norm(draft.sl);
-            const nextPx = isOrd ? norm(draft.price) : 0;
-            const dynTrigger = (draft.dynEnabled && Number(draft.dynTrigger) > 0) ? norm(draft.dynTrigger) : 0;
-            const stagedDynRule = draft.dynEnabled && dynTrigger > 0 ? {
-                ticket: item.ticket,
-                symbol: sym,
-                trigger_price: dynTrigger,
-                timeframe: draft.dynTf || '5',
-                fallback_timeframe: this._getActiveChartResolution(),
-                exit_mode: draft.dynExitMode || 'market',
-                exit_preset: draft.dynExitMode === 'specific_price' ? 'custom' : 'market',
-                exit_price: (draft.dynExitMode === 'specific_price' && Number(draft.dynExitPrice) > 0) ? norm(draft.dynExitPrice) : 0,
-                hard_sl: nextSl,
-                wick_trail: draft.dynWickTrail !== false,
-                hide_sl: Boolean(draft.hideSl)
-            } : (draft.hadExistingDyn ? null : undefined);
-
-            if (data && !data.destroyed) {
-                data.pendingTpPrice = nextTp;
-                data.pendingTpCancel = nextTp === 0 && Number(item.tp || 0) > 0;
-                data.pendingSlPrice = nextSl;
-                data.pendingSlCancel = nextSl === 0 && Number(item.sl || 0) > 0;
-                data.pendingDynSlPrice = dynTrigger;
-                data.pendingDynSlCancel = dynTrigger === 0 && Boolean(draft.hadExistingDyn);
-                if (isOrd && nextPx > 0 && data.line && data.lastPrice !== nextPx) {
-                    data.lastPrice = nextPx;
-                    try { data.line.setPrice(nextPx); } catch (_) {}
-                }
-            }
-            if (String(this._focusedOrderTicket) !== String(item.ticket)) {
-                this._focusedOrderTicket = item.ticket;
-            }
-
-            if (isOrd) {
-                this._pendingTargetConfirm = {
-                    actionType: 'edit_pending_order',
-                    key: `${item.ticket}:edit_pending_order`,
-                    ticket: item.ticket,
-                    ord: item,
-                    data,
-                    fallbackPos: this._asPositionLikeForOrd(item),
-                    lineObj: (data && data.line) || null,
-                    isTpEdit: false,
-                    prevLots: Number(item.lots || 0.01),
-                    nextLots: Number(draft.lots || item.lots || 0.01),
-                    prevPrice: Number(item.price || 0),
-                    nextPrice: nextPx || Number(item.price || 0),
-                    prevTp: Number(item.tp || 0),
-                    nextTp,
-                    prevSl: Number(item.sl || 0),
-                    nextSl,
-                    hideTp: Boolean(draft.hideTp),
-                    hideSl: Boolean(draft.hideSl),
-                    stagedDynRule,
-                    mode: 'edit_pending_order',
-                    status: 'idle',
-                    statusText: '',
-                    decimals
-                };
-            } else {
-                this._pendingTargetConfirm = {
-                    actionType: 'edit_both',
-                    key: `${item.ticket}:edit_both`,
-                    ticket: item.ticket,
-                    data,
-                    fallbackPos: item,
-                    lineObj: (data && data.posLine) || null,
-                    isTpEdit: false,
-                    prevTp: this._getEffectiveTargetPrice(item, 'tp'),
-                    prevSl: this._getEffectiveTargetPrice(item, 'sl'),
-                    nextTp,
-                    nextSl,
-                    hideTp: Boolean(draft.hideTp),
-                    hideSl: Boolean(draft.hideSl),
-                    stagedDynRule,
-                    prevPrice: Number(item.open_price || 0),
-                    nextPrice: 0,
-                    mode: 'edit_both',
-                    status: 'idle',
-                    statusText: '',
-                    decimals
-                };
-            }
-            this._renderTargetConfirmBar({ skipNotifyPanel: true });
-            this.syncNativeChartLines();
-            return true;
-        }
-
         _refreshExitAllConfirmModal(precomputed = null) {
             const modal = typeof document !== 'undefined' ? document.getElementById('tv-exit-all-confirm-modal') : null;
             if (!modal || modal.style.display === 'none') return;
@@ -9080,7 +8976,7 @@
             }
         }
 
-        _openTargetPriceEditor(data, fallbackPos, targetType, lineObj) {
+        _openTargetPriceEditor(data, fallbackPos, targetType, lineObj, opts = {}) {
             const curPos = (data && data.pos) ? data.pos : fallbackPos;
             if (!curPos || !data) return;
             const isDynEdit = targetType === 'dyn_sl';
@@ -9096,8 +8992,9 @@
                         : Number(dynRule.trigger_price || 0))
                     : 0)
                 : this._getEffectiveTargetPrice(curPos, targetType);
+            const seededTrig = (isDynEdit && opts && Number(opts.seedTriggerPrice) > 0) ? Number(opts.seedTriggerPrice) : 0;
             const currentVal = isDynEdit
-                ? (data.pendingDynSlPrice > 0 ? data.pendingDynSlPrice : prevPrice)
+                ? (data.pendingDynSlPrice > 0 ? data.pendingDynSlPrice : (prevPrice > 0 ? prevPrice : seededTrig))
                 : (isTpEdit
                     ? (data.pendingTpPrice > 0 ? data.pendingTpPrice : prevPrice)
                     : (data.pendingSlPrice > 0 ? data.pendingSlPrice : prevPrice));
@@ -9114,9 +9011,9 @@
             const startPrice = currentVal > 0 ? currentVal : prevPrice;
             const defTf = this._getDefaultDynamicSlTimeframe(curPos);
             const dynRuleAll = dynRule || this._getDynamicSlRuleForPos(curPos);
-            const initDynStealth = existingStealth
-                ? Boolean(existingStealth.hide_sl || existingStealth.hide_tp)
-                : globalStealth;
+            const initDynStealth = (opts && opts.seedStealth !== undefined)
+                ? Boolean(opts.seedStealth)
+                : (existingStealth ? Boolean(existingStealth.hide_sl || existingStealth.hide_tp) : globalStealth);
             const existingHardSl = this._getEffectiveTargetPrice(curPos, 'sl');
             const hardLocked = this._isCustomHardSlLocked(curPos);
             if (isDynEdit) {
@@ -10196,13 +10093,13 @@
                 const qtyNoteHtml = pending.stagedQtyNote ? `<span style="padding:0 5px;height:15px;display:inline-flex;align-items:center;border-radius:2px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.16)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;margin-right:4px;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : '';
                 bar.innerHTML = `
                     <span style="padding:0 4px 0 6px;">${ticketTag}</span>
-                    <span style="padding-right:3px;font-size:10.5px;font-weight:700;color:#089981;">TP</span>
+                    <button id="tv-prot-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="height:15px;padding:0 4px;margin-right:2px;border:1px solid ${tpInit ? 'transparent' : 'rgba(8,153,129,0.55)'};border-radius:2px;background:${tpInit ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${tpInit ? 'TP' : '+TP'}</button>
                     <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:66px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     <button id="tv-prot-inline-hide-tp" type="button" title="${hideTpOn ? '🥷 Stealth ON: TP hidden from broker until arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideTpOn ? '1' : '0.38'};filter:${hideTpOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <span style="padding:0 3px 0 6px;font-size:10.5px;font-weight:700;color:#f23645;">SL</span>
+                    <button id="tv-prot-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="height:15px;padding:0 4px;margin:0 2px 0 5px;border:1px solid ${slInit ? 'transparent' : 'rgba(242,54,69,0.55)'};border-radius:2px;background:${slInit ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${slInit ? 'SL' : '+SL'}</button>
                     <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
                     <button id="tv-prot-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden from broker until arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
+                    <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL (on chart + inline panel)" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
                     ${qtyNoteHtml}${errHint}
                 `;
                 renderActionPair({
@@ -10213,15 +10110,52 @@
                 });
                 this._positionTargetConfirmBar(bar, pending);
                 this._startConfirmAnchorTracker();
+                const btnTpSeed = bar.querySelector('#tv-prot-inline-tp-seed');
+                const btnSlSeed = bar.querySelector('#tv-prot-inline-sl-seed');
                 const tpInput = bar.querySelector('#tv-prot-inline-tp');
                 const slInput = bar.querySelector('#tv-prot-inline-sl');
                 const btnHideTp = bar.querySelector('#tv-prot-inline-hide-tp');
                 const btnHideSl = bar.querySelector('#tv-prot-inline-hide-sl');
+                const syncBothToLines = () => {
+                    if (pending.data && !pending.data.destroyed) {
+                        const symP = curPos && curPos.symbol;
+                        const cleanTp = pending.nextTp > 0 ? (this._roundTargetPrice(pending.nextTp, symP) || pending.nextTp) : 0;
+                        const cleanSl = pending.nextSl > 0 ? (this._roundTargetPrice(pending.nextSl, symP) || pending.nextSl) : 0;
+                        pending.data.pendingTpPrice = cleanTp;
+                        pending.data.pendingTpCancel = cleanTp === 0 && Number((curPos && curPos.tp) || 0) > 0;
+                        pending.data.pendingSlPrice = cleanSl;
+                        pending.data.pendingSlCancel = cleanSl === 0 && Number((curPos && curPos.sl) || 0) > 0;
+                        this.syncNativeChartLines();
+                    }
+                };
+                const seedPosTarget = (field) => {
+                    const isTpF = field === 'tp';
+                    const existingVal = isTpF ? pending.nextTp : pending.nextSl;
+                    if (existingVal > 0) {
+                        const targetInp = isTpF ? tpInput : slInput;
+                        pending._activeBothField = field;
+                        if (targetInp) { try { targetInp.focus(); targetInp.select(); } catch (_) {} }
+                        this._syncRRGuidesForPending(pending);
+                        return;
+                    }
+                    const oppVal = isTpF ? pending.nextSl : pending.nextTp;
+                    const entryPx = Number((curPos && curPos.open_price) || pending.prevPrice || 0);
+                    const seeded = this._computeQuickSeedPendingTargetPrice(curPos, field, entryPx, oppVal, pending.lineObj || (pending.data && pending.data.posLine));
+                    if (!(seeded > 0)) return;
+                    if (isTpF) pending.nextTp = seeded;
+                    else pending.nextSl = seeded;
+                    pending._activeBothField = field;
+                    syncBothToLines();
+                    this._renderTargetConfirmBar();
+                };
+                if (btnTpSeed) btnTpSeed.onclick = () => seedPosTarget('tp');
+                if (btnSlSeed) btnSlSeed.onclick = () => seedPosTarget('sl');
                 if (btnHideTp) {
                     btnHideTp.onclick = () => {
                         pending.nextTp = parseFloat((tpInput || {}).value) || 0;
                         pending.nextSl = parseFloat((slInput || {}).value) || 0;
                         pending.hideTp = !pending.hideTp;
+                        syncBothToLines();
                         this._renderTargetConfirmBar();
                     };
                 }
@@ -10230,14 +10164,20 @@
                         pending.nextTp = parseFloat((tpInput || {}).value) || 0;
                         pending.nextSl = parseFloat((slInput || {}).value) || 0;
                         pending.hideSl = !pending.hideSl;
+                        syncBothToLines();
                         this._renderTargetConfirmBar();
                     };
                 }
                 const btnDynModal = bar.querySelector('#tv-prot-inline-dyn');
                 if (btnDynModal) {
                     btnDynModal.onclick = () => {
-                        this._dismissTargetConfirmBar({ revert: false });
-                        this.openProtectionModal(curPos, { focusDynSl: true });
+                        const seedTrig = (pending.nextSl > 0)
+                            ? pending.nextSl
+                            : this._computeQuickSeedPendingTargetPrice(curPos, 'sl', Number((curPos && curPos.open_price) || 0), pending.nextTp, pending.lineObj || (pending.data && pending.data.posLine));
+                        const d = pending.data || (this.nativeLines && curPos ? this.nativeLines.get(curPos.ticket) : null);
+                        const seedStealth = Boolean(pending.hideSl);
+                        this._dismissTargetConfirmBar({ revert: false, skipNotifyPanel: true });
+                        this._openTargetPriceEditor(d, curPos, 'dyn_sl', d && d.dynSlLine, { seedTriggerPrice: seedTrig, seedStealth });
                     };
                 }
                 const btnApply = queryBoth('#tv-target-confirm-apply');
@@ -10252,8 +10192,11 @@
                     };
                     inp.oninput = () => {
                         pending._activeBothField = fieldName;
-                        pending.nextTp = parseFloat((tpInput || {}).value) || 0;
-                        pending.nextSl = parseFloat((slInput || {}).value) || 0;
+                        pending._rawTp = (tpInput || {}).value || '';
+                        pending._rawSl = (slInput || {}).value || '';
+                        pending.nextTp = parseFloat(pending._rawTp) || 0;
+                        pending.nextSl = parseFloat(pending._rawSl) || 0;
+                        syncBothToLines();
                         this._syncRRGuidesForPending(pending);
                         if (window.TVBrokerPanel && typeof window.TVBrokerPanel.onChartPendingEditChanged === 'function') {
                             window.TVBrokerPanel.onChartPendingEditChanged(pending);
@@ -10276,7 +10219,8 @@
                 const focusTarget = (slInit && !tpInit) ? tpInput : ((tpInit && !slInit) ? (slInput || tpInput) : (slInput || tpInput));
                 pending._activeBothField = (focusTarget === slInput) ? 'sl' : 'tp';
                 this._syncRRGuidesForPending(pending);
-                if (focusTarget) {
+                const dockHasFocusBoth = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
+                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusBoth) {
                     setTimeout(() => {
                         try {
                             focusTarget.focus();
@@ -10600,7 +10544,8 @@
                     : ((slInit && !tpInit) ? tpInput : ((tpInit && !slInit) ? (slInput || lotsInput) : (lotsInput || pxInput)));
                 pending._activePendField = focusTarget === tpInput ? 'tp' : (focusTarget === slInput ? 'sl' : (focusTarget === pxInput ? 'price' : 'lots'));
                 this._syncRRGuidesForPending(pending);
-                if (focusTarget) {
+                const dockHasFocusPend = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
+                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusPend) {
                     setTimeout(() => {
                         try {
                             focusTarget.focus();
@@ -10745,6 +10690,9 @@
                         pending._hardSlUserEdited = true;
                         pending.statusText = '';
                         this._syncDynSlConfirmChartLines(pending);
+                        if (window.TVBrokerPanel && typeof window.TVBrokerPanel.onChartPendingEditChanged === 'function') {
+                            window.TVBrokerPanel.onChartPendingEditChanged(pending);
+                        }
                     };
                     dynHardSlInp.onkeydown = (ev) => {
                         if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); onEnterSubmit(); }
@@ -10935,6 +10883,9 @@
                             rrInput.value = '';
                         }
                         this._syncRRGuidesForPending(pending);
+                        if (window.TVBrokerPanel && typeof window.TVBrokerPanel.onChartPendingEditChanged === 'function') {
+                            window.TVBrokerPanel.onChartPendingEditChanged(pending);
+                        }
                     };
                     bindEditKeys(input);
                 }
@@ -10952,11 +10903,15 @@
                             }
                         }
                         this._syncRRGuidesForPending(pending);
+                        if (window.TVBrokerPanel && typeof window.TVBrokerPanel.onChartPendingEditChanged === 'function') {
+                            window.TVBrokerPanel.onChartPendingEditChanged(pending);
+                        }
                     };
                     bindEditKeys(rrInput);
                 }
                 const initialFocusEl = (pending._editFocusField === 'rr' && rrInput) ? rrInput : (input || rrInput);
-                if (initialFocusEl) {
+                const dockHasFocusEdit = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
+                if (initialFocusEl && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusEdit) {
                     setTimeout(() => {
                         try {
                             initialFocusEl.focus();
@@ -11504,11 +11459,13 @@
                 data.pendingDynSlCancel = false;
                 data.pendingSlPrice = null;
                 data.pendingSlCancel = false;
-            } else if (pending.actionType === 'edit_pending_order') {
+            } else if (pending.actionType === 'edit_pending_order' || pending.actionType === 'edit_both') {
                 data.pendingTpPrice = null;
                 data.pendingSlPrice = null;
+                data.pendingDynSlPrice = null;
                 data.pendingTpCancel = false;
                 data.pendingSlCancel = false;
+                data.pendingDynSlCancel = false;
             } else if (isTpEdit) {
                 data.pendingTpPrice = null;
                 data.pendingTpCancel = false;

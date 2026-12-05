@@ -214,19 +214,29 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
         if (paperPos) {
           window.TVBrokerPanel.openInlineEditor('paper', 'pos', paperPos, 'paper-default');
           const editRow = document.querySelector('.tv-bp-inline-edit-row');
+          const tpInp = document.querySelector('.tv-bp-ed-tp');
+          let keptFocusAndRaw = false;
+          if (tpInp) {
+            tpInp.focus();
+            tpInp.value = '5';
+            tpInp.dispatchEvent(new Event('input', { bubbles: true }));
+            const focusAfter5 = document.activeElement === tpInp && tpInp.value === '5';
+            tpInp.value = '5100';
+            tpInp.dispatchEvent(new Event('input', { bubbles: true }));
+            keptFocusAndRaw = focusAfter5 && document.activeElement === tpInp && tpInp.value === '5100';
+          }
+          const chartBarHasSlSeed = Boolean(document.getElementById('tv-prot-inline-sl-seed'));
           const dynCb = document.querySelector('.tv-bp-ed-dynon');
           if (dynCb) { dynCb.checked = true; dynCb.dispatchEvent(new Event('change', { bubbles: true })); }
           const hasDynTrig = Boolean(document.querySelector('.tv-bp-ed-dyntrig'));
-          const tpInp = document.querySelector('.tv-bp-ed-tp');
-          if (tpInp) {
-            tpInp.value = '95000';
-            tpInp.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          const chartSyncedTp = window.TVBrokerPanel.inlineDraft?.tp === '95000';
+          const hasDynSafeSl = Boolean(document.querySelector('.tv-bp-ed-dynhardsl'));
+          const dynModeOpts = Array.from(document.querySelector('.tv-bp-ed-dynmode')?.options || []).map((o) => o.value);
+          const dynHasPresets = dynModeOpts.includes('specific_price:last_candle_close') && dynModeOpts.includes('specific_price:custom');
+          const chartSyncedDyn = window.TradeUIInstance?._pendingTargetConfirm?.actionType === 'modify_dyn_sl';
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
           const hasInlineConfirm = Boolean(document.querySelector('.tv-bp-pos-close-confirm'));
-          inlineUiWorks = Boolean(editRow) && hasDynTrig && chartSyncedTp && hasInlineConfirm && !confirmCalled;
+          inlineUiWorks = Boolean(editRow) && keptFocusAndRaw && chartBarHasSlSeed && hasDynTrig && hasDynSafeSl && dynHasPresets && chartSyncedDyn && hasInlineConfirm && !confirmCalled;
         }
       } finally {
         window.confirm = origConfirm;
