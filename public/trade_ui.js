@@ -5368,6 +5368,19 @@
             this._orderHoverPending = null;
         }
 
+        _getIsolateOrderTicket() {
+            const dragActive = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
+                || this._draggingTargetTicket
+                || (this._pendingTargetConfirm && this._pendingTargetConfirm.ticket)
+                || null;
+            return this._hoveredOrderTicket != null ? this._hoveredOrderTicket : dragActive;
+        }
+
+        _isDraftGroupEntry(data) {
+            const posLike = data && (data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null));
+            return Boolean(posLike && (posLike.isDraft || String(posLike.ticket) === '__DRAFT__'));
+        }
+
         _applyChartHoverState(foundTicket, foundStealthTarget, iframeDoc = null) {
             const prevStealthTarget = this._hoveredStealthTarget;
             const stealthChanged = (
@@ -5388,6 +5401,7 @@
                     } else {
                         this._refreshOrderGroupHighlight(iframeDoc);
                     }
+                    this._layoutOverlappingChartLines();
                 } else if (foundTicket != null) {
                     this._renderOrderGroupBracket(iframeDoc, foundTicket);
                 }
@@ -5590,25 +5604,35 @@
             if (allEntries.length === 0) return;
             if (this._mouseIsDownInChart || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
             try {
+                const restoreAdapterLayout = (adapter, data) => {
+                    if (!adapter || !adapter._tvStaggerApplied || !adapter._tvBaseLineLoc || typeof adapter.setLineLength !== 'function') return false;
+                    if (data && adapter === data.projTpLine && data.lastProjTpSameAsTrig) return false;
+                    adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
+                    adapter._tvStaggerApplied = false;
+                    this._forceLineRedraw(adapter);
+                    return true;
+                };
+
+                // Only visible orders participate in overlap layout; hidden background orders must not stagger the hovered order
+                const isolateTarget = this._getIsolateOrderTicket();
+                const visibleEntries = isolateTarget != null
+                    ? allEntries.filter(([t, d]) => String(t) === String(isolateTarget) || this._isDraftGroupEntry(d))
+                    : allEntries;
+
+                let layoutChanged = false;
                 // Single-order fast path: restore any prior column/stagger offsets cleanly
-                if (this._getChartGroupCount() <= 1) {
-                    for (const [, data] of allEntries) {
+                if (visibleEntries.length <= 1) {
+                    for (const [, data] of visibleEntries) {
                         if (!data || data.destroyed) continue;
                         for (const adapter of [data.posLine, data.line, data.tpLine, data.slLine, data.dynSlLine, data.projTpLine, data.tpArmLine, data.slArmLine]) {
-                            if (adapter && adapter._tvStaggerApplied && adapter._tvBaseLineLoc && typeof adapter.setLineLength === 'function') {
-                                if (adapter === data.projTpLine && data.lastProjTpSameAsTrig) continue;
-                                adapter.setLineLength(adapter._tvBaseLineLoc.len, adapter._tvBaseLineLoc.unit);
-                                adapter._tvStaggerApplied = false;
-                                this._forceLineRedraw(adapter);
-                            }
+                            if (restoreAdapterLayout(adapter, data)) layoutChanged = true;
                         }
                     }
-                    return;
                 }
 
                 const items = [];
                 const roleRank = { pos: 0, tp: 1, sl: 2, dyn: 3, proj_tp: 4, tp_arm: 5, sl_arm: 6 };
-                for (const [ticket, data] of allEntries) {
+                for (const [ticket, data] of visibleEntries) {
                     if (!data || data.destroyed) continue;
                     const entryAdapter = data.posLine || data.line;
                     const entryPos = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
@@ -5635,91 +5659,97 @@
                         const natRightDist = adapter._tvBaseLineLoc
                             ? adapter._tvBaseLineLoc.rightDist
                             : Math.max(20, Math.round(paneW - c.right));
-                        items.push({ ticket, pos: entryPos, role, adapter, y: m.y, width, paneW, natRightDist });
+                        items.push({ ticket, pos: entryPos, data, role, adapter, y: m.y, width, paneW, natRightDist });
                     }
                 }
-                if (items.length <= 1) return;
-
-                // Partition overlapping vertical bands (within 23px pill height) per role class
-                // so clicking/focusing stacked orders never swaps their horizontal slots
-                const assignBands = (subset) => {
-                    subset.sort((a, b) => a.y - b.y);
-                    let curBandY = null;
-                    let prevY = null;
-                    for (const it of subset) {
-                        if (prevY === null || Math.abs(it.y - prevY) > 23) {
-                            curBandY = it.y;
+                if (visibleEntries.length > 1) {
+                    if (items.length <= 1) {
+                        for (const it of items) {
+                            if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
                         }
-                        it.bandMinY = curBandY;
-                        prevY = it.y;
-                    }
-                };
-                assignBands(items.filter(it => (roleRank[it.role] ?? 9) === 0));
-                assignBands(items.filter(it => (roleRank[it.role] ?? 9) !== 0));
-
-                // Strictly deterministic sort (invariant to click/focus/hover):
-                // Entry pills first, grouped by vertical band, then fixed chronological/ticket order
-                items.sort((a, b) => {
-                    const ra = roleRank[a.role] ?? 9;
-                    const rb = roleRank[b.role] ?? 9;
-                    if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
-                    if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
-                    const otA = Number((a.pos && a.pos.open_time) || 0);
-                    const otB = Number((b.pos && b.pos.open_time) || 0);
-                    if (otA !== otB) return otB - otA;
-                    if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
-                    return ra - rb;
-                });
-
-                const placed = [];
-                for (const it of items) {
-                    const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
-                    const overlaps = (candDist) => {
-                        const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
-                        const candLeft = candRight - it.width;
-                        return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
-                    };
-
-                    if (peers.length === 0 || !overlaps(it.natRightDist)) {
-                        if (it.adapter._tvStaggerApplied && it.adapter._tvBaseLineLoc) {
-                            it.adapter.setLineLength(it.adapter._tvBaseLineLoc.len, it.adapter._tvBaseLineLoc.unit);
-                            it.adapter._tvStaggerApplied = false;
-                            this._forceLineRedraw(it.adapter);
-                        }
-                        const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
-                        placed.push({ y: it.y, left: natRight - it.width, right: natRight });
-                        continue;
-                    }
-
-                    const minRightPx = 24;
-                    const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
-                    let chosenDist = null;
-                    const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
-                    for (const cDist of stepLeftCands) {
-                        const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                        if (!overlaps(clamped)) { chosenDist = clamped; break; }
-                    }
-                    if (chosenDist === null) {
-                        const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
-                        for (const cDist of stepRightCands) {
-                            const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
-                            if (!overlaps(clamped)) { chosenDist = clamped; break; }
-                        }
-                    }
-                    if (chosenDist !== null) {
-                        const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
-                        const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
-                        if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
-                            it.adapter.setLineLength(chosenDist, 'pixel');
-                            it.adapter._tvStaggerApplied = true;
-                            this._forceLineRedraw(it.adapter);
-                        }
-                        const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
-                        placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
                     } else {
-                        const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
-                        placed.push({ y: it.y, left: natRight - it.width, right: natRight });
+                        // Partition overlapping vertical bands (within 23px pill height) per role class
+                        // so clicking/focusing stacked orders never swaps their horizontal slots
+                        const assignBands = (subset) => {
+                            subset.sort((a, b) => a.y - b.y);
+                            let curBandY = null;
+                            let prevY = null;
+                            for (const it of subset) {
+                                if (prevY === null || Math.abs(it.y - prevY) > 23) {
+                                    curBandY = it.y;
+                                }
+                                it.bandMinY = curBandY;
+                                prevY = it.y;
+                            }
+                        };
+                        assignBands(items.filter(it => (roleRank[it.role] ?? 9) === 0));
+                        assignBands(items.filter(it => (roleRank[it.role] ?? 9) !== 0));
+
+                        // Strictly deterministic sort (invariant to click/focus/hover):
+                        // Entry pills first, grouped by vertical band, then fixed chronological/ticket order
+                        items.sort((a, b) => {
+                            const ra = roleRank[a.role] ?? 9;
+                            const rb = roleRank[b.role] ?? 9;
+                            if ((ra === 0) !== (rb === 0)) return ra === 0 ? -1 : 1;
+                            if (a.bandMinY !== b.bandMinY) return a.bandMinY - b.bandMinY;
+                            const otA = Number((a.pos && a.pos.open_time) || 0);
+                            const otB = Number((b.pos && b.pos.open_time) || 0);
+                            if (otA !== otB) return otB - otA;
+                            if (String(a.ticket) !== String(b.ticket)) return Number(b.ticket) - Number(a.ticket);
+                            return ra - rb;
+                        });
+
+                        const placed = [];
+                        for (const it of items) {
+                            const peers = placed.filter(p => Math.abs(p.y - it.y) <= 23);
+                            const overlaps = (candDist) => {
+                                const candRight = it.paneW - Math.min(it.paneW - it.width, candDist);
+                                const candLeft = candRight - it.width;
+                                return peers.some(p => !(candRight <= p.left - 12 || candLeft >= p.right + 12));
+                            };
+
+                            if (peers.length === 0 || !overlaps(it.natRightDist)) {
+                                if (restoreAdapterLayout(it.adapter, it.data)) layoutChanged = true;
+                                const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
+                                placed.push({ y: it.y, left: natRight - it.width, right: natRight });
+                                continue;
+                            }
+
+                            const minRightPx = 24;
+                            const maxRightDist = Math.max(minRightPx, it.paneW - it.width - 14);
+                            let chosenDist = null;
+                            const stepLeftCands = peers.map(p => (it.paneW - p.left) + 12).sort((a, b) => a - b);
+                            for (const cDist of stepLeftCands) {
+                                const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                                if (!overlaps(clamped)) { chosenDist = clamped; break; }
+                            }
+                            if (chosenDist === null) {
+                                const stepRightCands = peers.map(p => (it.paneW - (p.right + it.width + 12))).sort((a, b) => b - a);
+                                for (const cDist of stepRightCands) {
+                                    const clamped = Math.round(Math.max(minRightPx, Math.min(maxRightDist, cDist)));
+                                    if (!overlaps(clamped)) { chosenDist = clamped; break; }
+                                }
+                            }
+                            if (chosenDist !== null) {
+                                const curLen = typeof it.adapter.getLineLength === 'function' ? it.adapter.getLineLength() : null;
+                                const curUnit = typeof it.adapter.getLineLengthUnit === 'function' ? it.adapter.getLineLengthUnit() : null;
+                                if (curUnit !== 'pixel' || Math.abs(Number(curLen) - chosenDist) > 2) {
+                                    it.adapter.setLineLength(chosenDist, 'pixel');
+                                    it.adapter._tvStaggerApplied = true;
+                                    this._forceLineRedraw(it.adapter);
+                                    layoutChanged = true;
+                                }
+                                const finalRight = it.paneW - Math.min(it.paneW - it.width, chosenDist);
+                                placed.push({ y: it.y, left: finalRight - it.width, right: finalRight });
+                            } else {
+                                const natRight = it.paneW - Math.min(it.paneW - it.width, it.natRightDist);
+                                placed.push({ y: it.y, left: natRight - it.width, right: natRight });
+                            }
+                        }
                     }
+                }
+                if (layoutChanged) {
+                    requestAnimationFrame(() => this._refreshOrderGroupHighlight());
                 }
             } catch (_) {}
         }
