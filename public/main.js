@@ -897,7 +897,7 @@ window.onload = function() {
                 }
             })
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
-        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261206mob8')
+        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261206mob9')
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop7'),

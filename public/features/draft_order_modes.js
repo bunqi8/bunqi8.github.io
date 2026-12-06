@@ -598,6 +598,20 @@
                     @media (max-width: 720px), (pointer: coarse) {
                         #tv-native-onchart-trade-widget {
                             max-width: calc(100vw - 132px) !important;
+                            transition: opacity 0.28s ease, visibility 0.28s ease !important;
+                        }
+                        body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget {
+                            opacity: 0 !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
+                        }
+                        body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget .tv-dock-card,
+                        body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget .tv-dock-card * {
+                            pointer-events: none !important;
+                        }
+                        body.tv-mob-hud-visible #tv-native-onchart-trade-widget {
+                            opacity: 1 !important;
+                            visibility: visible !important;
                         }
                         #tv-native-onchart-trade-widget .tv-dock-card {
                             flex-direction: column !important;
@@ -724,52 +738,101 @@
             }
             if (!iframeDoc._tvMobCtrlTapBound) {
                 iframeDoc._tvMobCtrlTapBound = true;
-                let mobTap = null;
                 let mobHideTimer = null;
-                const hideCtrlBars = () => {
+                let touchDrag = null;
+                const IDLE_HIDE_MS = 5000;
+
+                const isMobileOrTouchEnv = () => {
+                    try {
+                        return (window.innerWidth || 1200) <= 720 || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+                    } catch (_) {
+                        return false;
+                    }
+                };
+
+                const hideOverlays = () => {
+                    try {
+                        const hasFocusInHud = iframeDoc.activeElement && iframeDoc.activeElement.closest && iframeDoc.activeElement.closest('#tv-native-onchart-trade-widget');
+                        const accPop = document.getElementById('tv-acc-switcher-popover');
+                        const isAccOpen = Boolean(accPop && accPop.style.display !== 'none');
+                        if (hasFocusInHud || isAccOpen) {
+                            mobHideTimer = setTimeout(hideOverlays, IDLE_HIDE_MS);
+                            return;
+                        }
+                    } catch (_) {}
                     iframeDoc.querySelectorAll('.chart-widget.tv-mob-ctrl-visible').forEach((cw) => {
                         cw.classList.remove('tv-mob-ctrl-visible');
                     });
+                    if (iframeDoc.body) iframeDoc.body.classList.remove('tv-mob-hud-visible');
                 };
-                const showCtrlBar = (cw) => {
-                    if (!cw) return;
-                    cw.classList.add('tv-mob-ctrl-visible');
+
+                const scheduleHide = () => {
                     if (mobHideTimer) clearTimeout(mobHideTimer);
-                    mobHideTimer = setTimeout(hideCtrlBars, 3600);
+                    mobHideTimer = setTimeout(hideOverlays, IDLE_HIDE_MS);
                 };
+
+                const revealAll = (cw) => {
+                    if (iframeDoc.body) iframeDoc.body.classList.add('tv-mob-hud-visible');
+                    const targetCw = cw || iframeDoc.querySelector('.chart-widget');
+                    if (targetCw) targetCw.classList.add('tv-mob-ctrl-visible');
+                    scheduleHide();
+                };
+
+                // Initially show on mobile for 5s so user sees controls cleanly at load, then auto-hide
+                if (isMobileOrTouchEnv()) {
+                    revealAll(iframeDoc.querySelector('.chart-widget'));
+                }
+
+                const isHudOrConfirmTarget = (t) => Boolean(t && t.closest && t.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill'));
+
                 iframeDoc.addEventListener('pointerdown', (e) => {
                     if (!e || e.pointerType !== 'touch' || e.isPrimary === false) return;
-                    mobTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
-                    if (e.target && e.target.closest && e.target.closest('.control-bar-wrapper')) {
-                        const cw = e.target.closest('.chart-widget');
-                        if (cw && cw.classList.contains('tv-mob-ctrl-visible')) showCtrlBar(cw);
-                    }
-                }, true);
-                iframeDoc.addEventListener('pointermove', (e) => {
-                    if (!mobTap || !e || e.pointerId !== mobTap.id) return;
-                    if (Math.hypot(e.clientX - mobTap.x, e.clientY - mobTap.y) > 12) mobTap = null;
-                }, true);
-                iframeDoc.addEventListener('pointerup', (e) => {
-                    if (!mobTap || !e || e.pointerType !== 'touch' || e.pointerId !== mobTap.id) return;
-                    const dt = Date.now() - mobTap.t;
-                    mobTap = null;
-                    if (dt > 420) return;
-                    const target = e.target;
-                    if (target && target.closest && target.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill')) return;
-                    const cw = target && target.closest ? target.closest('.chart-widget') : null;
-                    if (!cw) return;
-                    if (target.closest('.control-bar-wrapper')) {
-                        showCtrlBar(cw);
+                    const cw = e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
+                    if (isHudOrConfirmTarget(e.target) || (e.target && e.target.closest && e.target.closest('.control-bar-wrapper'))) {
+                        revealAll(cw);
                         return;
                     }
-                    const r = cw.getBoundingClientRect();
-                    const inLowerChart = (e.clientY >= r.top + r.height * 0.48) && (e.clientY <= r.bottom - 26) && (e.clientX <= r.right - 48);
-                    if (inLowerChart) {
-                        showCtrlBar(cw);
-                    } else if (cw.classList.contains('tv-mob-ctrl-visible')) {
-                        if (mobHideTimer) { clearTimeout(mobHideTimer); mobHideTimer = null; }
-                        hideCtrlBars();
+                    touchDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, cw };
+                    if (cw) revealAll(cw);
+                }, true);
+
+                iframeDoc.addEventListener('pointermove', (e) => {
+                    if (!e || e.pointerType !== 'touch') return;
+                    if (touchDrag && e.pointerId === touchDrag.id) {
+                        if (Math.hypot(e.clientX - touchDrag.x, e.clientY - touchDrag.y) > 4) {
+                            revealAll(touchDrag.cw || (e.target && e.target.closest ? e.target.closest('.chart-widget') : null));
+                        }
+                    } else {
+                        const cw = e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
+                        if (cw) revealAll(cw);
                     }
+                }, true);
+
+                iframeDoc.addEventListener('touchmove', (e) => {
+                    const t = e && e.target;
+                    const cw = t && t.closest ? t.closest('.chart-widget') : null;
+                    if (cw || isHudOrConfirmTarget(t)) {
+                        revealAll(cw);
+                    }
+                }, { passive: true, capture: true });
+
+                iframeDoc.addEventListener('wheel', (e) => {
+                    if (!isMobileOrTouchEnv()) return;
+                    const cw = e && e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
+                    if (cw) revealAll(cw);
+                }, { passive: true, capture: true });
+
+                iframeDoc.addEventListener('pointerup', (e) => {
+                    if (!e || e.pointerType !== 'touch') return;
+                    if (touchDrag && e.pointerId === touchDrag.id) touchDrag = null;
+                    const cw = e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
+                    if (cw || isHudOrConfirmTarget(e.target)) {
+                        revealAll(cw);
+                    }
+                }, true);
+
+                iframeDoc.addEventListener('pointercancel', (e) => {
+                    if (touchDrag && e && e.pointerId === touchDrag.id) touchDrag = null;
                 }, true);
             }
         } catch (_) {}
