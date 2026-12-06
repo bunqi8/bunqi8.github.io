@@ -1756,9 +1756,19 @@
                     ((window.innerWidth || 1200) <= 680 && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
                 );
                 this._isTouchConfirmNoFocus = isTouchViewport;
-                iframeDoc.addEventListener('touchstart', () => {
+                iframeDoc.addEventListener('touchstart', (e) => {
                     this._lastTouchInteractAt = Date.now();
+                    if (e && e.target && e.target.closest && e.target.closest('#mt5-trade-widget')) {
+                        try { e.stopPropagation(); } catch (_) {}
+                    }
                 }, { passive: true, capture: true });
+                iframeDoc.addEventListener('contextmenu', (e) => {
+                    if (e && e.target && e.target.closest && e.target.closest('#mt5-trade-widget')) {
+                        if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1800) {
+                            try { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); } catch (_) {}
+                        }
+                    }
+                }, true);
                 iframeDoc.addEventListener('touchmove', (e) => {
                     if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.shouldBlockTouchScroll === 'function' && window.TVHoverPriceScale.shouldBlockTouchScroll(this)) {
                         try { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); } catch (_) {}
@@ -2041,7 +2051,6 @@
                     }
                     const btnInstant = widget.querySelector('#tv-native-btn-instant');
                     const btnStealth = widget.querySelector('#tv-native-btn-stealth');
-                    const btnDraft = widget.querySelector('#tv-native-btn-draft');
                     const btnTicket = widget.querySelector('#tv-native-btn-ticket');
                     const btnGuard = widget.querySelector('#tv-native-btn-guard');
                     if (btnInstant) {
@@ -2049,9 +2058,6 @@
                         btnInstant.classList.toggle(actClass, isOneClick);
                         const svg = btnInstant.querySelector('svg');
                         if (svg) svg.setAttribute('fill', isOneClick ? 'currentColor' : 'none');
-                    }
-                    if (btnDraft) {
-                        btnDraft.classList.toggle(isOneClick ? 'tv-legend-icon-btn-active' : 'tv-dock-mini-btn-active', Boolean(this.isDraftArmMode));
                     }
                     if (btnStealth) {
                         btnStealth.classList.toggle(isOneClick ? 'tv-legend-icon-btn-active' : 'tv-dock-mini-btn-active', isGlobalStealth);
@@ -2123,9 +2129,6 @@
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.2">
                                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                             </svg>
-                        </button>
-                        <button id="tv-native-btn-draft" type="button" class="tv-legend-icon-btn ${this.isDraftArmMode ? 'tv-legend-icon-btn-active' : ''}" title="${this.isDraftArmMode ? 'Draft Armed: Tap BUY/SELL to drop draggable Draft line' : 'Draft Order Mode: Tap then BUY/SELL to drop Draft line'}">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
                         </button>
                         <button id="tv-native-btn-stealth" type="button" class="tv-legend-icon-btn ${isGlobalStealth ? 'tv-legend-icon-btn-active' : ''}" title="${isGlobalStealth ? 'Stealth SL/TP: ON' : 'Stealth SL/TP: OFF'}">${stealthSvg}</button>
                         <button id="tv-native-btn-ticket" type="button" class="tv-legend-icon-btn ${this.isOrderTicketOpen ? 'tv-legend-icon-btn-active' : ''}" title="Order Panel (Market / Limit / Stop)">
@@ -2203,9 +2206,6 @@
                                     </svg>
                                     <span>MKT</span>
                                 </button>
-                                <button id="tv-native-btn-draft" type="button" class="tv-dock-mini-btn ${this.isDraftArmMode ? 'tv-dock-mini-btn-active' : ''}" title="${this.isDraftArmMode ? 'Draft Armed: Tap BUY/SELL to drop draggable Draft line' : 'Draft Order Mode: Tap then BUY/SELL to drop Draft line'}">
-                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-                                </button>
                                 <button id="tv-native-btn-stealth" type="button" class="tv-dock-mini-btn ${isGlobalStealth ? 'tv-dock-mini-btn-active' : ''}" title="${isGlobalStealth ? 'Stealth SL/TP: ON' : 'Stealth SL/TP: OFF'}">
                                     ${stealthSvg}
                                 </button>
@@ -2231,7 +2231,6 @@
             const btnSell = widget.querySelector('#tv-native-btn-sell');
             const btnBuy = widget.querySelector('#tv-native-btn-buy');
             const btnInstant = widget.querySelector('#tv-native-btn-instant');
-            const btnDraft = widget.querySelector('#tv-native-btn-draft');
             const btnStealth = widget.querySelector('#tv-native-btn-stealth');
             const btnTicket = widget.querySelector('#tv-native-btn-ticket');
             const btnExitAll = widget.querySelector('#tv-native-btn-exit-all');
@@ -2270,13 +2269,13 @@
                     hideTooltip();
                     this._hideOrderHoverPreview();
                 };
-                btnSell.addEventListener('touchstart', () => { this._lastTouchInteractAt = Date.now(); }, { passive: true });
+                btnSell.addEventListener('touchstart', (e) => { this._lastTouchInteractAt = Date.now(); e.stopPropagation(); }, { passive: true });
                 btnSell.oncontextmenu = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     hideTooltip();
                     this._hideOrderHoverPreview();
-                    if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1500) return false;
+                    if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1800) return false;
                     this.openDraftOrderLine('SELL', Number(this.currentBid) || null);
                 };
                 btnSell.onclick = (e) => {
@@ -2284,10 +2283,8 @@
                     hideTooltip();
                     this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
-                    if (e.shiftKey || this.isDraftArmMode) {
-                        this.isDraftArmMode = false;
+                    if (e.shiftKey) {
                         this.openDraftOrderLine('SELL', Number(this.currentBid) || null);
-                        this.renderOnChartWidget();
                         return;
                     }
                     if (this.settings.oneClickTrading) this.executeInstantOrder('SELL');
@@ -2304,13 +2301,13 @@
                     hideTooltip();
                     this._hideOrderHoverPreview();
                 };
-                btnBuy.addEventListener('touchstart', () => { this._lastTouchInteractAt = Date.now(); }, { passive: true });
+                btnBuy.addEventListener('touchstart', (e) => { this._lastTouchInteractAt = Date.now(); e.stopPropagation(); }, { passive: true });
                 btnBuy.oncontextmenu = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     hideTooltip();
                     this._hideOrderHoverPreview();
-                    if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1500) return false;
+                    if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1800) return false;
                     this.openDraftOrderLine('BUY', Number(this.currentAsk) || null);
                 };
                 btnBuy.onclick = (e) => {
@@ -2318,10 +2315,8 @@
                     hideTooltip();
                     this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
-                    if (e.shiftKey || this.isDraftArmMode) {
-                        this.isDraftArmMode = false;
+                    if (e.shiftKey) {
                         this.openDraftOrderLine('BUY', Number(this.currentAsk) || null);
-                        this.renderOnChartWidget();
                         return;
                     }
                     if (this.settings.oneClickTrading) this.executeInstantOrder('BUY');
@@ -2338,7 +2333,7 @@
                 let holdTimer = null;
                 let holdStartMs = 0;
                 let holdExecuted = false;
-                let draftConsumed = false;
+                let lastShortTapAt = 0;
                 let frozenPx = 0;
 
                 const resetHoldVisual = () => {
@@ -2362,13 +2357,15 @@
                     showTooltip(btn, `${side === 'BUY' ? 'Buy' : 'Sell'} ${this.lots} @ ${quoteName}${pxLabel} (${condLabel})`, guardHint);
                     this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
                 };
-                btn.addEventListener('touchstart', () => {
+                btn.addEventListener('touchstart', (e) => {
                     this._lastTouchInteractAt = Date.now();
+                    try { e.stopPropagation(); } catch (_) {}
                 }, { passive: true });
                 btn.oncontextmenu = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (e.pointerType === 'touch' || holdStartMs > 0 || (Date.now() - (this._lastTouchInteractAt || 0)) < 1500) {
+                    try { e.stopImmediatePropagation(); } catch (_) {}
+                    if (e.pointerType === 'touch' || holdStartMs > 0 || (Date.now() - (this._lastTouchInteractAt || 0)) < 1800) {
                         return false;
                     }
                     resetHoldVisual();
@@ -2376,6 +2373,10 @@
                     this._hideOrderHoverPreview();
                     const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
                     this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
+                };
+                btn.ondblclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                 };
                 btn.onmouseleave = () => {
                     resetHoldVisual();
@@ -2386,18 +2387,15 @@
                     if (e.pointerType === 'touch') this._lastTouchInteractAt = Date.now();
                     if (e.pointerType === 'mouse' && e.button !== 0) return;
                     e.stopPropagation();
-                    if (e.shiftKey || this.isDraftArmMode) {
-                        this.isDraftArmMode = false;
-                        draftConsumed = true;
+                    if (e.shiftKey) {
+                        lastShortTapAt = 0;
                         resetHoldVisual();
                         hideTooltip();
                         this._hideOrderHoverPreview();
                         const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
                         this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
-                        this.renderOnChartWidget();
                         return;
                     }
-                    draftConsumed = false;
                     if (!isGuardOn) return;
                     if (!this._ensureLiveBrokerReady()) return;
                     resetHoldVisual();
@@ -2422,6 +2420,7 @@
                     holdTimer = setTimeout(() => {
                         holdTimer = null;
                         holdExecuted = true;
+                        lastShortTapAt = 0;
                         resetHoldVisual();
                         hideTooltip();
                         this._hideOrderHoverPreview();
@@ -2435,8 +2434,18 @@
                     const didExec = holdExecuted;
                     resetHoldVisual();
                     if (!didExec && holdStartMs > 0 && elapsed < 300) {
-                        this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
-                        showTooltip(btn, 'Tap ignored (Hold Guard ON)', 'Hold 0.3s or click Hold');
+                        const nowTap = Date.now();
+                        if (lastShortTapAt > 0 && (nowTap - lastShortTapAt) <= 420) {
+                            lastShortTapAt = 0;
+                            hideTooltip();
+                            this._hideOrderHoverPreview();
+                            const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
+                            this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
+                        } else {
+                            lastShortTapAt = nowTap;
+                            this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
+                            showTooltip(btn, 'Hold 0.3s: Trade · 2×Tap: Draft', 'Double-Tap = Draft');
+                        }
                     }
                     holdStartMs = 0;
                 };
@@ -2446,18 +2455,7 @@
                 };
                 btn.onclick = (e) => {
                     e.stopPropagation();
-                    if (e.shiftKey || draftConsumed) {
-                        draftConsumed = false;
-                        return;
-                    }
-                    if (this.isDraftArmMode) {
-                        this.isDraftArmMode = false;
-                        const qPx = quoteSource === 'ask' ? Number(this.currentAsk) : Number(this.currentBid);
-                        this.openDraftOrderLine(side, qPx > 0 ? qPx : null);
-                        this.renderOnChartWidget();
-                        return;
-                    }
-                    if (isGuardOn) return;
+                    if (e.shiftKey || isGuardOn) return;
                     hideTooltip();
                     this._hideOrderHoverPreview();
                     if (!this._ensureLiveBrokerReady()) return;
@@ -2519,20 +2517,6 @@
                 accPill.onclick = (e) => {
                     e.stopPropagation();
                     this.toggleAccountSwitcherPopover(accPill, iframeDoc);
-                };
-            }
-
-            if (btnDraft) {
-                btnDraft.onmouseenter = () => showTooltip(btnDraft, this.isDraftArmMode ? 'Draft Armed: Tap BUY/SELL to drop draggable line' : 'Draft Order Mode: Tap then press BUY/SELL', 'Mobile Draft');
-                btnDraft.onmouseleave = hideTooltip;
-                btnDraft.onclick = (e) => {
-                    e.stopPropagation();
-                    hideTooltip();
-                    this.isDraftArmMode = !this.isDraftArmMode;
-                    this.renderOnChartWidget();
-                    if (window.FyersAPI && window.FyersAPI.showToast && this.isDraftArmMode) {
-                        window.FyersAPI.showToast('📍 Draft armed — tap BUY or SELL to place Draft line', 'info');
-                    }
                 };
             }
 
@@ -3620,8 +3604,17 @@
             const epoch = this._lineEpoch;
 
             // Remove closed lines
+            let clearedStaleHoverPos = false;
             for (const [ticket, data] of this.nativeLines.entries()) {
                 if (!activeTickets.has(ticket)) {
+                    if (this._hoveredOrderTicket != null && String(this._hoveredOrderTicket) === String(ticket)) {
+                        this._hoveredOrderTicket = null;
+                        this._touchHoverPinned = false;
+                        this._touchPinnedKind = null;
+                        this._hoveredStealthTarget = null;
+                        this._hoveredLineTarget = null;
+                        clearedStaleHoverPos = true;
+                    }
                     if (this._pendingTargetConfirm && this._pendingTargetConfirm.ticket === ticket) {
                         this._dismissTargetConfirmBar({ revert: false });
                     }
@@ -3638,6 +3631,10 @@
                     this._lastServerSlByTicket.delete(String(ticket));
                     this._setCustomHardSlLocked(ticket, false);
                 }
+            }
+            if (clearedStaleHoverPos) {
+                this._hideLineHoverProjection();
+                this._refreshOrderGroupHighlight();
             }
 
             // Synchronize active position lines
@@ -3975,8 +3972,20 @@
             const activeOrderTickets = new Set(symOrders.map(o => o.ticket));
 
             // Remove closed/cancelled order lines
+            let clearedStaleHoverOrd = false;
             for (const [ticket, data] of this.nativeOrderLines.entries()) {
                 if (!activeOrderTickets.has(ticket)) {
+                    if (this._hoveredOrderTicket != null && String(this._hoveredOrderTicket) === String(ticket)) {
+                        this._hoveredOrderTicket = null;
+                        this._touchHoverPinned = false;
+                        this._touchPinnedKind = null;
+                        this._hoveredStealthTarget = null;
+                        this._hoveredLineTarget = null;
+                        clearedStaleHoverOrd = true;
+                    }
+                    if (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(ticket)) {
+                        this._dismissTargetConfirmBar({ revert: false });
+                    }
                     data.destroyed = true;
                     try { if (data.line) data.line.remove(); } catch (_) {}
                     try { if (data.tpLine) data.tpLine.remove(); } catch (_) {}
@@ -3988,6 +3997,10 @@
                     try { if (data.dynSlDecoyLine) data.dynSlDecoyLine.remove(); } catch (_) {}
                     this.nativeOrderLines.delete(ticket);
                 }
+            }
+            if (clearedStaleHoverOrd) {
+                this._hideLineHoverProjection();
+                this._refreshOrderGroupHighlight();
             }
 
             // Create/update pending order lines + inline TP/SL/Dynamic SL lines
@@ -6702,6 +6715,22 @@
         }
 
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
+            const entries = this._getAllChartGroupEntries();
+            if (this._hoveredOrderTicket != null && !entries.some(([t, d]) => d && !d.destroyed && String(t) === String(this._hoveredOrderTicket))) {
+                this._hoveredOrderTicket = null;
+                this._touchHoverPinned = false;
+                this._touchPinnedKind = null;
+                this._hoveredStealthTarget = null;
+                this._hoveredLineTarget = null;
+                this._hideLineHoverProjection();
+                if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.sync === 'function') {
+                    window.TVHoverPriceScale.sync(this, null, null);
+                }
+            }
+            if (this._draggingTargetTicket != null && !entries.some(([t, d]) => d && !d.destroyed && String(t) === String(this._draggingTargetTicket))) {
+                this._draggingTargetTicket = null;
+                this._isDraggingTargetLine = false;
+            }
             const multi = this._getChartGroupCount() > 1;
             const dragActiveTicket = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
                 || this._draggingTargetTicket
@@ -6711,7 +6740,7 @@
             const focusedTicket = multi ? this._focusedOrderTicket : null;
             const isDark = Boolean(this.getTheme && this.getTheme().isDark);
 
-            for (const [ticket, data] of this._getAllChartGroupEntries()) {
+            for (const [ticket, data] of entries) {
                 if (!data || data.destroyed) continue;
                 const posLike = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
                 const isDraft = Boolean(posLike && (posLike.isDraft || String(posLike.ticket) === '__DRAFT__'));

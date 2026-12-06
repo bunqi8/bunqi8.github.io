@@ -1629,12 +1629,39 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const denseMany = bp.isMobDenseRows('mt5', 5) === true;
                   const fullFew = bp.isMobDenseRows('mt5', 2) === false;
                   Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => origWinW });
-                  const draftBtnPresent = Boolean(iframeDoc && iframeDoc.getElementById('tv-native-btn-draft'));
                   const selEl = document.querySelector('.tv-bp-select');
                   if (selEl) selEl.dispatchEvent(new Event('touchstart', { bubbles: true }));
                   const selGuardActive = Date.now() < (bp._selectInteractingUntil || 0);
                   bp._selectInteractingUntil = 0;
-                  mobileDockResizerOk = taNone && grewHeight && hasMobPosCards && defCollapsed && expandedMobKpi && denseMany && fullFew && draftBtnPresent && selGuardActive;
+
+                  // Double-tap Hold DOM BUY button -> opens draft without separate button; stale hover ticket cleans up on group refresh
+                  let doubleTapDraftOk = false;
+                  const origOneClick = ui.settings.oneClickTrading;
+                  const origGuard = ui.settings.orderGuardEnabled;
+                  try {
+                    ui.settings.oneClickTrading = false;
+                    ui.settings.orderGuardEnabled = true;
+                    ui.renderOnChartWidget();
+                    const domBuy = iframeDoc && iframeDoc.getElementById('tv-native-btn-ask-buy');
+                    if (domBuy) {
+                      domBuy.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+                      domBuy.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+                      domBuy.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+                      domBuy.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+                    }
+                    const openedOnDblTap = Boolean(ui._draftPendingOrder);
+                    ui.clearDraftOrderLine({ keepConfirmBar: false });
+                    ui._hoveredOrderTicket = 999888777;
+                    ui._touchHoverPinned = true;
+                    ui._refreshOrderGroupHighlight(iframeDoc);
+                    const clearedGhostHover = ui._hoveredOrderTicket === null && !ui._touchHoverPinned;
+                    doubleTapDraftOk = openedOnDblTap && clearedGhostHover;
+                  } catch (_) {}
+                  ui.settings.oneClickTrading = origOneClick;
+                  ui.settings.orderGuardEnabled = origGuard;
+                  ui.renderOnChartWidget();
+
+                  mobileDockResizerOk = taNone && grewHeight && hasMobPosCards && defCollapsed && expandedMobKpi && denseMany && fullFew && doubleTapDraftOk && selGuardActive;
                 } catch (_) {}
                 smartTapTouchOk = smartTapTouchOk && compactConfirmOk && touchDragOk && mobileDockResizerOk;
               } catch (_) {}
