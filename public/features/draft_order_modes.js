@@ -648,9 +648,9 @@
                         #tv-mob-quick-draft-bar {
                             position: absolute !important;
                             bottom: 48px !important;
-                            left: 50% !important;
+                            left: var(--tv-mob-plot-cx, 50%) !important;
                             transform: translateX(-50%) !important;
-                            max-width: calc(100% - 12px) !important;
+                            max-width: calc(var(--tv-mob-plot-w, 100%) - 12px) !important;
                             z-index: 6 !important;
                             display: inline-flex !important;
                             align-items: center !important;
@@ -835,9 +835,10 @@
                         }
                         .chart-widget .control-bar-wrapper {
                             width: auto !important;
-                            left: 50% !important;
+                            left: var(--tv-mob-plot-cx, 50%) !important;
                             right: auto !important;
                             transform: translateX(-50%) !important;
+                            max-width: calc(var(--tv-mob-plot-w, 100%) - 12px) !important;
                             z-index: 6 !important;
                         }
                         .chart-widget .control-bar:not(.control-bar__btn) {
@@ -889,6 +890,29 @@
                             border-radius: 6px !important;
                             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16) !important;
                         }
+                        @media (max-width: 440px) {
+                            #tv-mob-quick-draft-bar {
+                                gap: 3px !important;
+                            }
+                            .tv-mob-qd-btn {
+                                height: 23px !important;
+                                padding: 0 7px !important;
+                                font-size: 10px !important;
+                            }
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-zoom,
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-scroll,
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-reset-scale {
+                                gap: 2px !important;
+                            }
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-zoom .control-bar__btn,
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-scroll .control-bar__btn,
+                            .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-reset-scale .control-bar__btn {
+                                width: 24px !important;
+                                height: 24px !important;
+                                min-width: 24px !important;
+                                min-height: 24px !important;
+                            }
+                        }
                     }
                 `;
                 iframeDoc.head.appendChild(st);
@@ -928,17 +952,38 @@
                     mobHideTimer = setTimeout(hideOverlays, IDLE_HIDE_MS);
                 };
 
+                const syncPlotCenter = (cwArg) => {
+                    try {
+                        const list = cwArg ? [cwArg] : Array.from(iframeDoc.querySelectorAll('.chart-widget'));
+                        for (const cw of list) {
+                            if (!cw) continue;
+                            const plotEl = cw.querySelector('.chart-gui-wrapper');
+                            if (!plotEl) continue;
+                            const cwRect = cw.getBoundingClientRect();
+                            const plotRect = plotEl.getBoundingClientRect();
+                            if (plotRect.width > 40 && cwRect.width > 40) {
+                                const cx = Math.round((plotRect.left - cwRect.left) + (plotRect.width / 2));
+                                cw.style.setProperty('--tv-mob-plot-cx', `${cx}px`);
+                                cw.style.setProperty('--tv-mob-plot-w', `${Math.round(plotRect.width)}px`);
+                            }
+                        }
+                    } catch (_) {}
+                };
+
                 const revealAll = (cw) => {
                     if (iframeDoc.body) iframeDoc.body.classList.add('tv-mob-hud-visible');
                     const targetCw = cw || iframeDoc.querySelector('.chart-widget');
                     if (targetCw) targetCw.classList.add('tv-mob-ctrl-visible');
+                    syncPlotCenter(targetCw);
                     scheduleHide();
                 };
 
                 const ensureQuickDraftBar = () => {
                     try {
                         const cw = iframeDoc.querySelector('.chart-widget');
-                        if (!cw || cw.querySelector('#tv-mob-quick-draft-bar')) return;
+                        if (!cw) return;
+                        syncPlotCenter(cw);
+                        if (cw.querySelector('#tv-mob-quick-draft-bar')) return;
                         const qdBar = iframeDoc.createElement('div');
                         qdBar.id = 'tv-mob-quick-draft-bar';
                         qdBar.innerHTML = `
@@ -959,6 +1004,13 @@
                     } catch (_) {}
                 };
                 ensureQuickDraftBar();
+                try {
+                    if (typeof ResizeObserver === 'function') {
+                        const plotRo = new ResizeObserver(() => syncPlotCenter());
+                        iframeDoc.querySelectorAll('.chart-widget, .chart-gui-wrapper, .price-axis-container').forEach((el) => plotRo.observe(el));
+                    }
+                    window.addEventListener('resize', () => syncPlotCenter(), { passive: true });
+                } catch (_) {}
 
                 // Tag non-Volume study legend rows so Volume stays visible while other studies auto-hide after 3s
                 const tagNonVolumeStudies = () => {
