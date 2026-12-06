@@ -584,16 +584,89 @@
                     .tv-bp-table.tv-bp-mob-pos.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) td:nth-child(7) {
                         display: none;
                     }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row {
+                        gap: 6px 8px;
+                        padding: 8px 10px;
+                    }
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td::before {
                         display: none !important;
                     }
-                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(3),
-                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(4),
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(3) {
+                        order: 3;
+                    }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(3)::before {
+                        display: inline !important;
+                        content: '×';
+                        opacity: 0.65;
+                    }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(3),
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(4) {
+                        display: flex !important;
+                        align-items: center;
+                        gap: 5px;
+                        flex: 0 0 calc(50% - 4px);
+                        max-width: calc(50% - 4px);
+                    }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(3) { order: 10; }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(4) { order: 11; }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(3)::before {
+                        display: inline !important;
+                        content: 'Qty';
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        opacity: 0.7;
+                        flex-shrink: 0;
+                    }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(4)::before {
+                        display: inline !important;
+                        content: 'Px';
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        opacity: 0.7;
+                        flex-shrink: 0;
+                    }
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(3) .tv-bp-ed-input,
+                    .tv-bp-table.tv-bp-mob-ord tbody tr.tv-bp-inline-edit-row td:nth-child(4) .tv-bp-ed-input {
+                        flex: 1 1 auto;
+                        width: 100% !important;
+                        min-width: 0;
+                    }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(4),
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(7) {
+                        display: block !important;
+                        flex: 0 0 calc(50% - 4px);
+                        max-width: calc(50% - 4px);
+                    }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(4) { order: 10; }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(7) { order: 11; }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(4)::before { display: inline !important; content: 'Ent '; opacity: 0.65; }
+                    .tv-bp-table.tv-bp-mob-pos tbody tr.tv-bp-inline-edit-row td:nth-child(7)::before { display: inline !important; content: 'Now '; opacity: 0.65; }
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(5),
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(6) {
+                        display: block !important;
                         flex: 1 1 100%;
                         max-width: 100%;
                         white-space: normal;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(5) { order: 12; }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(6) { order: 13; }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-cell {
+                        display: flex;
+                        width: 100%;
+                        gap: 6px;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-cell .tv-bp-ed-input {
+                        flex: 1 1 88px;
+                        min-width: 72px;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-input,
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-select,
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-stealth-btn,
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-seedtp,
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-seedsl,
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row .tv-bp-ed-seeddyn {
+                        height: 28px !important;
+                        font-size: 12px !important;
                     }
                     .tv-bp-icon-btn {
                         width: 26px;

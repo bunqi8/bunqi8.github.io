@@ -901,7 +901,7 @@ window.onload = function() {
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop7'),
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206mob4'),
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206mob6'),
             window.TVLazyLoadFeature('features/bottom_dock.js?v=20261206mob3')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {
