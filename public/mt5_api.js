@@ -1379,9 +1379,57 @@
             return !this.isAccountPaused(idStr);
         }
 
+        hasActiveTradesForAccount(accountId = null) {
+            const targetAcc = String(accountId || this.activeAccountId || '');
+            const hasPos = (Array.isArray(this.positions) ? this.positions : []).some(
+                p => p && (!targetAcc || !p.account_id || String(p.account_id) === targetAcc)
+            );
+            if (hasPos) return true;
+            const hasOrd = (Array.isArray(this.orders) ? this.orders : []).some(
+                o => o && !o.isDraft && String(o.ticket) !== '__DRAFT__' && (!targetAcc || !o.account_id || String(o.account_id) === targetAcc)
+            );
+            if (hasOrd) return true;
+            const acc = (this.accounts || []).find(a => String(a.id) === targetAcc);
+            return Boolean(acc && ((Array.isArray(acc.positions) && acc.positions.length > 0) || (Array.isArray(acc.orders) && acc.orders.length > 0)));
+        }
+
+        _enforceAlgoOnActiveTrades() {
+            if (!this._algoRecoverLastAt) this._algoRecoverLastAt = new Map();
+            if (!this._algoRecoverInFlight) this._algoRecoverInFlight = new Set();
+            const now = Date.now();
+            (this.accounts || []).forEach((acc) => {
+                if (!acc || acc.id == null) return;
+                const aid = String(acc.id);
+                if (acc.connected === false || acc.is_connected === false || acc.trade_allowed !== false) return;
+                if (!this.hasActiveTradesForAccount(aid)) return;
+                const lastAt = this._algoRecoverLastAt.get(aid) || 0;
+                if (this._algoRecoverInFlight.has(aid) || (now - lastAt) < 4000) return;
+                this._algoRecoverLastAt.set(aid, now);
+                this._algoRecoverInFlight.add(aid);
+                this.setAutoTrading(aid, true).then((r) => {
+                    if (r && r.success && r.changed && window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                        window.FyersAPI.showToast('MT5 Algo Trading auto-enabled (active trades protected)', 'info');
+                    }
+                }).catch(() => {}).finally(() => {
+                    this._algoRecoverInFlight.delete(aid);
+                });
+            });
+        }
+
         async setAutoTrading(accountId, enabled = null) {
             try {
                 const targetAcc = accountId || this.activeAccountId;
+                const curAcc = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+                const curAllowed = Boolean(curAcc && curAcc.trade_allowed);
+                const wantEnable = (enabled === null || enabled === undefined) ? !curAllowed : Boolean(enabled);
+                if (!wantEnable && targetAcc && this.hasActiveTradesForAccount(targetAcc)) {
+                    return {
+                        success: false,
+                        trade_allowed: curAllowed,
+                        locked_by_active_trades: true,
+                        error: 'Cannot turn OFF Algo Trading while orders or positions are active.'
+                    };
+                }
                 const ep = this.getEndpointForAccount(targetAcc);
                 if (!ep) return { success: false, error: 'Bridge endpoint offline' };
 
@@ -5920,6 +5968,14 @@
                         exact_limit: isExactLimit
                     }, 15000);
                     if (wsRes && (wsRes.success !== undefined || wsRes.ticket !== undefined || wsRes.order !== undefined)) {
+                        if (!wsRes.success && (wsRes.code === 'ALGO_TRADING_DISABLED' || wsRes.trade_allowed === false || String(wsRes.error || '').includes('Algo Trading is OFF') || String(wsRes.error || '').includes('AutoTrading disabled by client'))) {
+                            wsRes.code = 'ALGO_TRADING_DISABLED';
+                            const accObj = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+                            if (accObj) {
+                                accObj.trade_allowed = false;
+                                this.notifyAccountListeners();
+                            }
+                        }
                         if (wsRes.success && wsRes.ticket && resolvedEntryTf) {
                             this._recordLocalTradeTimeframe(targetAcc, wsRes.ticket, resolvedEntryTf);
                         }
@@ -5966,6 +6022,14 @@
                     })
                 });
                 const data = await res.json();
+                if (data && !data.success && (data.code === 'ALGO_TRADING_DISABLED' || data.trade_allowed === false || String(data.error || '').includes('Algo Trading is OFF') || String(data.error || '').includes('AutoTrading disabled by client'))) {
+                    data.code = 'ALGO_TRADING_DISABLED';
+                    const accObj = (this.accounts || []).find(a => String(a.id) === String(targetAcc));
+                    if (accObj) {
+                        accObj.trade_allowed = false;
+                        this.notifyAccountListeners();
+                    }
+                }
                 if (data && data.success && data.ticket && resolvedEntryTf) {
                     this._recordLocalTradeTimeframe(targetAcc, data.ticket, resolvedEntryTf);
                 }
@@ -7773,6 +7837,7 @@
             }
             this._handleCopierLinksSnapshot(data);
             this._persistAccountsCache();
+            this._enforceAlgoOnActiveTrades();
             this.notifyFleetMirrorListeners();
         }
 

@@ -1044,15 +1044,17 @@
                 return `${o.ticket || o.id}:${o.price || ''}:${tpEff.price}:${tpEff.stealth ? 1 : 0}:${slEff.price}:${slEff.stealth ? 1 : 0}:${dyn ? dyn.trigger_price : ''}`;
             }).join(',');
             const pa = window.TVPropAudit && window.TVPropAudit.manager;
+            const hasActiveSig = (snap.positions.length > 0 || snap.orders.length > 0) ? 1 : 0;
             const algoStateVal = snap.targetAccount && snap.targetAccount.is_connected !== false && snap.targetAccount.trade_allowed !== undefined
-                ? (snap.targetAccount.trade_allowed ? 1 : 0)
+                ? ((snap.targetAccount.trade_allowed ? 2 : 0) + hasActiveSig)
                 : -1;
             const accSig = snap.accounts.map((a) => {
                 const aid = a.id || a.fy_id;
                 const pc = (brokerKey === 'mt5' && pa) ? pa.getAccountRules(aid) : null;
                 const hasEq = Number(a.equity != null ? a.equity : (a.balance || 0)) > 0 ? 1 : 0;
                 const algoBit = a.trade_allowed ? 1 : 0;
-                return `${aid}:${a.connected !== false}:${hasEq}:${algoBit}:${pc ? pc.updatedAt : 0}`;
+                const actBit = (brokerKey === 'mt5' && window.MT5API && typeof window.MT5API.hasActiveTradesForAccount === 'function' && window.MT5API.hasActiveTradesForAccount(aid)) ? 1 : 0;
+                return `${aid}:${a.connected !== false}:${hasEq}:${algoBit}:${actBit}:${pc ? pc.updatedAt : 0}`;
             }).join(',');
             const histSig = activeSub === 'history'
                 ? `${this.historyViewMode}:${this.historyTzMode}:${snap.history.length}:${this._histChartHighlightIds.length > 0 ? 1 : 0}`
@@ -1329,8 +1331,10 @@
             if (brokerKey === 'mt5') {
                 const isAlgoOn = Boolean(tAcc && tAcc.trade_allowed);
                 const canToggleAlgo = Boolean(tAcc && tAcc.connected !== false && tAcc.is_connected !== false);
+                const hasActiveTrades = openCnt > 0 || ordCnt > 0;
+                const algoLockedOff = Boolean(isAlgoOn && hasActiveTrades);
                 const algoBtnHtml = canToggleAlgo
-                    ? `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(targetId)}" data-enabled="${isAlgoOn ? '1' : '0'}" title="${isAlgoOn ? 'MT5 Algo Trading is ON — click to disable' : 'MT5 Algo Trading is OFF (blocks orders & SL/TP drag) — click to enable'}" style="background:${isAlgoOn ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${isAlgoOn ? '#089981' : '#f23645'};border-color:${isAlgoOn ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};">${isAlgoOn ? '🤖 Algo ON' : '⚠ Algo OFF · Enable'}</button>`
+                    ? `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(targetId)}" data-enabled="${isAlgoOn ? '1' : '0'}" data-locked="${algoLockedOff ? '1' : '0'}" ${algoLockedOff ? 'disabled' : ''} title="${algoLockedOff ? `Algo Trading locked ON while ${openCnt} position(s) / ${ordCnt} order(s) are active` : (isAlgoOn ? 'MT5 Algo Trading is ON — click to disable' : 'MT5 Algo Trading is OFF (blocks orders & SL/TP drag) — click to enable')}" style="background:${isAlgoOn ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${isAlgoOn ? '#089981' : '#f23645'};border-color:${isAlgoOn ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};cursor:${algoLockedOff ? 'not-allowed' : 'pointer'};opacity:${algoLockedOff ? '0.88' : '1'};">${algoLockedOff ? '🔒 Algo ON' : (isAlgoOn ? '🤖 Algo ON' : '⚠ Algo OFF · Enable')}</button>`
                     : '';
                 controlsRight = `
                     ${algoBtnHtml}
@@ -1827,7 +1831,10 @@
                                         <td style="border-bottom:1px solid ${theme.border};">${m.positions.length} pos / ${m.orders.length} ord</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${propBtnHtml}</td>
                                         <td style="border-bottom:1px solid ${theme.border};text-align:right;">
-                                            ${online ? `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(a.id)}" data-enabled="${a.trade_allowed ? '1' : '0'}" title="${a.trade_allowed ? 'Algo Trading ON — click to toggle' : 'Algo Trading OFF — click to enable'}" style="background:${a.trade_allowed ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${a.trade_allowed ? '#089981' : '#f23645'};border-color:${a.trade_allowed ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};">${a.trade_allowed ? '🤖 ON' : '⚠ Enable Algo'}</button>` : ''}
+                                            ${online ? (() => {
+                                                const accAlgoLocked = Boolean(a.trade_allowed && hasOpen);
+                                                return `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(a.id)}" data-enabled="${a.trade_allowed ? '1' : '0'}" data-locked="${accAlgoLocked ? '1' : '0'}" ${accAlgoLocked ? 'disabled' : ''} title="${accAlgoLocked ? 'Algo Trading locked ON while positions/orders are active' : (a.trade_allowed ? 'Algo Trading ON — click to toggle' : 'Algo Trading OFF — click to enable')}" style="background:${a.trade_allowed ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${a.trade_allowed ? '#089981' : '#f23645'};border-color:${a.trade_allowed ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};cursor:${accAlgoLocked ? 'not-allowed' : 'pointer'};opacity:${accAlgoLocked ? '0.88' : '1'};">${accAlgoLocked ? '🔒 ON' : (a.trade_allowed ? '🤖 ON' : '⚠ Enable Algo')}</button>`;
+                                            })() : ''}
                                             <button type="button" class="tv-bp-btn tv-bp-inspect-acc" data-account="${escHtml(a.id)}" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">Inspect</button>
                                             ${!isAct ? `<button type="button" class="tv-bp-btn tv-bp-activate-acc" data-account="${escHtml(a.id)}" style="background:${theme.accent};color:#fff;">Set Active</button>` : ''}
                                             ${hasOpen ? (isConfEx
@@ -3167,12 +3174,21 @@
                     e.stopPropagation();
                     const accId = btn.getAttribute('data-account');
                     const curOn = btn.getAttribute('data-enabled') === '1';
+                    const isLocked = btn.getAttribute('data-locked') === '1' || (curOn && window.MT5API && typeof window.MT5API.hasActiveTradesForAccount === 'function' && window.MT5API.hasActiveTradesForAccount(accId));
                     if (!window.MT5API || !accId) return;
+                    if (curOn && isLocked) {
+                        if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                            window.FyersAPI.showToast('Algo Trading cannot be turned OFF while positions or orders are active', 'warning');
+                        }
+                        return;
+                    }
                     btn.disabled = true;
                     btn.textContent = curOn ? 'Disabling…' : 'Enabling…';
                     try {
                         const res = await window.MT5API.setAutoTrading(accId, !curOn);
-                        if (ui && typeof ui.logActivity === 'function') {
+                        if (res && res.success === false && res.error && window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
+                            window.FyersAPI.showToast(res.error, 'warning');
+                        } else if (ui && typeof ui.logActivity === 'function') {
                             ui.logActivity('MT5 Algo Trading', `${res && res.trade_allowed ? 'Enabled' : 'Disabled'} on account ${accId}`);
                         }
                     } finally {
