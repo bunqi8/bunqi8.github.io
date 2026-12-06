@@ -1284,6 +1284,16 @@
                     max-width: calc(100vw - 16px) !important;
                     white-space: normal !important;
                 }
+                @media (max-width: 720px), (pointer: coarse) {
+                    body:not(.tv-mob-hud-visible) #tv-native-chart-tooltip,
+                    body.tv-mob-clean-lock #tv-native-chart-tooltip,
+                    body.tv-mob-clean-lock #tv-global-ui-tooltip {
+                        display: none !important;
+                        opacity: 0 !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                }
             `;
             doc.head.appendChild(st);
         }
@@ -1458,6 +1468,61 @@
     }
 
     window.TVDraftOrderModes.isCleanChartMode = () => false;
+    window.TVDraftOrderModes.hideLegendTooltip = (ui, iframeDoc, tooltipId) => {
+        if (ui && ui._nativeTooltipTimer) {
+            clearTimeout(ui._nativeTooltipTimer);
+            ui._nativeTooltipTimer = null;
+        }
+        const tip = iframeDoc && iframeDoc.getElementById(tooltipId);
+        if (tip) tip.style.display = 'none';
+    };
+    window.TVDraftOrderModes.showLegendTooltip = (ui, widget, iframeDoc, tooltipId, targetEl, text, hotkey) => {
+        if (!iframeDoc || !targetEl || !targetEl.isConnected) return;
+        const existingTips = Array.from(iframeDoc.querySelectorAll('#' + tooltipId));
+        const liveTip = existingTips[0];
+        for (let i = 1; i < existingTips.length; i++) existingTips[i].remove();
+        if (!liveTip) return;
+        const wCs = widget ? getComputedStyle(widget) : null;
+        if (wCs && (wCs.display === 'none' || wCs.visibility === 'hidden' || Number(wCs.opacity) <= 0.05)) {
+            window.TVDraftOrderModes.hideLegendTooltip(ui, iframeDoc, tooltipId);
+            return;
+        }
+        if (iframeDoc.body && liveTip.parentNode !== iframeDoc.body) iframeDoc.body.appendChild(liveTip);
+        if (!iframeDoc._tvNativeTipDismissBound) {
+            iframeDoc._tvNativeTipDismissBound = true;
+            const hideFn = () => window.TVDraftOrderModes.hideLegendTooltip(ui, iframeDoc, tooltipId);
+            iframeDoc.addEventListener('pointerdown', (ev) => {
+                if (ev && ev.target && ev.target.closest && ev.target.closest('#' + (ui ? ui.legendWidgetId : 'tv-native-onchart-trade-widget'))) return;
+                hideFn();
+            }, true);
+            iframeDoc.addEventListener('wheel', hideFn, { passive: true, capture: true });
+            iframeDoc.addEventListener('pointercancel', hideFn, true);
+        }
+        if (ui && ui._nativeTooltipTimer) {
+            clearTimeout(ui._nativeTooltipTimer);
+            ui._nativeTooltipTimer = null;
+        }
+        if (hotkey) {
+            liveTip.innerHTML = `<span>${text}</span><span style="color: rgba(255,255,255,0.3);">|</span><span style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.25); border-radius: 3px; padding: 1px 5px; font-size: 10.5px; font-weight: 600;">${hotkey}</span>`;
+        } else {
+            liveTip.innerHTML = `<span>${text}</span>`;
+        }
+        liveTip.style.visibility = 'hidden';
+        liveTip.style.display = 'flex';
+        const tr = targetEl.getBoundingClientRect();
+        const tipRect = liveTip.getBoundingClientRect();
+        const vw = iframeDoc.documentElement ? (iframeDoc.documentElement.clientWidth || 360) : 360;
+        const vh = iframeDoc.documentElement ? (iframeDoc.documentElement.clientHeight || 600) : 600;
+        const left = Math.round(Math.min(Math.max(8, tr.left), Math.max(8, vw - tipRect.width - 8)));
+        let top = Math.round(tr.bottom + 5);
+        if (top + tipRect.height > vh - 8) top = Math.round(Math.max(8, tr.top - tipRect.height - 5));
+        liveTip.style.left = left + 'px';
+        liveTip.style.top = top + 'px';
+        liveTip.style.visibility = 'visible';
+        if (ui && (Date.now() - (ui._lastTouchInteractAt || 0)) < 2500) {
+            ui._nativeTooltipTimer = setTimeout(() => window.TVDraftOrderModes.hideLegendTooltip(ui, iframeDoc, tooltipId), 2200);
+        }
+    };
     installCleanChartMode();
     installGlobalFullTooltips();
 })();

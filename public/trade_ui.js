@@ -2246,43 +2246,32 @@
             const btnLotInc = widget.querySelector('#tv-native-lot-inc');
             const lotInput = widget.querySelector('#tv-native-lot-input');
             const accPill = widget.querySelector('#tv-native-acc-pill');
-            let tooltip = widget.querySelector('#' + this.tooltipId) || iframeDoc.getElementById(this.tooltipId);
-            if (tooltip && iframeDoc.body && tooltip.parentNode !== iframeDoc.body) {
-                iframeDoc.body.appendChild(tooltip);
-            }
-
-            const showTooltip = (targetEl, text, hotkey) => {
-                if (!tooltip || !targetEl) return;
-                if (iframeDoc.body && tooltip.parentNode !== iframeDoc.body) {
-                    iframeDoc.body.appendChild(tooltip);
-                }
-                if (hotkey) {
-                    tooltip.innerHTML = `
-                        <span>${text}</span>
-                        <span style="color: rgba(255,255,255,0.3);">|</span>
-                        <span style="background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.25); border-radius: 3px; padding: 1px 5px; font-size: 10.5px; font-weight: 600;">${hotkey}</span>
-                    `;
-                } else {
-                    tooltip.innerHTML = `<span>${text}</span>`;
-                }
-                tooltip.style.visibility = 'hidden';
-                tooltip.style.display = 'flex';
-                const tr = targetEl.getBoundingClientRect();
-                const tipRect = tooltip.getBoundingClientRect();
-                const vw = iframeDoc.documentElement ? (iframeDoc.documentElement.clientWidth || 360) : 360;
-                const vh = iframeDoc.documentElement ? (iframeDoc.documentElement.clientHeight || 600) : 600;
-                const left = Math.round(Math.min(Math.max(8, tr.left), Math.max(8, vw - tipRect.width - 8)));
-                let top = Math.round(tr.bottom + 5);
-                if (top + tipRect.height > vh - 8) {
-                    top = Math.round(Math.max(8, tr.top - tipRect.height - 5));
-                }
-                tooltip.style.left = left + 'px';
-                tooltip.style.top = top + 'px';
-                tooltip.style.visibility = 'visible';
-            };
+            const existingTips = Array.from(iframeDoc.querySelectorAll('#' + this.tooltipId));
+            let tooltip = existingTips[0] || widget.querySelector('#' + this.tooltipId);
+            for (let i = 1; i < existingTips.length; i++) existingTips[i].remove();
+            if (tooltip && iframeDoc.body && tooltip.parentNode !== iframeDoc.body) iframeDoc.body.appendChild(tooltip);
 
             const hideTooltip = () => {
-                if (tooltip) tooltip.style.display = 'none';
+                if (window.TVDraftOrderModes && typeof window.TVDraftOrderModes.hideLegendTooltip === 'function') {
+                    window.TVDraftOrderModes.hideLegendTooltip(this, iframeDoc, this.tooltipId);
+                } else {
+                    const tip = iframeDoc.getElementById(this.tooltipId) || tooltip;
+                    if (tip) tip.style.display = 'none';
+                }
+            };
+            hideTooltip();
+
+            const showTooltip = (targetEl, text, hotkey) => {
+                if (window.TVDraftOrderModes && typeof window.TVDraftOrderModes.showLegendTooltip === 'function') {
+                    window.TVDraftOrderModes.showLegendTooltip(this, widget, iframeDoc, this.tooltipId, targetEl, text, hotkey);
+                    return;
+                }
+                const liveTip = iframeDoc.getElementById(this.tooltipId) || tooltip;
+                if (!liveTip || !targetEl) return;
+                liveTip.innerHTML = hotkey
+                    ? `<span>${text}</span><span style="color:rgba(255,255,255,0.3);">|</span><span style="background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.25);border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;">${hotkey}</span>`
+                    : `<span>${text}</span>`;
+                liveTip.style.display = 'flex';
             };
 
             if (btnSell) {
