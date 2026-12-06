@@ -272,6 +272,41 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             ui._hoveredOrderTicket = prevHover;
             const posEntry = ui.nativeLines?.get(paperPos.ticket)?.posLine;
             const posLineOk = posEntry ? (posEntry.getLineStyle?.() === 0 && posEntry.getLineWidth?.() === 1 && posEntry.getLineLengthUnit?.() === 'pixel' && posEntry.getLineLength?.() === 16) : true;
+            // Verify Close (X) button click on hovered SELL line isn't swallowed by an overlapping/hidden BUY line
+            let overlapCloseClickOk = false;
+            try {
+              const fakeCanvas = document.querySelector('#tv_chart_container iframe')?.contentDocument?.querySelector('canvas');
+              const fakeRect = fakeCanvas ? fakeCanvas.getBoundingClientRect() : { left: 0, top: 0 };
+              const prevNativeLines = ui.nativeLines;
+              const prevHitFn = ui._getLineCanvasHitMetrics;
+              const prevHoverTkt = ui._hoveredOrderTicket;
+              const fakeBuyPosLine = { _tvGroupOpacity: 0 };
+              const fakeSellPosLine = { _tvGroupOpacity: 1 };
+              ui.nativeLines = new Map([
+                [1001, { destroyed: false, pos: { ticket: 1001, type: 'BUY', open_price: 45075 }, posLine: fakeBuyPosLine }],
+                [1002, { destroyed: false, pos: { ticket: 1002, type: 'SELL', open_price: 44996 }, posLine: fakeSellPosLine }]
+              ]);
+              ui._hoveredOrderTicket = 1002;
+              ui._getLineCanvasHitMetrics = (ad) => ad === fakeBuyPosLine
+                ? { y: 200, pane: null, cache: { left: 320, right: 440, reverseButtonRight: 416, top: 189, bottom: 211 } }
+                : { y: 206, pane: null, cache: { left: 260, right: 420, reverseButtonRight: 396, top: 195, bottom: 217 } };
+              let stopped = false;
+              const mockEvt = {
+                button: 0,
+                target: fakeCanvas || { tagName: 'CANVAS', getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+                clientX: (fakeCanvas ? fakeRect.left : 0) + 408,
+                clientY: (fakeCanvas ? fakeRect.top : 0) + 206,
+                stopPropagation: () => { stopped = true; },
+                stopImmediatePropagation: () => { stopped = true; }
+              };
+              ui._posDragSession = null;
+              ui._onPosLineDragStart(mockEvt, null);
+              overlapCloseClickOk = !stopped && !ui._posDragSession;
+              ui.nativeLines = prevNativeLines;
+              ui._getLineCanvasHitMetrics = prevHitFn;
+              ui._hoveredOrderTicket = prevHoverTkt;
+              ui._posDragSession = null;
+            } catch (_) {}
             let pendLeftOk = true;
             if (window.PaperTrading && typeof window.PaperTrading.placeOrder === 'function') {
               const pRes = window.PaperTrading.placeOrder({ symbol: 'DERIV:BTCUSD', type: 'BUY', orderType: 'limit', lots: 0.1, price: 85000, tp: 91000, sl: 81000 });
@@ -911,8 +946,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               }
             } catch (err) { draftDebug = { err: String(err && err.message || err) }; }
             if (!draftUxOk) console.log('[CI draftDebug]', JSON.stringify(draftDebug));
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('+$12.50') && !hovTxt.includes('BUY') && hovSlTxt.includes('SL') && !hovSlTxt.includes('Hid') && minQty === '+0.1' && minSellQty === '-0.1';
-            inlineDbg = { hoveredIn, hoveredOut, posLineOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && overlapCloseClickOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('+$12.50') && !hovTxt.includes('BUY') && hovSlTxt.includes('SL') && !hovSlTxt.includes('Hid') && minQty === '+0.1' && minSellQty === '-0.1';
+            inlineDbg = { hoveredIn, hoveredOut, posLineOk, overlapCloseClickOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();

@@ -2821,6 +2821,7 @@
                     if (String(ticket) === String(this._focusedOrderTicket)) continue;
                     for (const adapter of [data.tpLine, data.slLine, data.dynSlLine, data.posLine]) {
                         if (!adapter) continue;
+                        if (Number.isFinite(adapter._tvGroupOpacity) && adapter._tvGroupOpacity <= 0.01) continue;
                         const m = this._getLineCanvasHitMetrics(adapter);
                         if (!m || !m.cache) continue;
                         const c = m.cache;
@@ -2845,6 +2846,7 @@
                         if (String(ticket) === String(this._focusedOrderTicket)) continue;
                         for (const adapter of [data.tpLine, data.slLine, data.dynSlLine, data.posLine]) {
                             if (!adapter) continue;
+                            if (Number.isFinite(adapter._tvGroupOpacity) && adapter._tvGroupOpacity <= 0.01) continue;
                             const m = this._getLineCanvasHitMetrics(adapter);
                             if (!m || !Number.isFinite(m.y)) continue;
                             // Do not intercept clicks inside a badge's Cancel / Close X button
@@ -2904,8 +2906,35 @@
                 const localX = e.clientX - rect.left;
                 const localY = e.clientY - rect.top;
 
+                const visiblePosEntries = [];
                 for (const data of this.nativeLines.values()) {
                     if (!data || data.destroyed || !data.posLine || !data.pos) continue;
+                    if (Number.isFinite(data.posLine._tvGroupOpacity) && data.posLine._tvGroupOpacity <= 0.01) continue;
+                    visiblePosEntries.push(data);
+                }
+                if (visiblePosEntries.length === 0) return;
+
+                const priTicket = this._hoveredOrderTicket != null ? String(this._hoveredOrderTicket) : (this._focusedOrderTicket != null ? String(this._focusedOrderTicket) : '');
+                if (priTicket) {
+                    visiblePosEntries.sort((a, b) => (String(a.pos.ticket) === priTicket ? -1 : (String(b.pos.ticket) === priTicket ? 1 : 0)));
+                }
+
+                // Never intercept mousedown if cursor is on ANY visible position's Close (✕) button
+                for (const data of visiblePosEntries) {
+                    const m = this._getLineCanvasHitMetrics(data.posLine);
+                    if (!m || !m.cache) continue;
+                    if (targetPaneState && m.pane && targetPaneState !== m.pane) continue;
+                    const c = m.cache;
+                    if (localY < c.top - 5 || localY > c.bottom + 5) continue;
+                    const closeBtnLeft = Number.isFinite(c.reverseButtonRight)
+                        ? c.reverseButtonRight
+                        : (Number.isFinite(c.right) ? c.right - 24 : c.bodyRight);
+                    if (Number.isFinite(closeBtnLeft) && Number.isFinite(c.right) && localX >= closeBtnLeft && localX <= c.right + 6) {
+                        return;
+                    }
+                }
+
+                for (const data of visiblePosEntries) {
                     const m = this._getLineCanvasHitMetrics(data.posLine);
                     if (!m || !m.cache) continue;
                     if (targetPaneState && m.pane && targetPaneState !== m.pane) continue;
@@ -6336,6 +6365,7 @@
                     const posLike = data.pos || (data.ord ? this._asPositionLikeForOrd(data.ord) : null);
                     const hitBadge = (adapter) => {
                         if (!adapter) return { inPill: false, inQty: false };
+                        if (Number.isFinite(adapter._tvGroupOpacity) && adapter._tvGroupOpacity <= 0.01) return { inPill: false, inQty: false };
                         const m = this._getLineCanvasHitMetrics(adapter);
                         if (!m || !m.cache) return { inPill: false, inQty: false };
                         const c = m.cache;
@@ -6858,6 +6888,7 @@
 
                 const hitsAdapter = (adapter) => {
                     if (!adapter) return false;
+                    if (Number.isFinite(adapter._tvGroupOpacity) && adapter._tvGroupOpacity <= 0.01) return false;
                     const m = this._getLineCanvasHitMetrics(adapter);
                     if (!m) return false;
                     if (targetPaneState && m.pane && targetPaneState !== m.pane) return false;
