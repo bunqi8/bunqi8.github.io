@@ -472,6 +472,117 @@
         return all;
     }
 
+    const THE5ERS_URLS = {
+        high_stakes: 'https://the5ers.com/high-stakes/',
+        bootcamp: 'https://the5ers.com/bootcamp/',
+        hyper_growth: 'https://the5ers.com/hyper-growth/',
+    };
+
+    function htmlToNormalizedText(rawHtml) {
+        if (!rawHtml) return '';
+        return String(rawHtml)
+            .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&#39;|&apos;/gi, "'")
+            .replace(/&quot;/gi, '"')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function extractPctNear(text, patterns) {
+        for (const pat of patterns) {
+            const m = pat.exec(text);
+            if (m) {
+                for (let i = 1; i < m.length; i++) {
+                    if (m[i] != null) {
+                        const val = parseFloat(m[i]);
+                        if (Number.isFinite(val) && val >= 0 && val <= 100) return val;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function extractIntNear(text, patterns) {
+        for (const pat of patterns) {
+            const m = pat.exec(text);
+            if (m) {
+                for (let i = 1; i < m.length; i++) {
+                    if (m[i] != null) {
+                        const val = parseInt(m[i], 10);
+                        if (Number.isFinite(val)) return val;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function parseThe5ersProgramText(progKey, rawText) {
+        const text = htmlToNormalizedText(rawText);
+        const out = {};
+        if (!text) return out;
+        if (progKey === 'high_stakes') {
+            const p1 = extractPctNear(text, [/(?:Step\s*1|Phase\s*1)[^.%]{0,40}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%[^.]{0,30}?(?:Step\s*1|Phase\s*1)\s*(?:profit\s*)?target/i]);
+            const p2 = extractPctNear(text, [/(?:Step\s*2|Phase\s*2)[^.%]{0,40}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%[^.]{0,30}?(?:Step\s*2|Phase\s*2)\s*(?:profit\s*)?target/i]);
+            const dl = extractPctNear(text, [/(?:Max(?:imum)?\s+)?Daily\s+(?:Loss|Drawdown)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*Daily\s+(?:Loss|Drawdown)/i]);
+            const ml = extractPctNear(text, [/(?:Max(?:imum)?\s+(?:Overall\s+)?(?:Loss|Drawdown)|Stop[- ]?Out)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*(?:Max(?:imum)?\s+(?:Loss|Drawdown)|Stop[- ]?Out)/i]);
+            const md = extractIntNear(text, [/(\d+)\s+(?:min(?:imum)?\s+)?profitable\s+days?/i, /min(?:imum)?\s+profitable\s+days?[^0-9]{0,25}(\d+)/i]);
+            const dp = extractPctNear(text, [/profitable\s+day[^.%]{0,45}?(\d+(?:\.\d+)?)\s*%/i, /at\s+least\s+(\d+(?:\.\d+)?)\s*%[^.]{0,30}?profitable/i]);
+            if (p1 != null) out.step1_target_pct = p1;
+            if (p2 != null) out.step2_target_pct = p2;
+            if (dl != null) out.daily_loss_pct = dl;
+            if (ml != null) out.max_loss_pct = ml;
+            if (md != null) out.min_profitable_days = md;
+            if (dp != null) out.profitable_day_min_pct = dp;
+        } else if (progKey === 'bootcamp') {
+            const tg = extractPctNear(text, [/(?:Profit\s+Target|Each\s+Step)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*Profit\s+Target/i]);
+            const ml = extractPctNear(text, [/(?:Max(?:imum)?\s+(?:Loss|Drawdown)|Stop[- ]?Out)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*(?:Max(?:imum)?\s+(?:Loss|Drawdown)|Stop[- ]?Out)/i]);
+            const dp = extractPctNear(text, [/Daily\s+(?:Pause|Loss)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i]);
+            if (tg != null) out.eval_step_target_pct = tg;
+            if (ml != null) out.eval_max_loss_pct = ml;
+            if (dp != null) out.funded_daily_loss_pct = dp;
+        } else if (progKey === 'hyper_growth') {
+            const tg = extractPctNear(text, [/Profit\s+Target[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*Profit\s+Target/i]);
+            const dp = extractPctNear(text, [/Daily\s+(?:Pause|Loss)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*Daily\s+Pause/i]);
+            const ml = extractPctNear(text, [/(?:Max(?:imum)?\s+(?:Loss|Drawdown)|Stop[- ]?Out)[^.%]{0,35}?(\d+(?:\.\d+)?)\s*%/i, /(\d+(?:\.\d+)?)\s*%\s*Stop[- ]?Out/i]);
+            if (tg != null) out.step1_target_pct = tg;
+            if (dp != null) out.daily_loss_pct = dp;
+            if (ml != null) out.max_loss_pct = ml;
+        }
+        const lev = /1\s*:\s*(30|50|100|200)/.exec(text);
+        if (lev) out.leverage = `1:${lev[1]}`;
+        return out;
+    }
+
+    async function fetchPageViaCorsFallback(targetUrl) {
+        const candidates = [
+            { via: 'direct', url: targetUrl, timeoutMs: 3500 },
+            { via: 'jina', url: `https://r.jina.ai/${targetUrl}`, timeoutMs: 8000 },
+            { via: 'allorigins', url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`, timeoutMs: 8000 },
+            { via: 'codetabs', url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`, timeoutMs: 8000 },
+        ];
+        for (const c of candidates) {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), c.timeoutMs) : null;
+            try {
+                const res = await fetch(c.url, ctrl ? { signal: ctrl.signal } : undefined);
+                if (timer) clearTimeout(timer);
+                if (!res.ok) continue;
+                const text = await res.text();
+                if (text && text.length > 300) {
+                    return { ok: true, via: c.via, text };
+                }
+            } catch (_) {
+                if (timer) clearTimeout(timer);
+            }
+        }
+        return { ok: false, via: 'none', text: '' };
+    }
+
     class PropAuditManager {
         constructor() {
             this.catalog = this._loadCatalog();
@@ -638,36 +749,46 @@
             };
         }
 
-        async refetchLiveThe5ersRules(accountId = null) {
-            const api = global.MT5API;
-            if (!api) throw new Error('MT5API is unavailable');
-            const targetId = accountId || (api.getActiveAccount && api.getActiveAccount()?.id) || api.activeAccountId || null;
-            const ep = api.getEndpointForAccount ? api.getEndpointForAccount(targetId) : null;
-            if (!ep || !ep.url) throw new Error('Connect MT5 bridge to refetch live rules from the5ers.com');
-
-            let payload = null;
-            if (typeof api.wsRequest === 'function' && ep.id) {
-                try {
-                    payload = await api.wsRequest(ep.id, { action: 'get_prop_rules', firm: 'the5ers' }, 12000);
-                } catch (_) {
-                    payload = null;
+        async refetchLiveThe5ersRules() {
+            const t0 = Date.now();
+            const parsedPrograms = {};
+            const entries = Object.entries(THE5ERS_URLS);
+            const sources = await Promise.all(entries.map(async ([progKey, url]) => {
+                const res = await fetchPageViaCorsFallback(url);
+                const parsedFields = res.ok ? parseThe5ersProgramText(progKey, res.text) : {};
+                if (Object.keys(parsedFields).length > 0) {
+                    parsedPrograms[progKey] = parsedFields;
                 }
-            }
-            if (!payload || !payload.programs) {
-                const res = await fetch(`${ep.url}/api/prop_rules/fetch?firm=the5ers`, {
-                    headers: typeof api.getReqHeaders === 'function' ? api.getReqHeaders(ep) : {},
-                });
-                if (!res.ok) throw new Error(`Bridge returned HTTP ${res.status}`);
-                payload = await res.json();
-            }
-            if (!payload || !payload.programs) throw new Error('Empty prop rules payload');
+                return {
+                    program: progKey,
+                    url,
+                    via: res.via,
+                    ok: res.ok,
+                    parsed_fields: parsedFields,
+                };
+            }));
 
+            const anyOk = sources.some((s) => s.ok);
+            const anyParsed = sources.some((s) => Object.keys(s.parsed_fields || {}).length > 0);
+            if (!anyOk) {
+                throw new Error('Cross-origin fetch blocked or timed out in browser. Check official links below or update fields manually.');
+            }
+            const payload = {
+                success: true,
+                firm: 'the5ers',
+                firm_name: 'The5ers',
+                live_verified: Boolean(anyOk && anyParsed),
+                fetched_at: new Date().toISOString(),
+                elapsed_ms: Date.now() - t0,
+                programs: parsedPrograms,
+                sources,
+            };
             try {
                 localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
             } catch (_) {}
             this._mergeLiveProgramsIntoCatalog(this.catalog, payload);
-            this.catalog.fetchedAt = payload.fetched_at || new Date().toISOString();
-            this.catalog.liveVerified = Boolean(payload.live_verified);
+            this.catalog.fetchedAt = payload.fetched_at;
+            this.catalog.liveVerified = payload.live_verified;
             return payload;
         }
 
@@ -1046,8 +1167,13 @@
                                     <input id="tv-prop-news" type="number" step="1" min="0" value="${esc(d.newsWindowMins)}" style="${inpCss}" />
                                 </div>
                             </div>
-                            <div style="font-size:11px;color:${theme.muted};padding:6px 8px;border-radius:4px;background:${subBg};border:1px solid ${theme.border};">
-                                ${esc(d.notes || '')} All parameters above can be manually customized anytime.
+                            <div style="font-size:11px;color:${theme.muted};padding:6px 8px;border-radius:4px;background:${subBg};border:1px solid ${theme.border};display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                                <span>${esc(d.notes || '')} All parameters above can be manually customized anytime.</span>
+                                <span style="display:inline-flex;gap:8px;white-space:nowrap;">
+                                    <a href="https://the5ers.com/high-stakes/" target="_blank" rel="noopener noreferrer" style="color:${theme.accent};text-decoration:none;">High Stakes ↗</a>
+                                    <a href="https://the5ers.com/bootcamp/" target="_blank" rel="noopener noreferrer" style="color:${theme.accent};text-decoration:none;">Bootcamp ↗</a>
+                                    <a href="https://the5ers.com/hyper-growth/" target="_blank" rel="noopener noreferrer" style="color:${theme.accent};text-decoration:none;">Hyper Growth ↗</a>
+                                </span>
                             </div>
                         </div>
                         <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid ${theme.border};background:${subBg};">
@@ -1153,6 +1279,7 @@
     global.TVPropAudit = {
         THE5ERS_BASE_CATALOG,
         buildPairedTradeHistory,
+        parseThe5ersProgramText,
         isBalanceOrLedgerDeal,
         fmtDuration,
         manager: new PropAuditManager(),

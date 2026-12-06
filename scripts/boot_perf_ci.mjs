@@ -1099,7 +1099,16 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               pa.manager.setAccountRules('acc_5ers', pa.manager.buildPresetConfig('high_stakes', 'step1', 5000));
               const bcPreset = pa.manager.buildPresetConfig('bootcamp', 'step1', 100000);
               const hgPreset = pa.manager.buildPresetConfig('hyper_growth', 'step1', 10000);
-              const presetsOk = bcPreset.dailyLossMode === 'none' && bcPreset.profitTargetPct === 6 && bcPreset.maxLossPct === 5 && hgPreset.dailyLossMode === 'daily_pause' && hgPreset.profitTargetPct === 10 && hgPreset.maxLossPct === 6;
+              const parsedHs = pa.parseThe5ersProgramText('high_stakes', 'Step 1 Profit Target 8%, Step 2 Profit Target 5%, Maximum Daily Loss 5%, Maximum Loss 10%, 3 minimum profitable days 0.5%, leverage 1:100');
+              const parsedBc = pa.parseThe5ersProgramText('bootcamp', 'Each Step Profit Target 6%, Max Loss 5%, Daily Pause 3%');
+              const parsedHg = pa.parseThe5ersProgramText('hyper_growth', 'Profit Target 10%, Daily Pause 3%, Stop-Out 6%, leverage 1:30');
+              const presetsOk = (
+                bcPreset.dailyLossMode === 'none' && bcPreset.profitTargetPct === 6 && bcPreset.maxLossPct === 5 &&
+                hgPreset.dailyLossMode === 'daily_pause' && hgPreset.profitTargetPct === 10 && hgPreset.maxLossPct === 6 &&
+                parsedHs.step1_target_pct === 8 && parsedHs.step2_target_pct === 5 && parsedHs.daily_loss_pct === 5 && parsedHs.max_loss_pct === 10 && parsedHs.min_profitable_days === 3 &&
+                parsedBc.eval_step_target_pct === 6 && parsedBc.eval_max_loss_pct === 5 &&
+                parsedHg.step1_target_pct === 10 && parsedHg.daily_loss_pct === 3 && parsedHg.max_loss_pct === 6 && parsedHg.leverage === '1:30'
+              );
 
               bp.renderOrPatch('mt5', true);
               const hiddenOnRegular = !document.querySelector('.tv-bp-prop-guard') && !document.querySelector('[data-subtab="prop_rules"]');
