@@ -1156,6 +1156,58 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const tzLbl4 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
               const tzCycleOk = tzLbl1.includes('IST') && tzLbl2.includes('Server UTC+2') && tzLbl3.includes('UTC') && tzLbl4.includes('IST');
 
+              // Verify subtab icons + always-visible counts
+              const posTabTxt = document.querySelector('[data-subtab="positions"]')?.textContent || '';
+              const ordTabTxt = document.querySelector('[data-subtab="orders"]')?.textContent || '';
+              const histTabTxt = document.querySelector('[data-subtab="history"]')?.textContent || '';
+              const allTabsHaveSvg = Array.from(document.querySelectorAll('.tv-bp-subtab')).every((el) => Boolean(el.querySelector('svg')));
+              const countsAlwaysShownOk = posTabTxt.includes('(0)') && ordTabTxt.includes('(0)') && histTabTxt.includes('(11)') && allTabsHaveSvg;
+
+              // Verify double-click history row (paired BTCUSD matching chart symbol) moves chart range & highlights timeline, then raw deal moves to execution candle
+              const chart = window.tvWidget && window.tvWidget.activeChart ? window.tvWidget.activeChart() : null;
+              let dblClickJumpOk = false;
+              if (chart) {
+                const origSetVisible = chart.setVisibleRange ? chart.setVisibleRange.bind(chart) : null;
+                const origCreateShape = chart.createShape ? chart.createShape.bind(chart) : null;
+                const origCreateMulti = chart.createMultipointShape ? chart.createMultipointShape.bind(chart) : null;
+                let rangeCalls = [];
+                let multiCalls = 0;
+                let shapeCalls = 0;
+                chart.setVisibleRange = (r, cb) => {
+                  rangeCalls.push(r);
+                  if (typeof cb === 'function') cb();
+                  return Promise.resolve();
+                };
+                chart.createMultipointShape = (pts, opts) => {
+                  multiCalls += 1;
+                  return Promise.resolve(`ci_multi_${multiCalls}`);
+                };
+                chart.createShape = (pt, opts) => {
+                  shapeCalls += 1;
+                  return Promise.resolve(`ci_shape_${shapeCalls}`);
+                };
+                try {
+                  const btcRow = Array.from(document.querySelectorAll('.tv-bp-hist-row')).find((el) => el.textContent.includes('Pos #503'));
+                  if (btcRow) btcRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                  await new Promise((r) => setTimeout(r, 200));
+                  const pairedRangeCount = rangeCalls.length;
+                  const pairedMultiCount = multiCalls;
+                  const pairedShapeCount = shapeCalls;
+
+                  // Switch to Raw and double-click raw deal BTCUSD (#17)
+                  document.querySelector('.tv-bp-hist-mode[data-mode="raw"]')?.click();
+                  const rawBtcRow = Array.from(document.querySelectorAll('.tv-bp-hist-row')).find((el) => el.textContent.includes('#17'));
+                  if (rawBtcRow) rawBtcRow.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+                  await new Promise((r) => setTimeout(r, 200));
+                  dblClickJumpOk = pairedRangeCount >= 1 && pairedMultiCount >= 2 && pairedShapeCount >= 2 && rangeCalls.length > pairedRangeCount && shapeCalls > pairedShapeCount;
+                  bp.clearHistoryChartHighlight();
+                } finally {
+                  if (origSetVisible) chart.setVisibleRange = origSetVisible;
+                  if (origCreateShape) chart.createShape = origCreateShape;
+                  if (origCreateMulti) chart.createMultipointShape = origCreateMulti;
+                }
+              }
+
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
               const hiddenAgainOnRegular = !document.querySelector('.tv-bp-prop-guard');
@@ -1167,8 +1219,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && tzCycleOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, tzCycleOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }

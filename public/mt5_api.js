@@ -1603,10 +1603,11 @@
                     await this.syncAccounts(true);
                 } catch (_) {}
 
-                // 3. Sync positions, Dynamic SL rules, and floating PnL immediately
+                // 3. Sync positions, orders, Dynamic SL rules, and floating PnL immediately
                 try {
                     await Promise.all([
                         this.fetchPositions(),
+                        this.fetchOrders().catch(() => {}),
                         this.fetchDynamicSlRules()
                     ]);
                 } catch (_) {}
