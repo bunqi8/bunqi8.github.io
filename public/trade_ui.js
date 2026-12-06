@@ -6033,7 +6033,7 @@
         }
 
         _renderLineHoverProjection(hoverTarget) {
-            if (!hoverTarget || !hoverTarget.pos || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) {
+            if (!hoverTarget || !hoverTarget.pos || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || (this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === String(hoverTarget.pos.ticket))) {
                 this._hideLineHoverProjection();
                 return;
             }
@@ -6306,6 +6306,27 @@
                 this._renderOrderGroupBracket(iframeDoc, foundStealthTarget.ticket);
             } else if (window.TVHoverPriceScale && this._hoverScaleState && this._hoverScaleState.isExpanded) {
                 window.TVHoverPriceScale.sync(this, null, null);
+            }
+
+            if (String(foundTicket || '') !== '__DRAFT__') {
+                this._draftHoverAutoOpened = false;
+            } else if (
+                !this._draftHoverAutoOpened &&
+                !this._mouseIsDownInChart &&
+                !this._isDraggingTargetLine &&
+                !(this._posDragSession && this._posDragSession.activated)
+            ) {
+                const draftData = this.nativeOrderLines ? this.nativeOrderLines.get('__DRAFT__') : null;
+                if (draftData && !draftData.destroyed && draftData.ord && (draftData.ord.isDraft || String(draftData.ord.ticket) === '__DRAFT__')) {
+                    const curPend = this._pendingTargetConfirm;
+                    const alreadyOpenForDraft = Boolean(curPend && String(curPend.ticket) === '__DRAFT__' && curPend.actionType === 'edit_pending_order');
+                    const busySending = Boolean(curPend && curPend.status === 'sending');
+                    if (!alreadyOpenForDraft && !busySending) {
+                        this._draftHoverAutoOpened = true;
+                        this._hideLineHoverProjection();
+                        this.openPendingOrderInlineEditor(draftData.ord, draftData, draftData.line, { force: true });
+                    }
+                }
             }
         }
 
@@ -13311,6 +13332,7 @@
 
         clearDraftOrderLine({ keepConfirmBar = false } = {}) {
             this._draftPendingOrder = null;
+            this._draftHoverAutoOpened = false;
             if (!keepConfirmBar && this._pendingTargetConfirm && String(this._pendingTargetConfirm.ticket) === '__DRAFT__') {
                 this._dismissTargetConfirmBar({ revert: false });
             }
@@ -13319,6 +13341,7 @@
 
         clearAllNativeChartLines() {
             this._draftPendingOrder = null;
+            this._draftHoverAutoOpened = false;
             if (window.TVFleetMirror && typeof window.TVFleetMirror.clearAllGhosts === 'function') {
                 window.TVFleetMirror.clearAllGhosts();
             }

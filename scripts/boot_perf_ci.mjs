@@ -1417,6 +1417,34 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 && openedAllAccFromClosed
                 && qJumpsHiddenOpen;
 
+              // Verify hovering a draft order auto-opens the inline editor (only for draft orders, not real orders)
+              let draftHoverOpenOk = false;
+              try {
+                const prevPend = ui._pendingTargetConfirm;
+                const prevDraft = ui._draftPendingOrder;
+                const prevAuto = ui._draftHoverAutoOpened;
+                ui.openDraftOrderLine('BUY', 85000, { forcePending: true, lots: 0.1 });
+                if (ui._draftPendingOrder && !ui.nativeOrderLines.has('__DRAFT__')) {
+                  ui.nativeOrderLines.set('__DRAFT__', { ord: ui._draftPendingOrder, line: null, destroyed: false, isPendingOrderData: true });
+                }
+                ui._dismissTargetConfirmBar({ revert: false });
+                ui._applyChartHoverState(null, null, iframeDoc, null);
+                ui._applyChartHoverState('__DRAFT__', null, iframeDoc, null);
+                const openedDraftOnHover = Boolean(ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === '__DRAFT__' && document.getElementById('tv-target-confirm-bar'));
+                ui._dismissTargetConfirmBar({ revert: false });
+                ui._applyChartHoverState('__DRAFT__', null, iframeDoc, null);
+                const stayedClosedUntilLeave = !ui._pendingTargetConfirm;
+                ui._applyChartHoverState(null, null, iframeDoc, null);
+                ui._applyChartHoverState(999999, null, iframeDoc, null);
+                const nonDraftDidNotOpen = !ui._pendingTargetConfirm;
+                ui._applyChartHoverState(null, null, iframeDoc, null);
+                ui.clearDraftOrderLine({ keepConfirmBar: false });
+                ui._pendingTargetConfirm = prevPend || null;
+                ui._draftPendingOrder = prevDraft || null;
+                ui._draftHoverAutoOpened = Boolean(prevAuto);
+                draftHoverOpenOk = openedDraftOnHover && stayedClosedUntilLeave && nonDraftDidNotOpen;
+              } catch (_) {}
+
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }
               if (accRegular) { accRegular.positions = []; accRegular.orders = []; }
               api.positions = [];
@@ -1433,8 +1461,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, qHasAllIcons, qIconOnlyOk, openedAllAccFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && draftHoverOpenOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, draftHoverOpenOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, qHasAllIcons, qIconOnlyOk, openedAllAccFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
