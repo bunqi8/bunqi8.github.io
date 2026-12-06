@@ -1523,6 +1523,81 @@
             ui._nativeTooltipTimer = setTimeout(() => window.TVDraftOrderModes.hideLegendTooltip(ui, iframeDoc, tooltipId), 2200);
         }
     };
+
+    const BROKER_HIDDEN_FALLBACK_RE = /10018|10017|10016|10021|10031|market\s*(is\s*)?closed|invalid\s*stops|trading\s*disabled|too\s*close|freeze|off\s*quotes|broker\s*rejected/i;
+
+    function isBrokerHiddenFallbackEligible(pending) {
+        if (!pending || pending.status !== 'error') return false;
+        if (!BROKER_HIDDEN_FALLBACK_RE.test(String(pending.statusText || ''))) return false;
+        const brokerKey = window.TradingEngine ? window.TradingEngine.getActiveBrokerKey(pending.ord?.symbol || pending.fallbackPos?.symbol || '') : 'mt5';
+        if (brokerKey === 'paper') return false;
+        if (pending.actionType === 'modify_target' || pending.actionType === 'modify_pending_target') {
+            return !pending.hideTarget && Number(pending.nextPrice) > 0;
+        }
+        if (pending.actionType === 'edit_both' || pending.actionType === 'edit_pending_order') {
+            return (Number(pending.nextTp) > 0 && !pending.hideTp) || (Number(pending.nextSl) > 0 && !pending.hideSl);
+        }
+        return false;
+    }
+
+    function buildHiddenFallbackActionHtml(pending, dividerColor) {
+        if (!isBrokerHiddenFallbackEligible(pending)) return '';
+        let lbl = 'Hidden';
+        if (pending.actionType === 'modify_target' || pending.actionType === 'modify_pending_target') {
+            lbl = pending.isTpEdit ? 'Hidden TP' : 'Hidden SL';
+        } else if (pending.actionType === 'edit_both' || pending.actionType === 'edit_pending_order') {
+            const needTp = Number(pending.nextTp) > 0 && !pending.hideTp;
+            const needSl = Number(pending.nextSl) > 0 && !pending.hideSl;
+            lbl = (needTp && needSl) ? 'Hidden SL/TP' : (needTp ? 'Hidden TP' : 'Hidden SL');
+        }
+        return `<button id="tv-target-confirm-set-hidden" type="button" title="Market closed or stops rejected on MT5 — save as ${lbl} on bridge (executes/arms when market opens)" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 8px;background:rgba(13,148,136,0.18);color:#0d9488;font-size:10px;font-weight:800;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">🥷 Set ${lbl}</button>`;
+    }
+
+    function formatBrokerRejectAskText(pending) {
+        if (!isBrokerHiddenFallbackEligible(pending)) return String((pending && pending.statusText) || 'Failed');
+        const raw = String(pending.statusText || '');
+        const isClosed = /10018|market\s*(is\s*)?closed|10017|trading\s*disabled/i.test(raw);
+        return isClosed
+            ? `${raw} — Set Hidden on bridge?`
+            : `${raw} — Set Hidden on bridge?`;
+    }
+
+    function bindHiddenFallbackAction(ui, actionsEl, pending) {
+        if (!ui || !actionsEl || !pending) return;
+        const btn = actionsEl.querySelector('#tv-target-confirm-set-hidden');
+        if (!btn) return;
+        btn.onclick = () => {
+            if (pending.actionType === 'modify_target' || pending.actionType === 'modify_pending_target') {
+                pending.hideTarget = true;
+                pending.status = 'idle';
+                pending.statusText = '';
+                ui._confirmPendingTarget({ forceMarketConfirm: true });
+            } else if (pending.actionType === 'edit_both') {
+                if (Number(pending.nextTp) > 0) pending.hideTp = true;
+                if (Number(pending.nextSl) > 0) pending.hideSl = true;
+                pending.status = 'idle';
+                pending.statusText = '';
+                ui._applyInlineBothConfirm({ forceMarketConfirm: true });
+            } else if (pending.actionType === 'edit_pending_order') {
+                if (Number(pending.nextTp) > 0) pending.hideTp = true;
+                if (Number(pending.nextSl) > 0) pending.hideSl = true;
+                const d = ui._draftPendingOrder;
+                if (d && String(pending.ticket) === '__DRAFT__') {
+                    d.hide_tp = Boolean(pending.hideTp);
+                    d.hide_sl = Boolean(pending.hideSl);
+                }
+                pending.status = 'idle';
+                pending.statusText = '';
+                ui._applyPendingOrderInlineConfirm();
+            }
+        };
+    }
+
+    window.TVDraftOrderModes.isBrokerHiddenFallbackEligible = isBrokerHiddenFallbackEligible;
+    window.TVDraftOrderModes.buildHiddenFallbackActionHtml = buildHiddenFallbackActionHtml;
+    window.TVDraftOrderModes.formatBrokerRejectAskText = formatBrokerRejectAskText;
+    window.TVDraftOrderModes.bindHiddenFallbackAction = bindHiddenFallbackAction;
+
     installCleanChartMode();
     installGlobalFullTooltips();
 })();

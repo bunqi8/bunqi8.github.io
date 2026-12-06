@@ -2274,9 +2274,16 @@
                 liveTip.style.display = 'flex';
             };
 
+            const getDraftHint = () => {
+                const isMob = (Date.now() - (this._lastTouchInteractAt || 0)) < 5000
+                    || (window.innerWidth || 1200) <= 720
+                    || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+                return isMob ? '2×Tap: Draft' : 'Right-Click: Draft';
+            };
+
             if (btnSell) {
                 btnSell.onmouseenter = () => {
-                    showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (Right-Click: Draft)` : 'Sell (Open Ticket)', 'Shift S');
+                    showTooltip(btnSell, this.settings.oneClickTrading ? `Sell ${this.lots} Market (${getDraftHint()})` : 'Sell (Open Ticket)', 'Shift S');
                     this._showOrderHoverPreview({ side: 'SELL', orderType: 'market' });
                 };
                 btnSell.onmouseleave = () => {
@@ -2308,7 +2315,7 @@
 
             if (btnBuy) {
                 btnBuy.onmouseenter = () => {
-                    showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (Right-Click: Draft)` : 'Buy (Open Ticket)', 'Shift B');
+                    showTooltip(btnBuy, this.settings.oneClickTrading ? `Buy ${this.lots} Market (${getDraftHint()})` : 'Buy (Open Ticket)', 'Shift B');
                     this._showOrderHoverPreview({ side: 'BUY', orderType: 'market' });
                 };
                 btnBuy.onmouseleave = () => {
@@ -2367,7 +2374,7 @@
                     const pxLabel = livePx > 0 ? ` (${this.formatPrice(livePx)})` : '';
                     const condLabel = side === 'BUY' ? 'fill <=' : 'fill >=';
                     const quoteName = quoteSource === 'ask' ? 'Ask' : 'Bid';
-                    const guardHint = isGuardOn ? `Hold 0.3s · Right-Click: Draft` : `1-Tap · Right-Click: Draft`;
+                    const guardHint = isGuardOn ? `Hold 0.3s · ${getDraftHint()}` : `1-Tap · ${getDraftHint()}`;
                     showTooltip(btn, `${side === 'BUY' ? 'Buy' : 'Sell'} ${this.lots} @ ${quoteName}${pxLabel} (${condLabel})`, guardHint);
                     this._showOrderHoverPreview({ side, orderType: 'exact_limit', quoteSource });
                 };
@@ -10310,9 +10317,12 @@
             };
 
             const targetKindLabel = isEditBoth ? 'SL / TP' : (pending.isTpEdit ? 'TP' : 'SL');
-            const errTitleSafe = String(pending.statusText || 'Execution failed').replace(/"/g, '&quot;');
+            const errDisplayTxt = (isErr && window.TVDraftOrderModes && typeof window.TVDraftOrderModes.formatBrokerRejectAskText === 'function')
+                ? window.TVDraftOrderModes.formatBrokerRejectAskText(pending)
+                : (pending.statusText || 'Failed');
+            const errTitleSafe = String(errDisplayTxt).replace(/"/g, '&quot;');
             const inlineErrBadge = isErr
-                ? `<span title="${errTitleSafe}" style="display:inline-flex;align-items:center;padding:0 6px;max-width:240px;overflow:hidden;text-overflow:ellipsis;color:#f23645;font-size:10px;font-weight:700;">! ${pending.statusText || 'Failed'}</span>`
+                ? `<span title="${errTitleSafe}" style="display:inline-flex;align-items:center;padding:0 6px;max-width:260px;overflow:hidden;text-overflow:ellipsis;color:#f23645;font-size:10px;font-weight:700;">! ${errDisplayTxt}</span>`
                 : '';
             const renderActionPair = ({ confirmBg, confirmSvg, confirmHtml = null, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price`, extraActionHtml = '' }) => {
                 const editBtnHtml = showEdit
@@ -10327,11 +10337,17 @@
                 const rejectLinkBtnHtml = isSyncLinkBar
                     ? `<button id="tv-target-confirm-reject-unlink" type="button" title="Reject incoming change &amp; unlink this order (stays independent)" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 8px;background:rgba(242,54,69,0.14);color:#f23645;font-size:10px;font-weight:800;display:inline-flex;align-items:center;">Reject &amp; Unlink</button>`
                     : '';
+                const hiddenFallbackBtnHtml = (isErr && window.TVDraftOrderModes && typeof window.TVDraftOrderModes.buildHiddenFallbackActionHtml === 'function')
+                    ? window.TVDraftOrderModes.buildHiddenFallbackActionHtml(pending, dividerColor)
+                    : '';
                 actionsEl.innerHTML = `
                     <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 7px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
-                    ${rejectLinkBtnHtml}${editBtnHtml}${extraActionHtml}
+                    ${rejectLinkBtnHtml}${editBtnHtml}${extraActionHtml}${hiddenFallbackBtnHtml}
                     <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 9px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
                 `;
+                if (isErr && window.TVDraftOrderModes && typeof window.TVDraftOrderModes.bindHiddenFallbackAction === 'function') {
+                    window.TVDraftOrderModes.bindHiddenFallbackAction(this, actionsEl, pending);
+                }
                 const btnRejectUnlink = actionsEl.querySelector('#tv-target-confirm-reject-unlink');
                 if (btnRejectUnlink) {
                     btnRejectUnlink.onclick = () => {

@@ -2008,7 +2008,12 @@
                                 const rowEditKey = `pos:${p.ticket}`;
                                 const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
-                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
+                                const canOfferHidden = Boolean(
+                                    isEditing && this.inlineDraft.err && brokerKey === 'mt5' &&
+                                    ((Number(this.inlineDraft.tp) > 0 && !this.inlineDraft.hideTp) || (Number(this.inlineDraft.sl) > 0 && !this.inlineDraft.hideSl)) &&
+                                    /10018|10017|10016|10021|10031|market\s*(is\s*)?closed|invalid\s*stops|trading\s*disabled|too\s*close|freeze|off\s*quotes|broker\s*rejected/i.test(String(this.inlineDraft.err || ''))
+                                );
+                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}${canOfferHidden ? ' — Set Hidden on bridge?' : ''}</div>` : '';
 
                                 const fleetQuickHtml = (!isEditing && !isConfirmDel && diffItem)
                                     ? `<span style="display:inline-flex;align-items:center;gap:3px;margin-right:4px;">
@@ -2020,6 +2025,7 @@
 
                                 const actionsHtml = isEditing
                                     ? `<span style="display:inline-flex;align-items:center;gap:4px;">
+                                           ${canOfferHidden ? `<button type="button" class="tv-bp-btn tv-bp-ed-save-hidden" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save TP/SL as Hidden (Stealth) on bridge (executes/arms when market opens)" style="background:rgba(13,148,136,0.16);color:#0d9488;border-color:rgba(13,148,136,0.45);height:23px;padding:0 7px;font-weight:800;">🥷 Hidden</button>` : ''}
                                            <button type="button" class="tv-bp-btn tv-bp-ed-save" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save changes (Enter)" style="background:#089981;color:#fff;height:23px;padding:0 8px;">${this.inlineDraft.saving ? 'Saving…' : '✓ Save'}</button>
                                            <button type="button" class="tv-bp-btn tv-bp-ed-discard" title="Cancel edit (Esc)" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:23px;padding:0 7px;">✕</button>
                                        </span>`
@@ -2099,7 +2105,12 @@
                                 const rowEditKey = `order:${tid}`;
                                 const isEditing = Boolean(this.inlineDraft && this.inlineDraft.key === rowEditKey);
                                 const isConfirmDel = this.confirmActionKey === rowEditKey;
-                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}</div>` : '';
+                                const canOfferHidden = Boolean(
+                                    isEditing && this.inlineDraft.err && brokerKey === 'mt5' &&
+                                    ((Number(this.inlineDraft.tp) > 0 && !this.inlineDraft.hideTp) || (Number(this.inlineDraft.sl) > 0 && !this.inlineDraft.hideSl)) &&
+                                    /10018|10017|10016|10021|10031|market\s*(is\s*)?closed|invalid\s*stops|trading\s*disabled|too\s*close|freeze|off\s*quotes|broker\s*rejected/i.test(String(this.inlineDraft.err || ''))
+                                );
+                                const dErr = isEditing && this.inlineDraft.err ? `<div style="color:#f23645;font-size:10px;font-weight:700;">! ${escHtml(this.inlineDraft.err)}${canOfferHidden ? ' — Set Hidden on bridge?' : ''}</div>` : '';
 
                                 const fleetQuickHtml = (!isEditing && !isConfirmDel && diffItem)
                                     ? `<span style="display:inline-flex;align-items:center;gap:3px;margin-right:4px;">
@@ -2111,6 +2122,7 @@
 
                                 const actionsHtml = isEditing
                                     ? `<span style="display:inline-flex;align-items:center;gap:4px;">
+                                           ${canOfferHidden ? `<button type="button" class="tv-bp-btn tv-bp-ed-save-hidden" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save TP/SL as Hidden (Stealth) on bridge (executes/arms when market opens)" style="background:rgba(13,148,136,0.16);color:#0d9488;border-color:rgba(13,148,136,0.45);height:23px;padding:0 7px;font-weight:800;">🥷 Hidden</button>` : ''}
                                            <button type="button" class="tv-bp-btn tv-bp-ed-save" ${this.inlineDraft.saving ? 'disabled' : ''} title="Save changes (Enter)" style="background:#089981;color:#fff;height:23px;padding:0 8px;">${this.inlineDraft.saving ? 'Saving…' : '✓ Save'}</button>
                                            <button type="button" class="tv-bp-btn tv-bp-ed-discard" title="Cancel edit (Esc)" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};height:23px;padding:0 7px;">✕</button>
                                        </span>`
@@ -3476,6 +3488,18 @@
                     this.renderOrPatch(brokerKey, true);
                 };
 
+                const saveHiddenBtn = edRow.querySelector('.tv-bp-ed-save-hidden');
+                if (saveHiddenBtn) {
+                    saveHiddenBtn.onclick = (e) => {
+                        e.stopPropagation();
+                        if (this.inlineDraft) {
+                            if (Number(this.inlineDraft.tp) > 0) this.inlineDraft.hideTp = true;
+                            if (Number(this.inlineDraft.sl) > 0) this.inlineDraft.hideSl = true;
+                            this.inlineDraft.err = null;
+                        }
+                        this.commitInlineEditor();
+                    };
+                }
                 const saveBtn = edRow.querySelector('.tv-bp-ed-save');
                 if (saveBtn) saveBtn.onclick = (e) => { e.stopPropagation(); this.commitInlineEditor(); };
                 const discBtn = edRow.querySelector('.tv-bp-ed-discard');
