@@ -900,9 +900,9 @@ window.onload = function() {
         window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261205dock23')
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
-            window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop4'),
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206prop5'),
-            window.TVLazyLoadFeature('features/bottom_dock.js?v=20261205dock16')
+            window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop6'),
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206prop6'),
+            window.TVLazyLoadFeature('features/bottom_dock.js?v=20261206prop6')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {
                 window.TVBottomDock.syncTradingControls();

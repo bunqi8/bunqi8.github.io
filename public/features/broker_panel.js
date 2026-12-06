@@ -842,14 +842,16 @@
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
                 const diffCnt = (flt && flt.counts && flt.counts.diff) || 0;
-                const subBadgeText = inspTag || (diffCnt > 0 ? `⚠ ${diffCnt}` : '');
+                const algoOff = Boolean(activeAcc.connected !== false && activeAcc.is_connected !== false && activeAcc.trade_allowed === false);
+                const subBadgeText = inspTag || (diffCnt > 0 ? `⚠ ${diffCnt}` : (algoOff ? '⊘ Algo OFF' : ''));
 
                 dock.updateTabLiveText('mt5', {
                     liveText: `${accName} · ${eqText}${pnlText}`,
                     liveColor: liveCol,
-                    liveTitle: `Active MT5 Account: ${accName} · Equity ${eqText}${pnlText}`,
+                    liveTitle: `Active MT5 Account: ${accName} · Equity ${eqText}${pnlText}${algoOff ? ' | ⚠ Algo Trading OFF in MT5 — open MT5 tab to enable' : ''}`,
                     badge: cnt > 0 ? String(cnt) : '',
-                    subBadge: subBadgeText
+                    subBadge: subBadgeText,
+                    algoOff
                 });
             } else {
                 dock.updateTabLiveText('mt5', {
@@ -857,7 +859,8 @@
                     liveColor: '#f23645',
                     liveTitle: 'MT5 Offline',
                     badge: '',
-                    subBadge: ''
+                    subBadge: '',
+                    algoOff: false
                 });
             }
 
@@ -895,11 +898,15 @@
                 return `${o.ticket || o.id}:${o.price || ''}:${tpEff.price}:${tpEff.stealth ? 1 : 0}:${slEff.price}:${slEff.stealth ? 1 : 0}:${dyn ? dyn.trigger_price : ''}`;
             }).join(',');
             const pa = window.TVPropAudit && window.TVPropAudit.manager;
+            const algoStateVal = snap.targetAccount && snap.targetAccount.is_connected !== false && snap.targetAccount.trade_allowed !== undefined
+                ? (snap.targetAccount.trade_allowed ? 1 : 0)
+                : -1;
             const accSig = snap.accounts.map((a) => {
                 const aid = a.id || a.fy_id;
                 const pc = (brokerKey === 'mt5' && pa) ? pa.getAccountRules(aid) : null;
                 const hasEq = Number(a.equity != null ? a.equity : (a.balance || 0)) > 0 ? 1 : 0;
-                return `${aid}:${a.connected !== false}:${hasEq}:${pc ? pc.updatedAt : 0}`;
+                const algoBit = a.trade_allowed ? 1 : 0;
+                return `${aid}:${a.connected !== false}:${hasEq}:${algoBit}:${pc ? pc.updatedAt : 0}`;
             }).join(',');
             const histSig = activeSub === 'history'
                 ? `${this.historyViewMode}:${this.historyTzMode}:${snap.history.length}:${this._histChartHighlightIds.length > 0 ? 1 : 0}`
@@ -927,7 +934,7 @@
             return [
                 brokerKey, targetId, snap.activeAccountId, snap.isInspectingOther,
                 activeSub, symQ, accSig, posSig, ordSig, histSig, propSig, actLen, fltSig,
-                this.confirmActionKey || '', editSig, this.getTheme().isDark
+                algoStateVal, this.confirmActionKey || '', editSig, this.getTheme().isDark
             ].join('|');
         }
 
@@ -1140,7 +1147,13 @@
 
             let controlsRight = '';
             if (brokerKey === 'mt5') {
+                const isAlgoOn = Boolean(tAcc && tAcc.trade_allowed);
+                const canToggleAlgo = Boolean(tAcc && tAcc.connected !== false && tAcc.is_connected !== false);
+                const algoBtnHtml = canToggleAlgo
+                    ? `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(targetId)}" data-enabled="${isAlgoOn ? '1' : '0'}" title="${isAlgoOn ? 'MT5 Algo Trading is ON — click to disable' : 'MT5 Algo Trading is OFF (blocks orders & SL/TP drag) — click to enable'}" style="background:${isAlgoOn ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${isAlgoOn ? '#089981' : '#f23645'};border-color:${isAlgoOn ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};">${isAlgoOn ? '🤖 Algo ON' : '⚠ Algo OFF · Enable'}</button>`
+                    : '';
                 controlsRight = `
+                    ${algoBtnHtml}
                     <button type="button" class="tv-bp-btn tv-bp-refresh" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};" title="Refresh positions & orders">↻ Sync</button>
                     ${exitBtnHtml}
                 `;
@@ -1634,6 +1647,7 @@
                                         <td style="border-bottom:1px solid ${theme.border};">${m.positions.length} pos / ${m.orders.length} ord</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${propBtnHtml}</td>
                                         <td style="border-bottom:1px solid ${theme.border};text-align:right;">
+                                            ${online ? `<button type="button" class="tv-bp-btn tv-bp-algo-toggle" data-account="${escHtml(a.id)}" data-enabled="${a.trade_allowed ? '1' : '0'}" title="${a.trade_allowed ? 'Algo Trading ON — click to toggle' : 'Algo Trading OFF — click to enable'}" style="background:${a.trade_allowed ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.14)'};color:${a.trade_allowed ? '#089981' : '#f23645'};border-color:${a.trade_allowed ? 'rgba(8,153,129,0.38)' : 'rgba(242,54,69,0.45)'};">${a.trade_allowed ? '🤖 ON' : '⚠ Enable Algo'}</button>` : ''}
                                             <button type="button" class="tv-bp-btn tv-bp-inspect-acc" data-account="${escHtml(a.id)}" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">Inspect</button>
                                             ${!isAct ? `<button type="button" class="tv-bp-btn tv-bp-activate-acc" data-account="${escHtml(a.id)}" style="background:${theme.accent};color:#fff;">Set Active</button>` : ''}
                                             ${hasOpen ? (isConfEx
@@ -1766,8 +1780,23 @@
                                     ].filter(Boolean).join(' ');
                                     const hasSl = Number(r.sl) > 0;
                                     const hasTp = Number(r.tp) > 0;
-                                    const slTpHtml = (hasSl || hasTp)
-                                        ? `<div style="font-size:10.5px;line-height:1.25;">${hasSl ? `<span style="color:#f23645;">SL ${fmtNum(r.sl, 3)}</span>` : ''}${hasSl && hasTp ? '<br>' : ''}${hasTp ? `<span style="color:#089981;">TP ${fmtNum(r.tp, 3)}</span>` : ''}</div>`
+                                    const hitTarget = r.hitTarget || '';
+                                    const slExec = hitTarget === 'sl';
+                                    const tpExec = hitTarget === 'tp';
+                                    const soExec = hitTarget === 'so';
+                                    const fmtTargetLine = (lbl, pxVal, isExec, col, badgeTxt) => {
+                                        const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : `${lbl} —`;
+                                        if (isExec) {
+                                            return `<span style="display:inline-flex;align-items:center;gap:3px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;" title="${escHtml(lbl)} executed on close">✓ ${txt} <span style="font-size:9px;opacity:0.9;">(${badgeTxt})</span></span>`;
+                                        }
+                                        return `<span style="color:${pxVal > 0 ? col : theme.muted};opacity:${(slExec || tpExec) && pxVal > 0 ? '0.68' : '1'};">${txt}</span>`;
+                                    };
+                                    const slTpHtml = (hasSl || hasTp || slExec || tpExec || soExec)
+                                        ? `<div style="font-size:10.5px;line-height:1.3;display:flex;flex-direction:column;gap:2px;align-items:flex-start;">
+                                            ${fmtTargetLine('SL', Number(r.sl || 0), slExec, '#f23645', 'SL Hit')}
+                                            ${fmtTargetLine('TP', Number(r.tp || 0), tpExec, '#089981', 'TP Hit')}
+                                            ${soExec ? `<span style="font-size:9.5px;color:#f23645;font-weight:700;">⚡ Stop Out</span>` : ''}
+                                           </div>`
                                         : `<span style="color:${theme.muted};">—</span>`;
                                     const feeTip = `Gross: ${fmtSignedMoney(gross, snap.currencySym)} | Swap: ${fmtSignedMoney(swp, snap.currencySym)} | Comm: ${fmtSignedMoney(comm, snap.currencySym)}`;
                                     const durStr = paMod && typeof paMod.fmtDuration === 'function' ? paMod.fmtDuration(r.durationMs) : '';
@@ -1811,8 +1840,20 @@
                                 const comm = Number(h.commission || 0) + Number(h.fee || 0);
                                 const hasSl = Number(h.sl) > 0;
                                 const hasTp = Number(h.tp) > 0;
-                                const slTpHtml = (hasSl || hasTp)
-                                    ? `<div style="font-size:10.5px;line-height:1.25;">${hasSl ? `<span style="color:#f23645;">SL ${fmtNum(h.sl, 3)}</span>` : ''}${hasSl && hasTp ? '<br>' : ''}${hasTp ? `<span style="color:#089981;">TP ${fmtNum(h.tp, 3)}</span>` : ''}</div>`
+                                const rCode = Number(h.reason);
+                                const cLow = String(h.comment || '').toLowerCase();
+                                const rHit = h.exit_reason || (rCode === 5 || cLow.includes('[tp') ? 'tp' : (rCode === 4 || cLow.includes('[sl') ? 'sl' : (rCode === 6 ? 'so' : '')));
+                                const slExec = rHit === 'sl';
+                                const tpExec = rHit === 'tp';
+                                const fmtRawTgt = (lbl, pxVal, isExec, col, badgeTxt) => {
+                                    const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : `${lbl} —`;
+                                    if (isExec) {
+                                        return `<span style="display:inline-flex;align-items:center;gap:3px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;">✓ ${txt} <span style="font-size:9px;">(${badgeTxt})</span></span>`;
+                                    }
+                                    return `<span style="color:${pxVal > 0 ? col : theme.muted};opacity:${(slExec || tpExec) && pxVal > 0 ? '0.68' : '1'};">${txt}</span>`;
+                                };
+                                const slTpHtml = (hasSl || hasTp || slExec || tpExec)
+                                    ? `<div style="font-size:10.5px;line-height:1.3;display:flex;flex-direction:column;gap:2px;align-items:flex-start;">${fmtRawTgt('SL', Number(h.sl || 0), slExec, '#f23645', 'SL Hit')}${fmtRawTgt('TP', Number(h.tp || 0), tpExec, '#089981', 'TP Hit')}</div>`
                                     : `<span style="color:${theme.muted};">—</span>`;
                                 return `
                                     <tr class="tv-bp-hist-row" data-hist-idx="${rIdx}" title="Double-click to jump chart to execution candle">
@@ -2937,6 +2978,27 @@
                     this.renderOrPatch(brokerKey, true);
                 };
             }
+
+            slot.querySelectorAll('.tv-bp-algo-toggle').forEach((btn) => {
+                btn.onclick = async (e) => {
+                    e.stopPropagation();
+                    const accId = btn.getAttribute('data-account');
+                    const curOn = btn.getAttribute('data-enabled') === '1';
+                    if (!window.MT5API || !accId) return;
+                    btn.disabled = true;
+                    btn.textContent = curOn ? 'Disabling…' : 'Enabling…';
+                    try {
+                        const res = await window.MT5API.setAutoTrading(accId, !curOn);
+                        if (ui && typeof ui.logActivity === 'function') {
+                            ui.logActivity('MT5 Algo Trading', `${res && res.trade_allowed ? 'Enabled' : 'Disabled'} on account ${accId}`);
+                        }
+                    } finally {
+                        btn.disabled = false;
+                        this.renderOrPatch('mt5', true);
+                        this.syncBadgesToDock();
+                    }
+                };
+            });
 
             slot.querySelectorAll('.tv-bp-hist-row').forEach((row) => {
                 row.ondblclick = () => {

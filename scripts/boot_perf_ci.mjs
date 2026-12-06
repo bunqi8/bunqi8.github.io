@@ -1055,12 +1055,12 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const nowMs = Date.now();
               const dealsSample = [
                 { ticket: 1, symbol: 'BALANCE', type: 'BALANCE', entry: 'IN', volume: 0, price: 0, profit: 5000, swap: 0, commission: 0, fee: 0, time: nowMs - 86400000 * 3, position_id: 0 },
-                // Exact user scenario: IN $0 + OUT -$11.48 with SL/TP
+                // Exact user scenario: IN $0 + OUT -$11.48 with SL/TP and SL hit
                 { ticket: 10, symbol: 'XAUUSD', type: 'SELL', entry: 'IN', volume: 0.01, price: 3870.23, sl: 3890, tp: 3840, profit: 0, swap: 0, commission: -0.02, fee: 0, time: nowMs - 7200000, broker_offset_sec: 7200, position_id: 501 },
-                { ticket: 11, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 3881.71, sl: 3890, tp: 3840, profit: -11.48, swap: -0.10, commission: -0.02, fee: 0, time: nowMs - 3600000, broker_offset_sec: 7200, position_id: 501 },
-                // Partial exit (0.03 -> 0.01 + 0.02)
+                { ticket: 11, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 3881.71, sl: 3890, tp: 3840, reason: 4, profit: -11.48, swap: -0.10, commission: -0.02, fee: 0, time: nowMs - 3600000, broker_offset_sec: 7200, position_id: 501 },
+                // Partial exit (0.03 -> 0.01 + 0.02) with TP hit
                 { ticket: 12, symbol: 'XAUUSD', type: 'BUY', entry: 'IN', volume: 0.03, price: 4000, profit: 0, swap: 0, commission: -0.30, fee: 0, time: nowMs - 3500000, broker_offset_sec: 7200, position_id: 502 },
-                { ticket: 13, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.01, price: 4010, profit: 10, swap: 0, commission: 0, fee: 0, time: nowMs - 3400000, broker_offset_sec: 7200, comment: '[tp 4025]', position_id: 502 },
+                { ticket: 13, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.01, price: 4010, reason: 5, profit: 10, swap: 0, commission: 0, fee: 0, time: nowMs - 3400000, broker_offset_sec: 7200, comment: '[tp 4025]', position_id: 502 },
                 { ticket: 14, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.02, price: 4020, profit: 40, swap: 0, commission: 0, fee: 0, time: nowMs - 3300000, broker_offset_sec: 7200, position_id: 502 },
                 // Scaled entry (0.01 @ 100 + 0.01 @ 102 -> 0.02 @ 105)
                 { ticket: 15, symbol: 'BTCUSD', type: 'BUY', entry: 'IN', volume: 0.01, price: 100, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 2000000, position_id: 503 },
@@ -1090,8 +1090,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const prevActAcc = api.activeAccountId;
               const prevInsp = bp.inspectedMt5AccountId;
               api.accounts = [
-                { id: 'acc_5ers', broker: 'The5ers', nickname: '5ers 5K', login: 55001, server: 'FivePercent-Demo', connected: true, balance: 5118.38, equity: 5098.38, margin: 0, currency: 'USD', positions: [], orders: [] },
-                { id: 'acc_regular', broker: 'Regular', nickname: 'Regular Demo', login: 99001, server: 'Demo', connected: true, balance: 10000, equity: 10000, margin: 0, currency: 'USD', positions: [], orders: [] },
+                { id: 'acc_5ers', broker: 'The5ers', nickname: '5ers 5K', login: 55001, server: 'FivePercent-Demo', connected: true, is_connected: true, trade_allowed: false, balance: 5118.38, equity: 5098.38, margin: 0, currency: 'USD', positions: [], orders: [] },
+                { id: 'acc_regular', broker: 'Regular', nickname: 'Regular Demo', login: 99001, server: 'Demo', connected: true, is_connected: true, trade_allowed: true, balance: 10000, equity: 10000, margin: 0, currency: 'USD', positions: [], orders: [] },
               ];
               api.activeAccountId = 'acc_regular';
               bp.inspectedMt5AccountId = null;
@@ -1145,7 +1145,29 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               if (histTab) histTab.click();
               const subbarHasPairedBtn = Boolean(document.querySelector('.tv-bp-subbar .tv-bp-hist-mode[data-mode="paired"]'));
               const pairedBodyText = document.querySelector('.tv-bp-body')?.textContent || '';
-              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('SL 3,890') && pairedBodyText.includes('TP 3,840') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('SL 3,890') && pairedBodyText.includes('SL Hit') && pairedBodyText.includes('TP 3,840') && pairedBodyText.includes('TP Hit') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+
+              // Algo OFF badge on MT5 dock tab + one-click enable inside MT5 tab
+              bp.syncBadgesToDock();
+              const mt5TabSubBadgeOff = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-sub')?.textContent || '';
+              const algoBtnBefore = document.querySelector('.tv-bp-algo-toggle');
+              const algoOffShownOk = mt5TabSubBadgeOff.includes('Algo OFF') && Boolean(algoBtnBefore && algoBtnBefore.textContent.includes('Algo OFF'));
+              const origSetAlgo = api.setAutoTrading;
+              api.setAutoTrading = async (id, en) => {
+                const a = api.accounts.find((x) => String(x.id) === String(id));
+                if (a) a.trade_allowed = Boolean(en);
+                return { success: true, trade_allowed: Boolean(en) };
+              };
+              let algoEnableOk = false;
+              try {
+                if (algoBtnBefore) algoBtnBefore.click();
+                await new Promise((r) => setTimeout(r, 40));
+                const mt5TabSubAfter = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-sub')?.textContent || '';
+                const algoBtnAfter = document.querySelector('.tv-bp-algo-toggle');
+                algoEnableOk = algoOffShownOk && !mt5TabSubAfter.includes('Algo OFF') && Boolean(algoBtnAfter && algoBtnAfter.textContent.includes('Algo ON'));
+              } finally {
+                api.setAutoTrading = origSetAlgo;
+              }
 
               const tzLbl1 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
               document.querySelector('.tv-bp-hist-tz')?.click();
@@ -1219,8 +1241,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }

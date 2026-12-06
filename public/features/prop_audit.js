@@ -132,6 +132,19 @@
         return { tp: tp > 0 ? tp : 0, sl: sl > 0 ? sl : 0 };
     }
 
+    function extractDealHitTarget(d) {
+        if (!d) return '';
+        if (d.exit_reason) return String(d.exit_reason).toLowerCase();
+        const r = Number(d.reason);
+        if (r === 5) return 'tp';
+        if (r === 4) return 'sl';
+        if (r === 6) return 'so';
+        const c = String(d.comment || '').toLowerCase();
+        if (c.includes('[tp')) return 'tp';
+        if (c.includes('[sl')) return 'sl';
+        return '';
+    }
+
     function computeAccountHistoryTotals(deals) {
         const list = Array.isArray(deals) ? deals : [];
         let deposit = 0;
@@ -335,6 +348,8 @@
                             close_price: px,
                             tp: invTp || 0,
                             sl: invSl || 0,
+                            hitTarget: extractDealHitTarget(d),
+                            reason: Number(d.reason || 0),
                             gross_profit: Math.round(prof * 100) / 100,
                             swap: Math.round((swp + allocSwp) * 100) / 100,
                             commission: Math.round((comFee + allocCf) * 100) / 100,
@@ -398,6 +413,8 @@
                         close_price: px,
                         tp: invTp || 0,
                         sl: invSl || 0,
+                        hitTarget: extractDealHitTarget(d),
+                        reason: Number(d.reason || 0),
                         gross_profit: Math.round(prof * 100) / 100,
                         swap: Math.round((swp + allocSwp) * 100) / 100,
                         commission: Math.round((comFee + allocCf) * 100) / 100,
@@ -428,6 +445,8 @@
                         close_price: px,
                         tp: legTargets.tp || 0,
                         sl: legTargets.sl || 0,
+                        hitTarget: extractDealHitTarget(d),
+                        reason: Number(d.reason || 0),
                         gross_profit: Math.round(prof * 100) / 100,
                         swap: Math.round(swp * 100) / 100,
                         commission: Math.round(comFee * 100) / 100,
@@ -524,6 +543,8 @@
                     close_price: px,
                     tp: fTp,
                     sl: fSl,
+                    hitTarget: extractDealHitTarget(d),
+                    reason: Number(d.reason || 0),
                     gross_profit: Math.round(prof * 100) / 100,
                     swap: Math.round((swp + allocSwp) * 100) / 100,
                     commission: Math.round((comFee + allocCf) * 100) / 100,
