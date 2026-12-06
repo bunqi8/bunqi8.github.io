@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,minimum-scale=1.0,user-scalable=no,viewport-fit=cover">
     <title>Ultimate TradingView Frontend</title>
     <script>
-        // Force HTTPS upgrade in browser
         if (location.protocol === 'http:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
             location.replace('https:' + location.href.substring(location.protocol.length));
         }
@@ -18,7 +17,6 @@
         body.st-resizing #tv_chart_container { transition: none !important; }
     </style>
     <script>
-        // Targeted suppression for high-frequency TradingView internal tick spam
         (function() {
             function patchTarget(win) {
                 if (!win || !win.console || win.__tv_tick_spam_filter_installed) return;
@@ -27,12 +25,7 @@
                     const _origLog = win.console.log;
                     const _origInfo = win.console.info;
                     const _origDebug = win.console.debug;
-                    const SPAM_PATTERNS = [
-                        /Last bar update:/i,
-                        /Event\s+["']?onTick["']?/i,
-                        /New bar arrived:/i
-                    ];
-
+                    const SPAM_PATTERNS = [/Last bar update:/i, /Event\s+["']?onTick["']?/i, /New bar arrived:/i];
                     function isSpam(args) {
                         if (!args || !args.length) return false;
                         for (let i = 0; i < args.length; i++) {
@@ -45,24 +38,12 @@
                         }
                         return false;
                     }
-
-                    win.console.log = function(...args) {
-                        if (isSpam(args)) return;
-                        return _origLog.apply(win.console, args);
-                    };
-                    win.console.info = function(...args) {
-                        if (isSpam(args)) return;
-                        return _origInfo.apply(win.console, args);
-                    };
-                    win.console.debug = function(...args) {
-                        if (isSpam(args)) return;
-                        return _origDebug.apply(win.console, args);
-                    };
+                    win.console.log = function(...args) { return isSpam(args) ? undefined : _origLog.apply(win.console, args); };
+                    win.console.info = function(...args) { return isSpam(args) ? undefined : _origInfo.apply(win.console, args); };
+                    win.console.debug = function(...args) { return isSpam(args) ? undefined : _origDebug.apply(win.console, args); };
                 } catch (_) {}
             }
-
             patchTarget(window);
-
             try {
                 const obs = new MutationObserver((mutations) => {
                     for (const m of mutations) {
@@ -78,63 +59,24 @@
                         }
                     }
                 });
-                if (document.documentElement) {
-                    obs.observe(document.documentElement, { childList: true, subtree: true });
-                }
+                if (document.documentElement) obs.observe(document.documentElement, { childList: true, subtree: true });
             } catch (_) {}
-
             setInterval(() => {
                 try {
-                    const iframes = document.querySelectorAll('iframe');
-                    iframes.forEach(iframe => {
+                    document.querySelectorAll('iframe').forEach(iframe => {
                         if (iframe.contentWindow) patchTarget(iframe.contentWindow);
                     });
                 } catch (_) {}
             }, 1000);
         })();
     </script>
-    <!-- Blackbox Flight Recorder & Crash Forensics Engine (Continuous Telemetry & Hourly Auto-Download) -->
-    <script src="flight_recorder.js?v=20261206mob11"></script>
-
-    <!-- Load the lightly obfuscated core engine -->
+    <script>
+        window.TV_CHART_ENGINE_PATH = 'chart_engine/';
+        window.TV_APP_BASE = 'https://bunqi8.github.io/tv-app/';
+        window.TV_APP_REPO = 'bunqi8/tv-app';
+    </script>
     <script src="chart_engine/core.standalone.js?v=20261022log3"></script>
-    <script type="module" src="duckdb-init.js?v=20261007a"></script>
-    <script src="dataset_timing.js?v=20261207mob15"></script>
-    <script src="bar_limit_ui.js?v=20261023tvbtn5"></script>
-    <script src="mt5_parquet.js?v=20261205hfdisabled1"></script>
-    <script src="datafeed.js?v=20261206mob8"></script>
-    <script src="cache.js?v=20261129mcxfix1"></script>
-    <script type="module" src="options_chain.js?v=20261129mcxfix2"></script>
-    <script src="preseeded_indicators.js?v=20261021a"></script>
-    <script src="script_repo_manager.js?v=20261205ghpat1"></script>
-    <script src="custom_indicators.js?v=20261021b"></script>
-    <script src="custom_indicators_ui.js?v=20261207mob15"></script>
-    <script src="strategy_engine.js?v=20261125exec1"></script>
-    <script src="strategy_tester_ui.js?v=20261207mob15"></script>
-    
-    <!-- Monaco Editor Loader -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs/loader.min.js"></script>
-
-    <script src="fyers_api.js?v=20261206mob11"></script>
-    <script src="fyers_ui.js?v=20261021zb"></script>
-
-    <!-- MetaTrader 5 (MT5) Cloud Bridge & Multi-Account Fleet -->
-    <script src="mt5_api.js?v=20261206insp1"></script>
-    <script src="mt5_ui.js?v=20261207mob15"></script>
-    <script src="build_status.js?v=20261207mob15"></script>
-
-    <!-- Paper Trading Engine (Simulation Broker for All Markets) -->
-    <script src="paper_trading.js?v=20261205exactlimit1"></script>
-
-    <!-- Broker-Agnostic Interactive On-Chart Trading Suite -->
-    <script src="trade_manager.js?v=20261205orders1"></script>
-    <script src="fleet_mirror.js?v=20261205dock32"></script>
-    <script src="trade_ui.js?v=20261207mob18"></script>
-
-    <!-- TradingView-Style Multi-Watchlist Suite -->
-    <script src="watchlist_ui.js?v=20261125exec1"></script>
-
-    <script src="main.js?v=20261207mob20"></script>
+    <script src="https://bunqi8.github.io/tv-app/app_loader.js"></script>
 </head>
 <body>
     <div id="tv_chart_container"></div>
