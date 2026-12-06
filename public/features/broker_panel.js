@@ -92,6 +92,7 @@
             this._pendingRefreshRaf = null;
             this._inspectQuoteTimer = null;
             this._inspectQuoteInFlight = false;
+            this.mobileDetailsOpen = false;
 
             this.injectStyles();
             this.bindLiveListeners();
@@ -414,6 +415,162 @@
                     font-variant-numeric: tabular-nums;
                     outline: none;
                     box-sizing: border-box;
+                }
+                .tv-bp-hdr-bar {
+                    display: contents;
+                }
+                .tv-bp-mob-kpis-btn {
+                    display: none;
+                }
+                @media (max-width: 720px) {
+                    .tv-bp-header {
+                        padding: 4px 8px;
+                        gap: 4px;
+                    }
+                    .tv-bp-hdr-bar {
+                        display: flex;
+                        align-items: center;
+                        gap: 5px;
+                        width: 100%;
+                        flex-wrap: nowrap;
+                        overflow-x: auto;
+                        scrollbar-width: none;
+                        -webkit-overflow-scrolling: touch;
+                        order: 1;
+                    }
+                    .tv-bp-hdr-bar::-webkit-scrollbar { display: none; }
+                    .tv-bp-acc-group {
+                        flex-wrap: nowrap;
+                        gap: 4px;
+                        flex-shrink: 0;
+                    }
+                    .tv-bp-select-wrap {
+                        height: 25px;
+                        padding: 0 6px;
+                    }
+                    .tv-bp-select {
+                        max-width: 118px;
+                        font-size: 11px;
+                    }
+                    .tv-bp-btn {
+                        height: 24px;
+                        padding: 0 7px;
+                        font-size: 10.5px;
+                    }
+                    .tv-bp-mob-hide {
+                        display: none !important;
+                    }
+                    .tv-bp-mob-kpis-btn {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 4px;
+                        flex-shrink: 0;
+                    }
+                    .tv-bp-kpis {
+                        order: 2;
+                        display: none;
+                        width: 100%;
+                        flex-wrap: nowrap;
+                        overflow-x: auto;
+                        gap: 10px;
+                        padding: 3px 2px 1px;
+                        scrollbar-width: none;
+                        -webkit-overflow-scrolling: touch;
+                    }
+                    .tv-bp-kpis::-webkit-scrollbar { display: none; }
+                    .tv-bp-kpis.tv-bp-kpis-mob-open {
+                        display: flex;
+                    }
+                    .tv-bp-kpi {
+                        flex-shrink: 0;
+                    }
+                    .tv-bp-kpi-lbl {
+                        font-size: 9px;
+                    }
+                    .tv-bp-kpi-val {
+                        font-size: 11px;
+                    }
+                    .tv-bp-prop-guard {
+                        padding: 2px 8px !important;
+                        min-height: 24px !important;
+                        gap: 6px !important;
+                    }
+                    .tv-bp-subbar {
+                        padding: 3px 8px;
+                        gap: 6px;
+                    }
+                    .tv-bp-subtab {
+                        padding: 3px 8px;
+                        font-size: 10.5px;
+                    }
+                    .tv-bp-filter-sym {
+                        width: 78px !important;
+                        height: 22px !important;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards,
+                    .tv-bp-table.tv-bp-mob-cards tbody {
+                        display: block;
+                        width: 100%;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards thead {
+                        display: none;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr {
+                        display: flex;
+                        flex-wrap: wrap;
+                        align-items: center;
+                        gap: 3px 6px;
+                        padding: 7px 8px;
+                        width: 100%;
+                        box-sizing: border-box;
+                        border-bottom: 1px solid rgba(100, 116, 139, 0.20);
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr::after {
+                        content: '';
+                        flex-basis: 100%;
+                        height: 0;
+                        order: 9;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody td {
+                        border-bottom: none !important;
+                        padding: 0 !important;
+                        white-space: nowrap;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(1) { order: 1; font-size: 11.5px; max-width: 142px; overflow: hidden; text-overflow: ellipsis; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(1) span { font-size: 10px !important; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(2) { order: 2; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(2) .tv-bp-pill { font-size: 9.5px; padding: 1px 5px; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(3) { order: 3; font-size: 10.5px; opacity: 0.85; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(3)::before { content: '×'; opacity: 0.65; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(8) { order: 4; margin-left: auto; font-size: 12px; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(9) { order: 5; }
+                    .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(7) { order: 4; margin-left: auto; }
+                    .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(7) .tv-bp-pill { font-size: 9.5px; padding: 1px 5px; }
+                    .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(8) { order: 5; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(4) { order: 10; font-size: 11px; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(4)::before { content: 'Ent '; opacity: 0.6; }
+                    .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(4)::before { content: 'Px '; opacity: 0.6; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5) { order: 11; font-size: 11px; color: #089981; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5)::before { content: 'TP '; opacity: 0.65; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6) { order: 12; font-size: 11px; color: #d97706; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6)::before { content: 'SL '; opacity: 0.65; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7) { order: 13; font-size: 11px; margin-left: auto; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7)::before { content: 'Now '; opacity: 0.6; }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td::before {
+                        display: none !important;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(3),
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(4),
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(5),
+                    .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(6) {
+                        flex: 1 1 100%;
+                        white-space: normal;
+                    }
+                    .tv-bp-icon-btn {
+                        width: 26px;
+                        height: 26px;
+                        font-size: 13.5px;
+                    }
                 }
             `;
             document.head.appendChild(style);
@@ -1263,10 +1420,12 @@
         patchLiveNumbers(brokerKey, slot, snap, activeSub) {
             const theme = this.getTheme();
             const setText = (selector, text, color = null) => {
-                const el = slot.querySelector(selector);
-                if (!el) return;
-                if (el.textContent !== text) el.textContent = text;
-                if (color) el.style.color = color;
+                const els = slot.querySelectorAll(selector);
+                if (!els || !els.length) return;
+                els.forEach((el) => {
+                    if (el.textContent !== text) el.textContent = text;
+                    if (color) el.style.color = color;
+                });
             };
 
             const pnlColor = snap.unrealizedPnl > 0.004 ? '#089981' : (snap.unrealizedPnl < -0.004 ? '#f23645' : theme.text);
@@ -1412,18 +1571,31 @@
 
             return `
                 <div class="tv-bp-header" style="background:${theme.bg};border-bottom:1px solid ${theme.border};">
-                    <div class="tv-bp-acc-group">
-                        <div class="tv-bp-select-wrap" style="background:${theme.subBg};border-color:${snap.isInspectingOther ? theme.accent : theme.border};">
-                            <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
-                            ${snap.accounts.length > 0
-                                ? `<select class="tv-bp-select" style="color:${theme.text};">${accOptions}</select>`
-                                : `<span style="font-size:11.5px;color:${theme.muted};">No ${escHtml(brokerKey.toUpperCase())} account connected</span>`}
+                    <div class="tv-bp-hdr-bar">
+                        <div class="tv-bp-acc-group">
+                            <div class="tv-bp-select-wrap" style="background:${theme.subBg};border-color:${snap.isInspectingOther ? theme.accent : theme.border};">
+                                <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
+                                ${snap.accounts.length > 0
+                                    ? `<select class="tv-bp-select" style="color:${theme.text};">${accOptions}</select>`
+                                    : `<span style="font-size:11.5px;color:${theme.muted};">No ${escHtml(brokerKey.toUpperCase())} account connected</span>`}
+                            </div>
+                            ${snap.isInspectingOther ? `
+                                <span class="tv-bp-pill" style="background:rgba(41,98,255,0.12);color:${theme.accent};">Inspecting</span>
+                                <button type="button" class="tv-bp-btn tv-bp-back-active" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">↩ Back<span class="tv-bp-mob-hide"> to Active</span></button>
+                                <button type="button" class="tv-bp-btn tv-bp-set-active" style="background:${theme.accent};color:#fff;">★ Set<span class="tv-bp-mob-hide"> Chart</span> Active</button>
+                            ` : (tAcc && brokerKey === 'mt5' ? `<span class="tv-bp-pill tv-bp-mob-hide" style="background:rgba(8,153,129,0.12);color:#089981;">Active Chart Account</span>` : '')}
                         </div>
-                        ${snap.isInspectingOther ? `
-                            <span class="tv-bp-pill" style="background:rgba(41,98,255,0.12);color:${theme.accent};">Inspecting</span>
-                            <button type="button" class="tv-bp-btn tv-bp-back-active" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">↩ Back to Active</button>
-                            <button type="button" class="tv-bp-btn tv-bp-set-active" style="background:${theme.accent};color:#fff;">★ Set Chart Active</button>
-                        ` : (tAcc && brokerKey === 'mt5' ? `<span class="tv-bp-pill" style="background:rgba(8,153,129,0.12);color:#089981;">Active Chart Account</span>` : '')}
+
+                        <div class="tv-bp-acc-group">
+                            ${brokerKey !== 'fyers' ? `
+                                <button type="button" class="tv-bp-btn tv-bp-mob-kpis-btn" title="Show / Hide full account details" style="background:${this.mobileDetailsOpen ? 'rgba(41,98,255,0.12)' : theme.pillBg};color:${this.mobileDetailsOpen ? theme.accent : theme.text};border-color:${this.mobileDetailsOpen ? 'rgba(41,98,255,0.4)' : theme.border};">
+                                    <span>Eq <strong data-live="equity">${snap.currencySym}${fmtNum(snap.equity)}</strong></span>
+                                    <span data-live="upnl" style="color:${pnlColor};font-weight:700;">${fmtSignedMoney(snap.unrealizedPnl, snap.currencySym)}</span>
+                                    <span>${this.mobileDetailsOpen ? '▴' : '▾'}</span>
+                                </button>
+                            ` : ''}
+                            ${controlsRight}
+                        </div>
                     </div>
 
                     ${brokerKey !== 'fyers' ? (() => {
@@ -1435,7 +1607,7 @@
                         const htComCol = ht && ht.hasHistory ? (ht.commission < 0 ? '#f23645' : theme.text) : theme.muted;
                         const htTip = ht && ht.hasHistory ? `Gross: ${fmtSignedMoney(ht.grossProfit, snap.currencySym)} | Swap: ${fmtSignedMoney(ht.swap, snap.currencySym)} | Comm: ${fmtSignedMoney(ht.commission, snap.currencySym)}` : 'Sync history to populate';
                         return `
-                        <div class="tv-bp-kpis">
+                        <div class="tv-bp-kpis${this.mobileDetailsOpen ? ' tv-bp-kpis-mob-open' : ''}">
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Balance</span><span class="tv-bp-kpi-val" data-live="balance">${snap.currencySym}${fmtNum(snap.balance)}</span></div>
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Equity</span><span class="tv-bp-kpi-val" data-live="equity">${snap.currencySym}${fmtNum(snap.equity)}</span></div>
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Unrealized PnL</span><span class="tv-bp-kpi-val" data-live="upnl" style="color:${pnlColor};">${fmtSignedMoney(snap.unrealizedPnl, snap.currencySym)}</span></div>
@@ -1451,8 +1623,6 @@
                         </div>
                     `;
                     })() : ''}
-
-                    <div class="tv-bp-acc-group">${controlsRight}</div>
                 </div>
                 ${this.renderPropGuardStripHtml(brokerKey, snap, theme)}
             `;
@@ -1682,7 +1852,7 @@
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
                 return `
-                    <table class="tv-bp-table">
+                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-pos">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Entry</th><th style="${thStyle}">TP</th><th style="${thStyle}">SL / Dyn SL</th><th style="${thStyle}">Live Price</th><th style="${thStyle}">Unrealized PnL</th><th style="${thStyle}text-align:center;">Actions</th>
                         </tr></thead>
@@ -1773,7 +1943,7 @@
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
                 return `
-                    <table class="tv-bp-table">
+                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-ord">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Type</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Price</th><th style="${thStyle}">TP</th><th style="${thStyle}">SL / Dyn SL</th><th style="${thStyle}">Status</th><th style="${thStyle}text-align:center;">Actions</th>
                         </tr></thead>
@@ -3244,6 +3414,14 @@
             if (clrHlBtn) {
                 clrHlBtn.onclick = () => {
                     this.clearHistoryChartHighlight();
+                    this.renderOrPatch(brokerKey, true);
+                };
+            }
+
+            const mobKpiBtn = slot.querySelector('.tv-bp-mob-kpis-btn');
+            if (mobKpiBtn) {
+                mobKpiBtn.onclick = () => {
+                    this.mobileDetailsOpen = !this.mobileDetailsOpen;
                     this.renderOrPatch(brokerKey, true);
                 };
             }

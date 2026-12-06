@@ -1599,7 +1599,34 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   ui._draggingTargetTicket = null;
                   touchDragOk = Boolean(s1 && m1 && blockedScroll && e1 && unblockedAfter && queuedPatch && Number(queuedPatch.tp) === 90500 && s2 && m2 && e2 && draftCommittedPx === 86200);
                 } catch (_) {}
-                smartTapTouchOk = smartTapTouchOk && compactConfirmOk && touchDragOk;
+                // Verify mobile dock resizer touch-action & responsive card/summary toggle hooks
+                let mobileDockResizerOk = false;
+                try {
+                  dock.openTab('mt5');
+                  const resEl = document.getElementById('tv-dock-resizer');
+                  const taNone = Boolean(resEl && getComputedStyle(resEl).touchAction === 'none');
+                  const h0 = dock.height;
+                  const fakeTouch = (y) => ({ identifier: 99, clientY: y, pageY: y, target: resEl });
+                  if (resEl && typeof TouchEvent === 'function') {
+                    resEl.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: [fakeTouch(500)], touches: [fakeTouch(500)] }));
+                    window.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, changedTouches: [fakeTouch(420)], touches: [fakeTouch(420)] }));
+                    window.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [fakeTouch(420)], touches: [] }));
+                  }
+                  const grewHeight = dock.height >= h0 + 60;
+                  dock.height = h0;
+                  dock.syncLayout();
+                  bp.subTabs.mt5 = 'positions';
+                  bp.renderOrPatch('mt5', true);
+                  const hasMobPosCards = Boolean(document.querySelector('.tv-bp-mob-cards.tv-bp-mob-pos'));
+                  const kpiBtn = document.querySelector('.tv-bp-mob-kpis-btn');
+                  const defCollapsed = bp.mobileDetailsOpen === false;
+                  if (kpiBtn) kpiBtn.click();
+                  const expandedMobKpi = bp.mobileDetailsOpen === true && Boolean(document.querySelector('.tv-bp-kpis.tv-bp-kpis-mob-open'));
+                  bp.mobileDetailsOpen = false;
+                  bp.renderOrPatch('mt5', true);
+                  mobileDockResizerOk = taNone && grewHeight && hasMobPosCards && defCollapsed && expandedMobKpi;
+                } catch (_) {}
+                smartTapTouchOk = smartTapTouchOk && compactConfirmOk && touchDragOk && mobileDockResizerOk;
               } catch (_) {}
 
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }

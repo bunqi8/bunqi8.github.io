@@ -134,13 +134,16 @@
                 }
                 #tv-dock-resizer {
                     position: absolute;
-                    top: -3px;
+                    top: -4px;
                     left: 0;
                     right: 0;
-                    height: 7px;
+                    height: 9px;
                     cursor: ns-resize;
-                    z-index: 30;
+                    z-index: 40;
                     display: none;
+                    touch-action: none;
+                    user-select: none;
+                    -webkit-user-select: none;
                 }
                 #tv-bottom-dock.dock-open:not(.dock-fullscreen) #tv-dock-resizer {
                     display: block;
@@ -148,6 +151,28 @@
                 #tv-dock-resizer:hover,
                 #tv-dock-resizer.active {
                     background: linear-gradient(to bottom, transparent 2px, #2962ff 3px, #2962ff 5px, transparent 5px);
+                }
+                @media (max-width: 720px), (pointer: coarse) {
+                    #tv-dock-resizer {
+                        top: -12px;
+                        height: 20px;
+                    }
+                    #tv-dock-resizer::after {
+                        content: '';
+                        position: absolute;
+                        left: 50%;
+                        top: 9px;
+                        transform: translateX(-50%);
+                        width: 40px;
+                        height: 4px;
+                        border-radius: 99px;
+                        background: rgba(100, 116, 139, 0.45);
+                        pointer-events: none;
+                    }
+                    #tv-dock-resizer.active::after {
+                        background: #2962ff;
+                        width: 56px;
+                    }
                 }
                 #tv-dock-strip {
                     flex: 0 0 ${STRIP_HEIGHT}px;
@@ -357,6 +382,10 @@
                 }
                 @media (max-width: 720px) {
                     #tv-dock-status-slot { display: none !important; }
+                    #tv-dock-strip { padding: 0 4px; gap: 4px; }
+                    .tv-dock-tab-btn { padding: 0 7px; gap: 4px; font-size: 11px; }
+                    .tv-dock-tab-live { min-width: 0; max-width: 128px; padding-left: 5px; font-size: 10.5px; }
+                    .tv-dock-win-btn { width: 26px; height: 26px; }
                 }
             `;
             document.head.appendChild(style);
@@ -986,43 +1015,106 @@
             const handle = this.root.querySelector('#tv-dock-resizer');
             if (!handle) return;
             let dragging = false;
+            let activePointerId = null;
+            let activeTouchId = null;
             let startY = 0;
             let startH = 0;
 
-            handle.addEventListener('pointerdown', (e) => {
+            const beginDrag = (clientY, pointerId = null, touchId = null) => {
                 if (!this.isOpen || this.isFullscreen) return;
                 dragging = true;
-                startY = e.clientY;
+                activePointerId = pointerId;
+                activeTouchId = touchId;
+                startY = Number(clientY) || 0;
                 startH = this.height || 310;
                 handle.classList.add('active');
                 document.body.classList.add('st-resizing', 'st-resizing-ns');
                 document.querySelectorAll('iframe').forEach((f) => { f.style.pointerEvents = 'none'; });
-                try { handle.setPointerCapture(e.pointerId); } catch (_) {}
-                e.preventDefault();
-            });
+            };
 
-            const onMove = (e) => {
-                if (!dragging) return;
-                const maxH = Math.floor(window.innerHeight * 0.85);
-                this.height = Math.max(MIN_HEIGHT, Math.min(maxH, startH + (startY - e.clientY)));
+            const applyDragY = (clientY) => {
+                if (!dragging || !Number.isFinite(clientY)) return;
+                const minH = (window.innerWidth || 1200) <= 720 ? 150 : MIN_HEIGHT;
+                const maxH = Math.floor(window.innerHeight * 0.88);
+                this.height = Math.max(minH, Math.min(maxH, startH + (startY - clientY)));
                 this.syncLayout();
             };
 
-            const onUp = (e) => {
+            const endDrag = () => {
                 if (!dragging) return;
                 dragging = false;
+                if (activePointerId !== null) {
+                    try { handle.releasePointerCapture(activePointerId); } catch (_) {}
+                }
+                activePointerId = null;
+                activeTouchId = null;
                 handle.classList.remove('active');
                 document.body.classList.remove('st-resizing', 'st-resizing-ns');
                 document.querySelectorAll('iframe').forEach((f) => { f.style.pointerEvents = ''; });
-                try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
                 this.saveState();
                 window.dispatchEvent(new Event('resize'));
             };
 
-            handle.addEventListener('pointermove', onMove);
-            handle.addEventListener('pointerup', onUp);
-            handle.addEventListener('pointercancel', onUp);
-            window.addEventListener('pointerup', onUp);
+            handle.addEventListener('pointerdown', (e) => {
+                if (!this.isOpen || this.isFullscreen) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.pointerType === 'touch') return; // handled by non-passive touchstart below for iOS/Android stability
+                beginDrag(e.clientY, e.pointerId, null);
+                try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+                e.preventDefault();
+                e.stopPropagation();
+            });
+
+            window.addEventListener('pointermove', (e) => {
+                if (!dragging || activeTouchId !== null) return;
+                if (activePointerId !== null && e.pointerId !== activePointerId) return;
+                applyDragY(e.clientY);
+            }, { passive: false });
+
+            window.addEventListener('pointerup', (e) => {
+                if (!dragging || activeTouchId !== null) return;
+                if (activePointerId !== null && e.pointerId !== activePointerId) return;
+                endDrag();
+            });
+
+            window.addEventListener('pointercancel', (e) => {
+                if (!dragging || activeTouchId !== null) return;
+                if (activePointerId !== null && e.pointerId !== activePointerId) return;
+                endDrag();
+            });
+
+            handle.addEventListener('touchstart', (e) => {
+                if (!this.isOpen || this.isFullscreen) return;
+                const t = e.changedTouches && e.changedTouches[0];
+                if (!t) return;
+                beginDrag(t.clientY, null, t.identifier);
+                try { e.preventDefault(); e.stopPropagation(); } catch (_) {}
+            }, { passive: false });
+
+            window.addEventListener('touchmove', (e) => {
+                if (!dragging || activeTouchId === null) return;
+                const list = e.touches || e.changedTouches || [];
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].identifier === activeTouchId) {
+                        applyDragY(list[i].clientY);
+                        try { e.preventDefault(); e.stopPropagation(); } catch (_) {}
+                        return;
+                    }
+                }
+            }, { passive: false, capture: true });
+
+            const onTouchEnd = (e) => {
+                if (!dragging || activeTouchId === null) return;
+                const list = e.changedTouches || [];
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].identifier === activeTouchId) {
+                        endDrag();
+                        return;
+                    }
+                }
+            };
+            window.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
+            window.addEventListener('touchcancel', onTouchEnd, { passive: true, capture: true });
             handle.addEventListener('dblclick', () => this.toggleOpen());
         }
 
