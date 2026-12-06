@@ -1391,6 +1391,7 @@
                     display: inline-flex !important;
                     flex-direction: row !important;
                     align-items: stretch !important;
+                    pointer-events: auto !important;
                     border-radius: 8px !important;
                     border: 1px solid rgba(19, 23, 34, 0.09) !important;
                     background: rgba(255, 255, 255, 0.16) !important;
@@ -1890,9 +1891,12 @@
             }
 
             widget.style.cssText = `
-                display: flex !important;
+                display: inline-flex !important;
                 flex-direction: row !important;
                 align-items: center !important;
+                align-self: flex-start !important;
+                width: fit-content !important;
+                max-width: fit-content !important;
                 position: relative !important;
                 user-select: none !important;
                 -webkit-user-select: none !important;
@@ -1900,7 +1904,7 @@
                 margin-top: 4px !important;
                 margin-bottom: 4px !important;
                 padding: 0 !important;
-                pointer-events: auto !important;
+                pointer-events: none !important;
                 z-index: 20 !important;
             `;
 

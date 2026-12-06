@@ -307,6 +307,25 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               ui._hoveredOrderTicket = prevHoverTkt;
               ui._posDragSession = null;
             } catch (_) {}
+            // Verify #tv-native-onchart-trade-widget wrapper never blocks chart canvas mouse hover/clicks next to Buy/Sell card
+            let legendCanvasPassthroughOk = false;
+            try {
+              const iDoc = document.querySelector('#tv_chart_container iframe')?.contentDocument;
+              const nw = iDoc && iDoc.getElementById('tv-native-onchart-trade-widget');
+              const card = nw && nw.querySelector('.tv-dock-card');
+              const buyBtn = nw && nw.querySelector('#tv-native-btn-ask-buy, #tv-native-btn-buy');
+              if (iDoc && nw && card && buyBtn) {
+                const nwR = nw.getBoundingClientRect();
+                const cardR = card.getBoundingClientRect();
+                const btnR = buyBtn.getBoundingClientRect();
+                const hitBtn = iDoc.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+                const hitAside = iDoc.elementFromPoint(cardR.right + 140, nwR.top + nwR.height / 2);
+                legendCanvasPassthroughOk = getComputedStyle(nw).pointerEvents === 'none'
+                  && nwR.width <= (cardR.width + 16)
+                  && Boolean(hitBtn && (hitBtn === buyBtn || buyBtn.contains(hitBtn)))
+                  && Boolean(hitAside && hitAside.tagName === 'CANVAS');
+              }
+            } catch (_) {}
             let pendLeftOk = true;
             if (window.PaperTrading && typeof window.PaperTrading.placeOrder === 'function') {
               const pRes = window.PaperTrading.placeOrder({ symbol: 'DERIV:BTCUSD', type: 'BUY', orderType: 'limit', lots: 0.1, price: 85000, tp: 91000, sl: 81000 });
@@ -946,8 +965,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               }
             } catch (err) { draftDebug = { err: String(err && err.message || err) }; }
             if (!draftUxOk) console.log('[CI draftDebug]', JSON.stringify(draftDebug));
-            hoverFocused = hoveredIn && hoveredOut && posLineOk && overlapCloseClickOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('+$12.50') && !hovTxt.includes('BUY') && hovSlTxt.includes('SL') && !hovSlTxt.includes('Hid') && minQty === '+0.1' && minSellQty === '-0.1';
-            inlineDbg = { hoveredIn, hoveredOut, posLineOk, overlapCloseClickOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
+            hoverFocused = hoveredIn && hoveredOut && posLineOk && overlapCloseClickOk && legendCanvasPassthroughOk && pendLeftOk && hoverScaleOk && draftUxOk && minTxt === '+$12.50' && !minTpTxt.includes('TP') && !minSlTxt.includes('SL') && hovTxt.includes('+$12.50') && !hovTxt.includes('BUY') && hovSlTxt.includes('SL') && !hovSlTxt.includes('Hid') && minQty === '+0.1' && minSellQty === '-0.1';
+            inlineDbg = { hoveredIn, hoveredOut, posLineOk, overlapCloseClickOk, legendCanvasPassthroughOk, pendLeftOk, hoverScaleOk, draftUxOk, draftDebug };
           }
           const closeBtn = document.querySelector('[data-confirm-key^="pos:"]');
           if (closeBtn) closeBtn.click();
