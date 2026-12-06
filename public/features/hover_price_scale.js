@@ -1445,6 +1445,130 @@
         }
     }
 
+    function positionCompactConfirmBar(ui, bar, actionsEl, coords, hasActions) {
+        try {
+            if (!bar) return false;
+            if (!document.getElementById('tv-confirm-mobile-styles') && document.head) {
+                const st = document.createElement('style');
+                st.id = 'tv-confirm-mobile-styles';
+                st.textContent = `
+                    #tv-target-confirm-bar.tv-confirm-compact {
+                        flex-wrap: wrap !important;
+                        white-space: normal !important;
+                        height: auto !important;
+                        min-height: 30px !important;
+                        padding: 6px 8px !important;
+                        gap: 6px 5px !important;
+                        overflow: visible !important;
+                        align-content: flex-start !important;
+                    }
+                    #tv-target-confirm-bar.tv-confirm-compact input {
+                        height: 25px !important;
+                        font-size: 12px !important;
+                        min-width: 62px !important;
+                    }
+                    #tv-target-confirm-bar.tv-confirm-compact button {
+                        height: 25px !important;
+                        font-size: 11px !important;
+                        touch-action: manipulation;
+                    }
+                    #tv-target-confirm-actions.tv-confirm-compact {
+                        height: 32px !important;
+                        padding: 0 !important;
+                        justify-content: space-between !important;
+                        overflow: hidden !important;
+                    }
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-apply {
+                        flex: 1 1 auto !important;
+                        height: 100% !important;
+                        font-size: 11.5px !important;
+                        padding: 0 12px !important;
+                    }
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-cancel,
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-edit,
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-reject-unlink {
+                        height: 100% !important;
+                        padding: 0 12px !important;
+                        touch-action: manipulation;
+                    }
+                `;
+                document.head.appendChild(st);
+            }
+
+            const vw = window.innerWidth || 1200;
+            const vh = window.innerHeight || 800;
+            bar.classList.remove('tv-confirm-compact');
+            if (actionsEl) actionsEl.classList.remove('tv-confirm-compact');
+            bar.style.width = '';
+            if (actionsEl) actionsEl.style.width = '';
+
+            const rawBarRect = typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect() : null;
+            const rawBarW = (rawBarRect && rawBarRect.width > 0) ? rawBarRect.width : 170;
+            const rawActRect = (hasActions && typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
+            const rawActW = (hasActions && rawActRect && rawActRect.width > 0) ? rawActRect.width : (hasActions ? 60 : 0);
+            if (!(vw <= 680 || (rawBarW + rawActW + 20 > vw))) {
+                return false;
+            }
+
+            const isDarkPos = Boolean(ui && ui.getTheme && ui.getTheme().isDark);
+            const hairC = isDarkPos ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.10)';
+            const borderC = (bar.dataset && bar.dataset.borderColor) ? bar.dataset.borderColor : '#d1d4dc';
+            const actBorderC = (actionsEl && actionsEl.dataset && actionsEl.dataset.borderColor) ? actionsEl.dataset.borderColor : borderC;
+            const cardW = Math.max(240, Math.min(vw - 16, 460));
+            const startLeft = Math.max(8, Math.round((vw - cardW) / 2));
+
+            bar.classList.add('tv-confirm-compact');
+            bar.style.width = `${cardW}px`;
+            bar.style.maxWidth = `${cardW}px`;
+            bar.style.left = `${startLeft}px`;
+            bar.style.transform = 'none';
+            bar.style.bottom = 'auto';
+            bar.style.flexDirection = 'row';
+            bar.style.borderRadius = hasActions ? '10px 10px 0px 0px' : '10px';
+            bar.style.borderLeft = `1px solid ${borderC}`;
+            bar.style.borderRight = `1px solid ${borderC}`;
+            bar.style.borderBottom = hasActions ? 'none' : `1px solid ${borderC}`;
+
+            if (hasActions) {
+                actionsEl.classList.add('tv-confirm-compact');
+                actionsEl.style.width = `${cardW}px`;
+                actionsEl.style.maxWidth = `${cardW}px`;
+                actionsEl.style.left = `${startLeft}px`;
+                actionsEl.style.transform = 'none';
+                actionsEl.style.bottom = 'auto';
+                actionsEl.style.flexDirection = 'row-reverse';
+                actionsEl.style.borderRadius = '0px 0px 10px 10px';
+                actionsEl.style.borderLeft = `1px solid ${actBorderC}`;
+                actionsEl.style.borderRight = `1px solid ${actBorderC}`;
+                actionsEl.style.borderTop = `1px solid ${hairC}`;
+            }
+
+            const barH = Math.ceil((typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect().height : 0) || 40);
+            const actH = hasActions ? 32 : 0;
+            const totalH = barH + actH;
+            const dockEl = window.TVBottomDock && window.TVBottomDock.root;
+            const dockH = (dockEl && typeof dockEl.getBoundingClientRect === 'function') ? Math.round(dockEl.getBoundingClientRect().height) : 36;
+            const minTop = (coords && Number.isFinite(coords.minTop)) ? coords.minTop : 46;
+            const maxBottom = Math.max(minTop + totalH, vh - Math.max(36, dockH) - 8);
+            let topPos = maxBottom - totalH;
+            if (coords && Number.isFinite(coords.boxBottom) && Number.isFinite(coords.boxTop)) {
+                if (coords.boxBottom + 8 + totalH <= maxBottom) {
+                    topPos = Math.round(coords.boxBottom + 8);
+                } else if (coords.boxTop - 8 - totalH >= minTop) {
+                    topPos = Math.round(coords.boxTop - 8 - totalH);
+                }
+            }
+            topPos = Math.max(minTop, Math.min(maxBottom - totalH, Math.round(topPos)));
+            bar.style.top = `${topPos}px`;
+            if (hasActions) {
+                actionsEl.style.top = `${topPos + barH - 1}px`;
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     window.TVHoverPriceScale = {
         sync,
         cancel,
@@ -1461,5 +1585,6 @@
         isCardHoveredForClose,
         collectOrderScalePrices,
         handleChartTouchTap,
+        positionCompactConfirmBar,
     };
 })();

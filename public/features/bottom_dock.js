@@ -172,6 +172,9 @@
                     overflow-x: auto;
                     overflow-y: hidden;
                     scrollbar-width: none;
+                    -webkit-overflow-scrolling: touch;
+                    overscroll-behavior-x: contain;
+                    touch-action: pan-x;
                     flex: 1 1 auto;
                     min-width: 0;
                     height: 100%;
@@ -193,7 +196,7 @@
                     white-space: nowrap;
                     flex-shrink: 0;
                     box-sizing: border-box;
-                    touch-action: manipulation;
+                    touch-action: pan-x;
                 }
                 .tv-dock-tab-live {
                     display: inline-flex;
@@ -245,7 +248,7 @@
                     white-space: nowrap;
                     font-variant-numeric: tabular-nums;
                     box-sizing: border-box;
-                    touch-action: manipulation;
+                    touch-action: pan-x;
                     transition: background 0.12s ease, border-color 0.12s ease;
                 }
                 .tv-dock-qjump-btn:hover {
@@ -546,8 +549,7 @@
                     cnt.className = 'tv-dock-qjump-cnt';
 
                     btn.append(ico, cnt);
-                    btn.addEventListener('pointerdown', (e) => {
-                        if (e.button !== 0) return;
+                    btn.addEventListener('click', (e) => {
                         e.stopPropagation();
                         const subId = btn.dataset.qjump;
                         const bp = window.TVBrokerPanel;
@@ -722,8 +724,7 @@
 
             btn.append(iconSpan, titleEl, liveEl, badgeEl, subEl);
 
-            btn.addEventListener('pointerdown', (e) => {
-                if (e.button !== 0) return;
+            btn.addEventListener('click', () => {
                 const isFloatingStrategy = tab.id === 'strategy' && Boolean(window.StrategyTesterUI && window.StrategyTesterUI.isDetached);
                 const isActive = tab.id === this.activeTabId;
                 if (isFloatingStrategy) {

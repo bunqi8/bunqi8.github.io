@@ -9941,6 +9941,9 @@
             }
             if (bar.style.visibility === 'hidden') bar.style.visibility = 'visible';
             if (actionsEl && actionsEl.style.visibility === 'hidden') actionsEl.style.visibility = 'visible';
+            if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.positionCompactConfirmBar === 'function' && window.TVHoverPriceScale.positionCompactConfirmBar(this, bar, actionsEl, coords, hasActions)) {
+                return;
+            }
 
             if (coords) {
                 const hPx = `${Math.max(25, coords.lineH || 26)}px`;

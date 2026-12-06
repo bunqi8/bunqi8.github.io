@@ -1402,9 +1402,12 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const qHasAllIcons = ['positions', 'orders', 'fleet', 'all_accounts', 'prop_rules', 'history', 'activity'].every((k) => qIds.includes(k)) && qAllSvgCount >= 7;
               const qIconOnlyOk = !qPosTxt.includes('Positions') && qPosTxt.trim() === '1';
               const qFleetBtn = qJumpsEl?.querySelector('[data-qjump="all_accounts"]');
+              // Touch swipe (pointerdown without click) must NOT open dock so strip stays scrollable on mobile
               if (qFleetBtn) qFleetBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+              const stayedClosedOnPointerDown = !dock.isOpen;
+              if (qFleetBtn) qFleetBtn.click();
               await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-              const openedAllAccFromClosed = dock.isOpen && dock.activeTabId === 'mt5' && bp.subTabs.mt5 === 'all_accounts';
+              const openedAllAccFromClosed = stayedClosedOnPointerDown && dock.isOpen && dock.activeTabId === 'mt5' && bp.subTabs.mt5 === 'all_accounts';
               const qJumpsHiddenOpen = Boolean(qJumpsEl && getComputedStyle(qJumpsEl).display === 'none');
               const mt5OpenLiveTxt = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
               const closedStripUiOk = !mt5ClosedLiveTxt.includes('5ersBoot')
@@ -1513,6 +1516,28 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 ui._touchPinnedKind = origPinnedKind || null;
 
                 smartTapTouchOk = Boolean(pinnedFirst && editedSecond && clearedEmpty && closeIgnored && draftImmediate);
+
+                // Verify mobile compact confirm bar & scrollable dock behavior at 390px
+                let compactConfirmOk = false;
+                try {
+                  ui.openDraftOrderLine('SELL', 49538.216, { forcePending: true, lots: 0.01, sl: 42467.690, tp: 51000 });
+                  if (ui._draftPendingOrder && !ui._pendingTargetConfirm) ui.openPendingOrderInlineEditor(ui._draftPendingOrder);
+                  const bar = document.getElementById('tv-target-confirm-bar');
+                  const act = document.getElementById('tv-target-confirm-actions');
+                  if (bar && act) {
+                    const fakeBar = { style: bar.style, dataset: bar.dataset, classList: bar.classList, getBoundingClientRect: () => ({ width: 520, height: 56 }) };
+                    const fakeAct = { style: act.style, dataset: act.dataset, classList: act.classList, getBoundingClientRect: () => ({ width: 120, height: 32 }) };
+                    // Force compact check by checking when rawW > vw or calling compact styling
+                    const origW = window.innerWidth;
+                    Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => 390 });
+                    const handled = window.TVHoverPriceScale.positionCompactConfirmBar(ui, fakeBar, fakeAct, { boxTop: 300, boxBottom: 326, minTop: 46 }, true);
+                    Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => origW });
+                    compactConfirmOk = handled && fakeBar.classList.contains('tv-confirm-compact') && fakeAct.classList.contains('tv-confirm-compact') && parseInt(fakeBar.style.left, 10) >= 8 && parseInt(fakeAct.style.top, 10) > parseInt(fakeBar.style.top, 10);
+                    window.TVHoverPriceScale.positionCompactConfirmBar(ui, bar, act, null, true);
+                  }
+                  ui.clearDraftOrderLine({ keepConfirmBar: false });
+                } catch (_) {}
+                smartTapTouchOk = smartTapTouchOk && compactConfirmOk;
               } catch (_) {}
 
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }
