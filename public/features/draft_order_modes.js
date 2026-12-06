@@ -613,6 +613,27 @@
                             opacity: 1 !important;
                             visibility: visible !important;
                         }
+                        [data-qa-id="legend-sources-wrapper"] .tv-mob-fade-study,
+                        [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-toggler-wrapper"],
+                        [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-collapsed-sources-counter"] {
+                            transition: opacity 0.28s ease, visibility 0.28s ease !important;
+                        }
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] .tv-mob-fade-study,
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-toggler-wrapper"],
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-collapsed-sources-counter"] {
+                            opacity: 0 !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
+                        }
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] .tv-mob-fade-study * {
+                            pointer-events: none !important;
+                        }
+                        body.tv-mob-hud-visible [data-qa-id="legend-sources-wrapper"] .tv-mob-fade-study,
+                        body.tv-mob-hud-visible [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-toggler-wrapper"],
+                        body.tv-mob-hud-visible [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-collapsed-sources-counter"] {
+                            opacity: 1 !important;
+                            visibility: visible !important;
+                        }
                         #tv-native-onchart-trade-widget .tv-dock-card {
                             flex-direction: column !important;
                             align-items: stretch !important;
@@ -778,12 +799,30 @@
                     scheduleHide();
                 };
 
+                // Tag non-Volume study legend rows so Volume stays visible while other studies auto-hide after 5s
+                const tagNonVolumeStudies = () => {
+                    try {
+                        iframeDoc.querySelectorAll('[data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-source-item"]').forEach((item) => {
+                            const titleEl = item.querySelector('[data-qa-id~="legend-source-title"]');
+                            const rawTitle = String((titleEl && titleEl.textContent) || '').trim().toLowerCase();
+                            const isVolume = rawTitle === 'volume' || rawTitle.startsWith('volume ');
+                            item.classList.toggle('tv-mob-fade-study', !isVolume);
+                        });
+                    } catch (_) {}
+                };
+                tagNonVolumeStudies();
+                try {
+                    const legObs = new MutationObserver(() => tagNonVolumeStudies());
+                    const legRoot = iframeDoc.querySelector('[data-qa-id="legend-sources-wrapper"]') || iframeDoc.body;
+                    if (legRoot) legObs.observe(legRoot, { childList: true, subtree: true });
+                } catch (_) {}
+
                 // Initially show on mobile for 5s so user sees controls cleanly at load, then auto-hide
                 if (isMobileOrTouchEnv()) {
                     revealAll(iframeDoc.querySelector('.chart-widget'));
                 }
 
-                const isHudOrConfirmTarget = (t) => Boolean(t && t.closest && t.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill'));
+                const isHudOrConfirmTarget = (t) => Boolean(t && t.closest && t.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill, [data-qa-id="legend-sources-wrapper"]'));
 
                 iframeDoc.addEventListener('pointerdown', (e) => {
                     if (!e || e.pointerType !== 'touch' || e.isPrimary === false) return;
