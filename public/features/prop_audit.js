@@ -558,12 +558,29 @@
         return out;
     }
 
-    async function fetchPageViaCorsFallback(targetUrl) {
+    function isChallengeOrErrorPage(text) {
+        if (!text || text.length < 300) return true;
+        return /(just a moment\.\.\.|enable javascript and cookies|cf-browser-verification|attention required! \| cloudflare|403 forbidden|404 not found|access denied|rate limit exceeded)/i.test(text);
+    }
+
+    function hasProgramKeywords(progKey, text) {
+        const low = String(text || '').toLowerCase();
+        if (!low.includes('the5ers') && !low.includes('5%ers') && !low.includes('five percenters') && !low.includes('profit target')) {
+            return false;
+        }
+        if (progKey === 'high_stakes') return /high[- ]?stakes|step\s*1|phase\s*1/i.test(text);
+        if (progKey === 'bootcamp') return /bootcamp|step\s*1|each\s*step/i.test(text);
+        if (progKey === 'hyper_growth') return /hyper[- ]?growth|profit\s*target/i.test(text);
+        return true;
+    }
+
+    async function fetchPageViaCorsMirror(targetUrl, progKey) {
+        // Never attempt direct cross-origin fetch to the5ers.com from browser (avoids Console CORS errors);
+        // use CORS-enabled public readers/mirrors only.
         const candidates = [
-            { via: 'direct', url: targetUrl, timeoutMs: 3500 },
-            { via: 'jina', url: `https://r.jina.ai/${targetUrl}`, timeoutMs: 8000 },
-            { via: 'allorigins', url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`, timeoutMs: 8000 },
-            { via: 'codetabs', url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`, timeoutMs: 8000 },
+            { via: 'r.jina.ai', url: `https://r.jina.ai/${targetUrl}`, timeoutMs: 7500 },
+            { via: 'allorigins', url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`, timeoutMs: 7500 },
+            { via: 'codetabs', url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`, timeoutMs: 7500 },
         ];
         for (const c of candidates) {
             const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -573,7 +590,7 @@
                 if (timer) clearTimeout(timer);
                 if (!res.ok) continue;
                 const text = await res.text();
-                if (text && text.length > 300) {
+                if (!isChallengeOrErrorPage(text) && hasProgramKeywords(progKey, text)) {
                     return { ok: true, via: c.via, text };
                 }
             } catch (_) {
@@ -754,30 +771,32 @@
             const parsedPrograms = {};
             const entries = Object.entries(THE5ERS_URLS);
             const sources = await Promise.all(entries.map(async ([progKey, url]) => {
-                const res = await fetchPageViaCorsFallback(url);
+                const res = await fetchPageViaCorsMirror(url, progKey);
                 const parsedFields = res.ok ? parseThe5ersProgramText(progKey, res.text) : {};
-                if (Object.keys(parsedFields).length > 0) {
+                const validParse = res.ok && Object.keys(parsedFields).length >= 2;
+                if (validParse) {
                     parsedPrograms[progKey] = parsedFields;
                 }
                 return {
                     program: progKey,
                     url,
                     via: res.via,
-                    ok: res.ok,
+                    ok: validParse,
                     parsed_fields: parsedFields,
                 };
             }));
 
-            const anyOk = sources.some((s) => s.ok);
-            const anyParsed = sources.some((s) => Object.keys(s.parsed_fields || {}).length > 0);
-            if (!anyOk) {
-                throw new Error('Cross-origin fetch blocked or timed out in browser. Check official links below or update fields manually.');
+            const okSources = sources.filter((s) => s.ok);
+            if (!okSources.length) {
+                throw new Error('Public reader mirrors were blocked or did not return valid rule tables');
             }
+            const mirrorsUsed = Array.from(new Set(okSources.map((s) => s.via))).join(', ');
             const payload = {
                 success: true,
                 firm: 'the5ers',
                 firm_name: 'The5ers',
-                live_verified: Boolean(anyOk && anyParsed),
+                mirror_synced: true,
+                mirrors_used: mirrorsUsed,
                 fetched_at: new Date().toISOString(),
                 elapsed_ms: Date.now() - t0,
                 programs: parsedPrograms,
@@ -788,7 +807,7 @@
             } catch (_) {}
             this._mergeLiveProgramsIntoCatalog(this.catalog, payload);
             this.catalog.fetchedAt = payload.fetched_at;
-            this.catalog.liveVerified = payload.live_verified;
+            this.catalog.mirrorsUsed = mirrorsUsed;
             return payload;
         }
 
@@ -832,12 +851,16 @@
             let lastTradeTime = 0;
             const dailyClosedMap = new Map();
 
+            const toMs = (v) => {
+                const n = Number(v || 0);
+                return (n > 0 && n < 1e12) ? n * 1000 : n;
+            };
             for (const p of (openPositions || [])) {
-                const pt = Number(p.time || 0) * (Number(p.time || 0) < 1e12 ? 1000 : 1);
+                const pt = toMs(p.time || 0);
                 if (pt > lastTradeTime) lastTradeTime = pt;
             }
             for (const d of tradeDeals) {
-                const tMs = Number(d.closeTime || d.time || 0);
+                const tMs = toMs(d.closeTime || d.time || 0);
                 if (tMs > lastTradeTime) lastTradeTime = tMs;
                 const net = Number(d.profit || 0) + Number(d.swap || 0) + Number(d.commission || 0) + Number(d.fee || 0);
                 if (tMs > 0) {
@@ -1089,7 +1112,7 @@
                         <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid ${theme.border};background:${subBg};">
                             <div>
                                 <div style="font-size:14px;font-weight:700;">🛡 Prop Firm Rules — ${esc(accName)}</div>
-                                <div style="font-size:11px;color:${theme.muted};">Account #${esc(account.login || accId)} · ${this.catalog.fetchedAt ? `Last synced from the5ers.com: ${esc(this.catalog.fetchedAt)}` : 'Using current built-in The5ers rules'}</div>
+                                <div style="font-size:11px;color:${theme.muted};">Account #${esc(account.login || accId)} · ${this.catalog.fetchedAt ? `Last mirror sync (${esc(this.catalog.mirrorsUsed || 'reader')}): ${esc(this.catalog.fetchedAt)}` : 'Built-in The5ers presets active'}</div>
                             </div>
                             <button type="button" id="tv-prop-close" style="background:transparent;border:none;color:${theme.muted};font-size:18px;cursor:pointer;">✕</button>
                         </div>
@@ -1231,17 +1254,15 @@
                 if (refBtn) refBtn.onclick = async () => {
                     readInputsIntoDraft();
                     state.loadingLive = true;
-                    state.liveStatus = 'Fetching live rules from the5ers.com…';
+                    state.liveStatus = 'Fetching public reader mirrors for The5ers rules…';
                     renderModal();
                     try {
-                        const res = await this.refetchLiveThe5ersRules(accId);
+                        const res = await this.refetchLiveThe5ersRules();
                         state.draft = this.buildPresetConfig(d.program, d.phase, d.initialBalance);
                         const okCount = (res.sources || []).filter((s) => s.ok).length;
-                        state.liveStatus = res.live_verified
-                            ? `✓ Live verified from the5ers.com (${okCount}/${(res.sources || []).length} pages parsed in ${res.elapsed_ms || 0}ms). Form updated.`
-                            : `Reached ${okCount}/${(res.sources || []).length} pages; site layout parsed partially. Review values or update manually.`;
+                        state.liveStatus = `Parsed ${okCount}/${(res.sources || []).length} pages via reader mirror (${res.mirrors_used || 'proxy'}) in ${res.elapsed_ms || 0}ms. Double-check official links below or edit manually if needed.`;
                     } catch (err) {
-                        state.liveStatus = `Live refetch unavailable (${err && err.message ? err.message : 'offline'}). Using cached/built-in rules — edit manually anytime.`;
+                        state.liveStatus = `Refetch could not load live pages (${err && err.message ? err.message : 'blocked'}). Built-in presets remain active — verify via official links below or edit manually.`;
                     }
                     state.loadingLive = false;
                     renderModal();

@@ -862,11 +862,12 @@
             const accSig = snap.accounts.map((a) => {
                 const aid = a.id || a.fy_id;
                 const pc = (brokerKey === 'mt5' && pa) ? pa.getAccountRules(aid) : null;
-                return `${aid}:${a.connected !== false}:${pc ? pc.updatedAt : 0}`;
+                const hasEq = Number(a.equity != null ? a.equity : (a.balance || 0)) > 0 ? 1 : 0;
+                return `${aid}:${a.connected !== false}:${hasEq}:${pc ? pc.updatedAt : 0}`;
             }).join(',');
             const histSig = activeSub === 'history' ? `${this.historyViewMode}:${snap.history.length}` : String(snap.history.length ? 1 : 0);
-            const propCfg = (brokerKey === 'mt5' && pa && targetId) ? pa.getAccountRules(targetId) : null;
-            const propSig = propCfg ? `${propCfg.updatedAt}:${propCfg.selectedRuleId || 'daily_loss'}` : '';
+            const propEvalSig = this.getPropEvaluation(brokerKey, snap);
+            const propSig = propEvalSig ? `${propEvalSig.cfg.updatedAt}:${propEvalSig.cfg.selectedRuleId || 'daily_loss'}:${propEvalSig.overall}` : '';
             const actLen = (activeSub === 'activity' && window.TradeUIInstance) ? String(window.TradeUIInstance.activityLogs.length) : '';
             const editSig = this.inlineDraft ? `${this.inlineDraft.key}:${this.inlineDraft.dynEnabled}:${this.inlineDraft.dynExitMode}:${this.inlineDraft.hideTp}:${this.inlineDraft.hideSl}:${this.inlineDraft.saving}:${this.inlineDraft.err}` : '';
             let fltSig = '';
@@ -996,8 +997,9 @@
                 const label = a.nickname || a.broker || a.fy_id || `MT5 #${a.login || aid}`;
                 const posCnt = Array.isArray(a.positions) ? a.positions.length : 0;
                 const ordCnt = Array.isArray(a.orders) ? a.orders.length : 0;
-                const eqStr = Number.isFinite(Number(a.equity != null ? a.equity : a.balance))
-                    ? ` · ${snap.currencySym}${fmtNum(a.equity != null ? a.equity : a.balance)}`
+                const accEqVal = (brokerKey === 'mt5') ? this.getMt5AccountMetrics(a).equity : Number(a.equity != null ? a.equity : a.balance);
+                const eqStr = Number.isFinite(accEqVal)
+                    ? ` · ${snap.currencySym}${fmtNum(accEqVal)}`
                     : '';
                 const tagStr = [isChartActive ? 'Active' : '', posCnt ? `${posCnt} pos` : '', ordCnt ? `${ordCnt} ord` : ''].filter(Boolean).join(', ');
                 return `<option value="${escHtml(aid)}" ${targetId === aid ? 'selected' : ''}>${escHtml(label)}${escHtml(eqStr)}${tagStr ? ` (${escHtml(tagStr)})` : ''}</option>`;
@@ -1099,44 +1101,20 @@
             const maxR = evalRes.rules.find((r) => r.id === 'max_loss');
             const dailyCol = dailyR ? statusStyle(dailyR.status).fg : theme.text;
             const maxCol = maxR ? statusStyle(maxR.status).fg : theme.text;
-
-            const pills = evalRes.rules.map((r) => {
-                const isSel = r.id === sel.id;
-                const rs = statusStyle(r.status);
-                const activeCss = isSel
-                    ? `background:${rs.fg};color:#ffffff;border-color:${rs.fg};`
-                    : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`;
-                return `
-                    <button type="button" class="tv-bp-btn tv-bp-prop-select-rule" data-rule-id="${escHtml(r.id)}" style="${activeCss}display:inline-flex;align-items:center;gap:5px;padding:2px 8px;font-size:11px;">
-                        <span style="width:6px;height:6px;border-radius:50%;background:${isSel ? '#ffffff' : rs.fg};"></span>
-                        <span>${escHtml(r.title)}</span>
-                        <span style="opacity:${isSel ? '0.92' : '0.75'};font-weight:700;">${escHtml(r.badge)}</span>
-                    </button>
-                `;
-            }).join('');
+            const ruleOpts = evalRes.rules.map((r) => `<option value="${escHtml(r.id)}" ${r.id === sel.id ? 'selected' : ''}>${escHtml(r.title)} (${escHtml(r.badge)})</option>`).join('');
 
             return `
-                <div class="tv-bp-prop-guard" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};padding:6px 12px;display:flex;flex-direction:column;gap:5px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                            <span class="tv-bp-pill" style="background:${ov.bg};color:${ov.fg};border:1px solid ${ov.br};">🛡 ${escHtml(cfg.firmName || 'The5ers')} · ${escHtml(cfg.programName)} · ${escHtml(cfg.phaseLabel)} ($${Math.round(Number(cfg.initialBalance || cfg.accountSize || 0) / 1000)}K)</span>
-                            <span style="font-size:11px;color:${theme.muted};">Daily Left: <strong data-live="prop-daily-rem" style="color:${dailyCol};">${evalRes.dailyLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.dailyHeadroom))}` : 'None'}</strong></span>
-                            <span style="font-size:11px;color:${theme.muted};">Max Cushion: <strong data-live="prop-max-rem" style="color:${maxCol};">${evalRes.maxLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.maxHeadroom))}` : 'None'}</strong></span>
-                            <span style="font-size:11px;color:${theme.muted};">Safe Risk Budget: <strong data-live="prop-safe-risk" style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.safeRiskUsd)}</strong></span>
-                        </div>
-                        <div style="display:flex;align-items:center;gap:6px;">
-                            ${!evalRes.historyLoaded ? `<button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.accent};border-color:${theme.border};padding:2px 8px;font-size:11px;">↻ Sync Deals for Exact Day Ref</button>` : ''}
-                            <button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(targetId)}" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};padding:2px 8px;font-size:11px;">⚙ Prop Rules</button>
-                        </div>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${pills}</div>
-                    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:5px 9px;border-radius:5px;background:${theme.bg};border:1px solid ${theme.border};border-left:3px solid ${selSt.fg};font-size:11.5px;line-height:1.4;">
-                        <div>
-                            <strong data-live="prop-sel-headline" style="color:${selSt.fg};">${escHtml(sel.headline)}</strong>
-                            <span style="color:${theme.muted};margin:0 6px;">·</span>
-                            <span data-live="prop-sel-guide" style="color:${theme.text};">${escHtml(sel.guide)}</span>
-                        </div>
-                    </div>
+                <div class="tv-bp-prop-guard" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};padding:3px 12px;display:flex;align-items:center;gap:8px;min-height:28px;white-space:nowrap;overflow-x:auto;">
+                    <button type="button" class="tv-bp-btn tv-bp-prop-open-audit" title="Open full Prop Rules Audit cards" style="background:${ov.bg};color:${ov.fg};border-color:${ov.br};padding:1px 7px;height:21px;font-size:11px;flex-shrink:0;">🛡 ${escHtml(cfg.firmName || 'The5ers')} · ${escHtml(cfg.programName)} ${escHtml(cfg.phaseLabel)} ($${Math.round(Number(cfg.initialBalance || cfg.accountSize || 0) / 1000)}K)</button>
+                    <span style="font-size:11px;color:${theme.muted};flex-shrink:0;">Daily: <strong data-live="prop-daily-rem" style="color:${dailyCol};">${evalRes.dailyLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.dailyHeadroom))}` : 'None'}</strong></span>
+                    <span style="font-size:11px;color:${theme.muted};flex-shrink:0;">Max: <strong data-live="prop-max-rem" style="color:${maxCol};">${evalRes.maxLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.maxHeadroom))}` : 'None'}</strong></span>
+                    <span style="font-size:11px;color:${theme.muted};flex-shrink:0;">Risk: <strong data-live="prop-safe-risk" style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.safeRiskUsd)}</strong></span>
+                    <span style="color:${theme.border};flex-shrink:0;">|</span>
+                    <select class="tv-bp-prop-rule-select" title="Select rule for live status guide" style="height:21px;padding:0 6px;border-radius:4px;border:1px solid ${selSt.fg};background:${theme.bg};color:${theme.text};font-size:11px;font-weight:600;outline:none;flex-shrink:0;cursor:pointer;">${ruleOpts}</select>
+                    <span data-live="prop-sel-headline" title="${escHtml(sel.guide)}" style="font-size:11px;font-weight:700;color:${selSt.fg};flex-shrink:0;">${escHtml(sel.headline)}</span>
+                    <span data-live="prop-sel-guide" title="${escHtml(sel.guide)}" style="font-size:11px;color:${theme.muted};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:120px;">${escHtml(sel.guide)}</span>
+                    ${!evalRes.historyLoaded ? `<button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.accent};border-color:${theme.border};padding:1px 7px;height:21px;font-size:10.5px;flex-shrink:0;">↻ Deals</button>` : ''}
+                    <button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(targetId)}" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};padding:1px 7px;height:21px;font-size:11px;flex-shrink:0;">⚙ Rules</button>
                 </div>
             `;
         }
@@ -1178,12 +1156,30 @@
                 return `<button type="button" class="tv-bp-subtab" data-subtab="${t.id}" style="${alertStyle}">${escHtml(t.label)}</button>`;
             }).join('');
 
+            let historyControlsHtml = '';
+            if (activeSub === 'history' && brokerKey === 'mt5') {
+                const paMod = window.TVPropAudit;
+                const pairedAll = (paMod && typeof paMod.buildPairedTradeHistory === 'function' && snap.history.length)
+                    ? paMod.buildPairedTradeHistory(snap.history, snap.positions)
+                    : null;
+                const tradeOnlyCount = pairedAll ? pairedAll.filter((r) => r.kind === 'trade').length : snap.history.length;
+                const usePaired = this.historyViewMode !== 'raw';
+                historyControlsHtml = `
+                    ${pairedAll ? `
+                        <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="paired" style="${usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Paired (${tradeOnlyCount})</button>
+                        <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="raw" style="${!usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Raw (${snap.history.length})</button>
+                    ` : ''}
+                    <button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};" title="Sync latest deals from MT5">↻ Sync</button>
+                `;
+            }
+
             return `
                 <div class="tv-bp-subbar" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};">
                     <div class="tv-bp-subtabs">${tabsHtml}</div>
                     ${brokerKey !== 'fyers' ? `
                         <div style="display:flex;align-items:center;gap:6px;">
-                            <input class="tv-bp-filter-sym" type="text" value="${escHtml(this.symbolFilter)}" placeholder="Filter symbol..." style="height:24px;width:130px;padding:0 8px;border-radius:4px;border:1px solid ${theme.border};background:${theme.bg};color:${theme.text};font-size:11px;outline:none;">
+                            ${historyControlsHtml}
+                            <input class="tv-bp-filter-sym" type="text" value="${escHtml(this.symbolFilter)}" placeholder="Filter symbol..." style="height:24px;width:120px;padding:0 8px;border-radius:4px;border:1px solid ${theme.border};background:${theme.bg};color:${theme.text};font-size:11px;outline:none;">
                             <button type="button" class="tv-bp-btn tv-bp-export-csv" style="background:${theme.bg};color:${theme.muted};border-color:${theme.border};">CSV</button>
                         </div>
                     ` : ''}
@@ -1588,26 +1584,9 @@
                 const rowsList = usePaired
                     ? (symQ ? pairedAll.filter((r) => cleanSymName(r.symbol).includes(symQ)) : pairedAll)
                     : (symQ ? snap.history.filter((h) => cleanSymName(h.symbol).includes(symQ)) : snap.history);
-                const tradeOnlyCount = pairedAll ? pairedAll.filter((r) => r.kind === 'trade').length : rowsList.length;
-
-                const toolbarHtml = `
-                    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:${theme.subBg};border-bottom:1px solid ${theme.border};gap:8px;flex-wrap:wrap;">
-                        <div style="display:flex;align-items:center;gap:6px;">
-                            ${pairedAll ? `
-                                <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="paired" style="${usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Paired Trades (${tradeOnlyCount})</button>
-                                <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="raw" style="${!usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Raw Deals (${snap.history.length})</button>
-                            ` : `<span style="font-size:11px;color:${theme.muted};">${rowsList.length} closed trades</span>`}
-                        </div>
-                        <div style="display:flex;align-items:center;gap:8px;">
-                            <span style="font-size:11px;color:${theme.muted};">${usePaired ? 'Entry & exit paired per execution (incl. partials & scaling)' : 'Raw broker deal ledger'}</span>
-                            ${brokerKey === 'mt5' ? `<button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};">↻ Sync History</button>` : ''}
-                        </div>
-                    </div>
-                `;
 
                 if (usePaired) {
                     return `
-                        ${toolbarHtml}
                         <table class="tv-bp-table">
                             <thead><tr>
                                 <th style="${thStyle}">Symbol / Position</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Net Profit</th><th style="${thStyle}">Duration · Closed</th>
@@ -1655,7 +1634,6 @@
                 }
 
                 return `
-                    ${toolbarHtml}
                     <table class="tv-bp-table">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Profit</th><th style="${thStyle}">Time</th>
@@ -2792,6 +2770,28 @@
                     }
                 };
             });
+
+            const propRuleSel = slot.querySelector('.tv-bp-prop-rule-select');
+            if (propRuleSel) {
+                propRuleSel.onchange = () => {
+                    const pa = window.TVPropAudit && window.TVPropAudit.manager;
+                    if (pa && snap.targetAccount && propRuleSel.value) {
+                        pa.setSelectedRule(String(snap.targetAccount.id), propRuleSel.value);
+                        this.renderOrPatch(brokerKey, true);
+                    }
+                };
+            }
+
+            const propOpenAuditBtn = slot.querySelector('.tv-bp-prop-open-audit');
+            if (propOpenAuditBtn) {
+                propOpenAuditBtn.onclick = () => {
+                    this.subTabs[brokerKey] = 'prop_rules';
+                    if (snap.targetAccount && !this.historyCache.has(String(snap.targetAccount.id))) {
+                        this.loadMt5History(String(snap.targetAccount.id));
+                    }
+                    this.renderOrPatch(brokerKey, true);
+                };
+            }
 
             if (brokerKey === 'mt5' && window.TVFleetMirror) {
                 const fm = window.TVFleetMirror;

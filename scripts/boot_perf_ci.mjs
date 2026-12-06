@@ -1115,18 +1115,29 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
 
               api.activeAccountId = 'acc_5ers';
               bp.renderOrPatch('mt5', true);
-              const shownOn5ers = Boolean(document.querySelector('.tv-bp-prop-guard')) && Boolean(document.querySelector('[data-subtab="prop_rules"]'));
+              const guardEl = document.querySelector('.tv-bp-prop-guard');
+              const shownOn5ers = Boolean(guardEl) && Boolean(document.querySelector('[data-subtab="prop_rules"]'));
+              const compactHeightOk = Boolean(guardEl && guardEl.getBoundingClientRect().height <= 42);
 
-              const maxLossPill = document.querySelector('.tv-bp-prop-select-rule[data-rule-id="max_loss"]');
-              if (maxLossPill) maxLossPill.click();
+              const ruleSel = document.querySelector('.tv-bp-prop-rule-select');
+              if (ruleSel) {
+                ruleSel.value = 'max_loss';
+                ruleSel.dispatchEvent(new Event('change', { bubbles: true }));
+              }
               const selGuideText = document.querySelector('[data-live="prop-sel-guide"]')?.textContent || '';
               const ruleSelectGuideOk = selGuideText.includes('Static stop-out floor') && selGuideText.includes('4,500');
 
-              // Paired vs Raw History UI check
+              // Unix-seconds timestamp normalization check
+              const secDeals = [{ ticket: 99, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 4000, profit: 15, swap: 0, commission: 0, fee: 0, time: Math.floor(nowMs / 1000) - 3600, position_id: 99 }];
+              const evalSec = pa.manager.evaluateAccountRules(api.accounts[0], null, secDeals, []);
+              const secNormOk = Boolean(evalSec && evalSec.overall === 'safe');
+
+              // Paired vs Raw History UI check (inline in subbar to preserve table height)
               const histTab = document.querySelector('[data-subtab="history"]');
               if (histTab) histTab.click();
+              const subbarHasPairedBtn = Boolean(document.querySelector('.tv-bp-subbar .tv-bp-hist-mode[data-mode="paired"]'));
               const pairedBodyText = document.querySelector('.tv-bp-body')?.textContent || '';
-              const histUiPairedOk = pairedBodyText.includes('Pos #501') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
 
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
@@ -1139,8 +1150,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && presetsOk && hiddenOnRegular && shownOn5ers && ruleSelectGuideOk && histUiPairedOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, presetsOk, hiddenOnRegular, shownOn5ers, ruleSelectGuideOk, histUiPairedOk, hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
