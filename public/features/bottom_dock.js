@@ -198,8 +198,8 @@
                 .tv-dock-tab-live {
                     display: inline-flex;
                     align-items: center;
-                    min-width: 196px;
-                    max-width: 240px;
+                    min-width: 108px;
+                    max-width: 210px;
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
@@ -213,13 +213,13 @@
                 }
                 #tv-bottom-dock:not(.dock-open) .tv-dock-tab-live {
                     min-width: 0;
-                    max-width: 195px;
+                    max-width: 185px;
                 }
                 .tv-dock-quick-jumps {
                     display: inline-flex;
                     align-items: center;
                     align-self: center;
-                    gap: 4px;
+                    gap: 3px;
                     padding: 0 6px;
                     margin: 0 2px;
                     border-left: 1px solid rgba(100, 116, 139, 0.25);
@@ -232,13 +232,15 @@
                 .tv-dock-qjump-btn {
                     display: inline-flex;
                     align-items: center;
-                    gap: 4px;
+                    justify-content: center;
+                    gap: 3px;
                     height: 22px;
-                    padding: 0 7px;
-                    border-radius: 11px;
+                    min-width: 24px;
+                    padding: 0 6px;
+                    border-radius: 6px;
                     border: 1px solid transparent;
-                    font-size: 11px;
-                    font-weight: 600;
+                    font-size: 10.5px;
+                    font-weight: 700;
                     cursor: pointer;
                     white-space: nowrap;
                     font-variant-numeric: tabular-nums;
@@ -479,16 +481,16 @@
         }
 
         _getQuickJumpIconSvg(subId) {
-            if (subId === 'positions') {
-                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5.5L8 2.5l6 3-6 3-6-3z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/></svg>';
-            }
-            if (subId === 'orders') {
-                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8v3.5l2.4 1.4"/></svg>';
-            }
-            if (subId === 'fleet') {
-                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="3.5" cy="8" r="1.7"/><circle cx="12.5" cy="4" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M5 7.2l5.9-2.5M5 8.8l5.9 2.5"/></svg>';
-            }
-            return '';
+            const icons = {
+                positions: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5.5L8 2.5l6 3-6 3-6-3z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/></svg>',
+                orders: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8v3.5l2.4 1.4"/></svg>',
+                fleet: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="3.5" cy="8" r="1.7"/><circle cx="12.5" cy="4" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M5 7.2l5.9-2.5M5 8.8l5.9 2.5"/></svg>',
+                all_accounts: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2 6.5h12M10.5 9.5h2"/></svg>',
+                prop_rules: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 1.8l5 2v4c0 3.3-2.1 5.6-5 6.5-2.9-.9-5-3.2-5-6.5v-4l5-2z"/><path d="M5.7 8l1.6 1.6 3-3.2"/></svg>',
+                history: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 4.5V2.5M3 4.5H5M3 4.5A5.5 5.5 0 1 1 2.7 9.5"/><path d="M8 5.2v3l2 1.2"/></svg>',
+                activity: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1.8 8.5h2.7l1.6-4 2.5 7 1.7-3h3.9"/></svg>',
+            };
+            return icons[subId] || '';
         }
 
         _ensureQuickJumpsContainer() {
@@ -537,14 +539,13 @@
                     btn.dataset.qjump = it.id;
 
                     const ico = document.createElement('span');
-                    ico.style.cssText = 'display:inline-flex;align-items:center;opacity:0.86;';
+                    ico.style.cssText = 'display:inline-flex;align-items:center;opacity:0.9;';
                     ico.innerHTML = this._getQuickJumpIconSvg(it.id);
 
-                    const lbl = document.createElement('span');
                     const cnt = document.createElement('span');
                     cnt.className = 'tv-dock-qjump-cnt';
 
-                    btn.append(ico, lbl, cnt);
+                    btn.append(ico, cnt);
                     btn.addEventListener('pointerdown', (e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
@@ -559,7 +560,7 @@
                         }
                     });
                     wrap.appendChild(btn);
-                    this.quickJumpEls.set(it.id, { btn, lbl, cnt });
+                    this.quickJumpEls.set(it.id, { btn, cnt });
                 }
             }
 
@@ -567,16 +568,21 @@
                 const refs = this.quickJumpEls.get(it.id);
                 if (!refs) continue;
                 const diffCnt = Number(it.diffCount || 0);
-                const countNum = Number(it.count || 0);
+                const hasNum = it.count !== null && it.count !== undefined;
+                const countNum = hasNum ? Number(it.count || 0) : 0;
                 const lblText = it.label || it.id;
-                const cntText = diffCnt > 0 ? `(⚠ ${diffCnt})` : `(${countNum})`;
-                if (refs.lbl.textContent !== lblText) refs.lbl.textContent = lblText;
+                const cntText = diffCnt > 0 ? `⚠${diffCnt}` : (hasNum ? `${countNum}` : '');
                 if (refs.cnt.textContent !== cntText) refs.cnt.textContent = cntText;
-                refs.btn.title = `Open MT5 ${lblText} tab`;
-                if (diffCnt > 0) {
+                refs.cnt.style.display = cntText ? 'inline' : 'none';
+                refs.btn.title = cntText ? `${lblText} (${cntText})` : lblText;
+                if (diffCnt > 0 || it.alertLevel === 'caution') {
                     refs.btn.style.background = 'rgba(245,158,11,0.16)';
                     refs.btn.style.color = '#d97706';
                     refs.btn.style.borderColor = 'rgba(245,158,11,0.45)';
+                } else if (it.alertLevel === 'critical' || it.alertLevel === 'breached') {
+                    refs.btn.style.background = 'rgba(242,54,69,0.14)';
+                    refs.btn.style.color = '#f23645';
+                    refs.btn.style.borderColor = 'rgba(242,54,69,0.45)';
                 } else {
                     refs.btn.style.background = theme.isDark ? 'rgba(255,255,255,0.06)' : '#ffffff';
                     refs.btn.style.color = theme.text;

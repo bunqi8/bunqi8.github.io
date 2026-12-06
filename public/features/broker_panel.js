@@ -1015,27 +1015,45 @@
                 const flt = (window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
+                const accs = this.getMt5Accounts();
                 const fltPending = (flt && flt.counts && flt.counts.pending) || 0;
                 const diffCnt = (flt && flt.counts && flt.counts.diff) || 0;
                 const algoOff = Boolean(activeAcc.connected !== false && activeAcc.is_connected !== false && activeAcc.trade_allowed === false);
                 const subBadgeText = inspTag || (diffCnt > 0 ? `⚠ ${diffCnt}` : (algoOff ? '⊘ Algo OFF' : ''));
-                const openLiveText = `${accName} · ${eqText}${pnlText}`;
-                const closedLiveText = `${eqText}${pnlText}`;
+                const balOnlyText = `${eqText}${pnlText}`;
+                const propEval = this.getPropEvaluation('mt5', {
+                    targetAccount: activeAcc,
+                    balance: m.balance,
+                    equity: m.equity,
+                    unrealizedPnl: m.unrealizedPnl,
+                    margin: m.margin,
+                    freeMargin: m.freeMargin,
+                    marginPct: m.marginPct,
+                    currencySym: m.currencySym,
+                    positions: m.positions,
+                    orders: m.orders,
+                    history: m.history
+                });
+                const quickJumps = [
+                    { id: 'positions', label: 'Positions', count: m.positions.length },
+                    { id: 'orders', label: 'Orders', count: m.orders.length },
+                    { id: 'fleet', label: 'Fleet', count: fltPending, diffCount: diffCnt },
+                    { id: 'all_accounts', label: 'All Accounts', count: accs.length },
+                    ...(propEval ? [{ id: 'prop_rules', label: 'Rules Audit', count: null, alertLevel: propEval.overall }] : []),
+                    { id: 'history', label: 'History', count: m.history.length },
+                    { id: 'activity', label: 'Activity', count: null }
+                ];
 
                 dock.updateTabLiveText('mt5', {
-                    liveText: dock.isOpen ? openLiveText : closedLiveText,
-                    openLiveText,
-                    closedLiveText,
+                    liveText: balOnlyText,
+                    openLiveText: balOnlyText,
+                    closedLiveText: balOnlyText,
                     liveColor: liveCol,
                     liveTitle: `Active MT5 Account: ${accName} · Equity ${eqText}${pnlText}${algoOff ? ' | ⚠ Algo Trading OFF in MT5 — open MT5 tab to enable' : ''}`,
                     badge: cnt > 0 ? String(cnt) : '',
                     subBadge: subBadgeText,
                     algoOff,
-                    quickJumps: [
-                        { id: 'positions', label: 'Positions', count: m.positions.length },
-                        { id: 'orders', label: 'Orders', count: m.orders.length },
-                        { id: 'fleet', label: 'Fleet', count: fltPending, diffCount: diffCnt }
-                    ]
+                    quickJumps
                 });
             } else {
                 dock.updateTabLiveText('mt5', {

@@ -1396,21 +1396,25 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const mt5ClosedLiveTxt = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
               const qJumpsEl = document.getElementById('tv-dock-quick-jumps');
               const qJumpsVisibleClosed = Boolean(qJumpsEl && getComputedStyle(qJumpsEl).display !== 'none');
+              const qIds = Array.from(qJumpsEl?.querySelectorAll('.tv-dock-qjump-btn') || []).map((b) => b.dataset.qjump);
               const qPosTxt = qJumpsEl?.querySelector('[data-qjump="positions"]')?.textContent || '';
-              const qOrdTxt = qJumpsEl?.querySelector('[data-qjump="orders"]')?.textContent || '';
-              const qFltTxt = qJumpsEl?.querySelector('[data-qjump="fleet"]')?.textContent || '';
-              const qFleetBtn = qJumpsEl?.querySelector('[data-qjump="fleet"]');
+              const qAllSvgCount = qJumpsEl?.querySelectorAll('.tv-dock-qjump-btn svg').length || 0;
+              const qHasAllIcons = ['positions', 'orders', 'fleet', 'all_accounts', 'prop_rules', 'history', 'activity'].every((k) => qIds.includes(k)) && qAllSvgCount >= 7;
+              const qIconOnlyOk = !qPosTxt.includes('Positions') && qPosTxt.trim() === '1';
+              const qFleetBtn = qJumpsEl?.querySelector('[data-qjump="all_accounts"]');
               if (qFleetBtn) qFleetBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
               await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-              const openedFleetFromClosed = dock.isOpen && dock.activeTabId === 'mt5' && bp.subTabs.mt5 === 'fleet';
+              const openedAllAccFromClosed = dock.isOpen && dock.activeTabId === 'mt5' && bp.subTabs.mt5 === 'all_accounts';
               const qJumpsHiddenOpen = Boolean(qJumpsEl && getComputedStyle(qJumpsEl).display === 'none');
               const mt5OpenLiveTxt = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
               const closedStripUiOk = !mt5ClosedLiveTxt.includes('5ersBoot')
+                && !mt5OpenLiveTxt.includes('5ersBoot')
                 && mt5ClosedLiveTxt.includes('$')
-                && mt5OpenLiveTxt.includes('5ersBoot')
+                && mt5OpenLiveTxt.includes('$')
                 && qJumpsVisibleClosed
-                && qPosTxt.includes('Positions') && qOrdTxt.includes('Orders') && qFltTxt.includes('Fleet')
-                && openedFleetFromClosed
+                && qHasAllIcons
+                && qIconOnlyOk
+                && openedAllAccFromClosed
                 && qJumpsHiddenOpen;
 
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }
@@ -1430,7 +1434,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               bp.inspectedMt5AccountId = prevInsp;
 
               propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, openedFleetFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, qHasAllIcons, qIconOnlyOk, openedAllAccFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
@@ -1457,7 +1461,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
       const closedH = parseInt(rootEl?.style.height || '0', 10);
       return { openH, stripH, noRightClutter: noRightClutter && noLegacyLauncher, chartNoExitNoBal, liveTabMinW, opaqueTh, mt5BtnSameRef, eqElSameRef, activePaper, inlineUiWorks, inlineDbg: inlineUiWorks ? undefined : inlineDbg, activeCustom, strategyWorks, fleetUiWorks, fleetDebug: fleetUiWorks ? undefined : fleetDebug, closedH, isClosedAfter: !dock.isOpen };
     });
-    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 190 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || !dockCheck.fleetUiWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
+    if (dockCheck.openH < 170 || dockCheck.stripH < 30 || !dockCheck.noRightClutter || !dockCheck.chartNoExitNoBal || dockCheck.liveTabMinW < 95 || !dockCheck.opaqueTh || !dockCheck.mt5BtnSameRef || !dockCheck.eqElSameRef || dockCheck.activePaper !== 'paper' || !dockCheck.inlineUiWorks || dockCheck.activeCustom !== 'ci_orders' || !dockCheck.strategyWorks || !dockCheck.fleetUiWorks || dockCheck.closedH > 45 || !dockCheck.isClosedAfter) {
       throw new Error(`[${profileName}] BottomDock UI verification failed: ${JSON.stringify(dockCheck)}`);
     }
     console.log(`[CI UI: BottomDock] openH=${dockCheck.openH}px liveMinW=${dockCheck.liveTabMinW}px opaqueTh=${dockCheck.opaqueTh} inlineUi=${dockCheck.inlineUiWorks} fleetUi=${dockCheck.fleetUiWorks} inPlaceDom=${dockCheck.mt5BtnSameRef && dockCheck.eqElSameRef}`);
