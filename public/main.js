@@ -794,7 +794,7 @@ function bootWidget() {
     });
 }
 
-window.onload = function() {
+function startTvBoot() {
     const ensureDatafeedReady = async () => {
         if (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined') return true;
         const existingTag = Array.from(document.scripts || []).find(s => /datafeed\.js/i.test(s.getAttribute('src') || ''));
@@ -860,19 +860,7 @@ window.onload = function() {
                 window.FlightRecorder.markBootPhase('bootWhenReady_start');
             }
         } catch (_) {}
-        console.log("Waiting for DuckDB-WASM and SyncManager...");
-        
-        // Wait for DuckDB
-        if (!window.db) {
-            await new Promise(r => window.addEventListener('DuckDBReady', r, { once: true }));
-        }
-        
-        // Wait for SyncManager root sync
-        if (window.SyncManager && window.SyncManager._syncPromise) {
-            try {
-                await window.SyncManager._syncPromise;
-            } catch(e) {}
-        }
+        console.log("Initializing TradingView widget immediately (Chart-First)...");
 
         const dfReady = await ensureDatafeedReady();
         if (!dfReady) {
@@ -914,4 +902,10 @@ window.onload = function() {
     });
 
     bootWhenReady();
-};
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startTvBoot, { once: true });
+} else {
+    startTvBoot();
+}
