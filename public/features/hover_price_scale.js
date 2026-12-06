@@ -202,6 +202,9 @@
             if (Number.isFinite(f) && Number.isFinite(t)) {
                 psApi.setVisiblePriceRange({ from: f, to: t });
             }
+            if (!state.restoring && ui._hoveredOrderTicket != null && typeof ui._renderOrderGroupBracket === 'function') {
+                ui._renderOrderGroupBracket(null, ui._hoveredOrderTicket);
+            }
             if (rawT < 1) {
                 ui._hoverScaleState.animRaf = requestAnimationFrame(step);
             } else {
@@ -211,8 +214,8 @@
                 }
                 if (opts && typeof opts.onDone === 'function') opts.onDone();
                 requestAnimationFrame(() => {
-                    if (ui._hoveredOrderTicket != null && typeof ui._renderOrderGroupBracket === 'function') {
-                        ui._renderOrderGroupBracket(null, ui._hoveredOrderTicket);
+                    if (typeof ui._renderOrderGroupBracket === 'function') {
+                        ui._renderOrderGroupBracket(null, ui._hoveredOrderTicket ?? null);
                     }
                     if (typeof ui._layoutOverlappingChartLines === 'function') {
                         ui._layoutOverlappingChartLines();
@@ -254,13 +257,13 @@
         }
     }
 
-    function isInOrderCorridor(ui, ticket, localX, localY) {
+    function getOrderCorridorBounds(ui, ticket) {
         if (!ui || ticket == null || typeof ui._getAllChartGroupEntries !== 'function' || typeof ui._getLineCanvasHitMetrics !== 'function') {
-            return false;
+            return null;
         }
         const found = ui._getAllChartGroupEntries().find(([t]) => String(t) === String(ticket));
         const data = found && found[1];
-        if (!data || data.destroyed) return false;
+        if (!data || data.destroyed) return null;
         const isLeft = (typeof ui._isLeftSideOrderData === 'function')
             ? ui._isLeftSideOrderData(data)
             : Boolean(data.isPendingOrderData && !(data.ord && data.ord.isDraft));
@@ -270,6 +273,7 @@
         let minLeft = Infinity;
         let maxRight = -Infinity;
         let paneW = 0;
+        let paneH = 0;
         let count = 0;
 
         for (const a of adapters) {
@@ -280,8 +284,13 @@
                 if (m.y + 10 > maxBottom) maxBottom = m.y + 10;
             }
             const c = m && m.cache;
-            if (m && m.pane && typeof m.pane.width === 'function' && Number.isFinite(m.pane.width())) {
-                paneW = Math.max(paneW, Number(m.pane.width()));
+            if (m && m.pane) {
+                if (typeof m.pane.width === 'function' && Number.isFinite(m.pane.width())) {
+                    paneW = Math.max(paneW, Number(m.pane.width()));
+                }
+                if (typeof m.pane.height === 'function' && Number.isFinite(m.pane.height())) {
+                    paneH = Math.max(paneH, Number(m.pane.height()));
+                }
             }
             if (!c || !Number.isFinite(c.top) || !Number.isFinite(c.bottom) || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
             count++;
@@ -292,7 +301,7 @@
         }
 
         // Also include exact price->Y coordinates for all order targets so off-screen/unpainted TP/SL anchors still guard corridor
-        const isExpanded = Boolean(ui._hoverScaleState && ui._hoverScaleState.isExpanded);
+        const isExpanded = Boolean(ui._hoverScaleState && ui._hoverScaleState.isExpanded && !ui._hoverScaleState.restoring);
         if (isExpanded) {
             const p2y = getMainSeriesPriceToY(ui);
             if (p2y) {
@@ -306,8 +315,9 @@
             }
         }
 
-        if (count === 0 && !Number.isFinite(minTop)) return false;
+        if (count === 0 && !Number.isFinite(minTop)) return null;
         if (!(paneW > 0)) paneW = Math.max(820, (Number.isFinite(maxRight) ? maxRight + 32 : 820));
+        if (!(paneH > 0)) paneH = Math.max(400, (Number.isFinite(maxBottom) ? maxBottom + 32 : 400));
         if (!Number.isFinite(minLeft)) minLeft = Math.max(0, paneW - 180);
         if (!Number.isFinite(maxRight)) maxRight = Math.min(paneW, 180);
 
@@ -315,7 +325,15 @@
         const padY = isExpanded ? 52 : 36;
         const corrLeft = isLeft ? 0 : Math.max(0, minLeft - padX);
         const corrRight = isLeft ? Math.min(paneW, maxRight + padX) : (isExpanded ? paneW + 90 : paneW);
-        return localX >= corrLeft && localX <= corrRight && localY >= (minTop - padY) && localY <= (maxBottom + padY);
+        const corrTop = minTop - padY;
+        const corrBottom = maxBottom + padY;
+        return { corrLeft, corrRight, corrTop, corrBottom, paneW, paneH, isLeft, isExpanded };
+    }
+
+    function isInOrderCorridor(ui, ticket, localX, localY) {
+        const b = getOrderCorridorBounds(ui, ticket);
+        if (!b) return false;
+        return localX >= b.corrLeft && localX <= b.corrRight && localY >= b.corrTop && localY <= b.corrBottom;
     }
 
     function sync(ui, ticketOrNull, hoverOrigRect) {
@@ -343,12 +361,15 @@
                 return;
             }
             const restoreState = ui._hoverScaleState;
+            restoreState.restoring = true;
             restoreState.hoverOrigRect = null;
+            renderOrderGroupBrackets(ui, null, null);
             runAnim(ui, psCtx.psApi, { from: restoreState.baselineFrom, to: restoreState.baselineTo }, psCtx.isLog, {
                 durationMs: 220,
                 restoreAutoScale: Boolean(restoreState.baselineAutoScale),
                 onDone: () => {
                     if (ui._hoverScaleState === restoreState) ui._hoverScaleState = null;
+                    renderOrderGroupBrackets(ui, null, null);
                 },
             });
             return;
@@ -367,6 +388,7 @@
                 baselineTo: cur.to,
                 baselineAutoScale: autoScale,
                 isExpanded: false,
+                restoring: false,
                 animRaf: null,
                 animToken: 0,
                 userModifiedScale: false,
@@ -376,6 +398,7 @@
 
         const curState = ui._hoverScaleState;
         curState.ticket = String(ticketOrNull);
+        curState.restoring = false;
         if (hoverOrigRect && (!curState.hoverOrigRect || !curState.isExpanded)) {
             curState.hoverOrigRect = hoverOrigRect;
         }
@@ -390,12 +413,15 @@
 
         if (!target) {
             if (curState.isExpanded) {
+                curState.restoring = true;
                 curState.hoverOrigRect = null;
+                renderOrderGroupBrackets(ui, null, null);
                 runAnim(ui, psCtx.psApi, { from: curState.baselineFrom, to: curState.baselineTo }, psCtx.isLog, {
                     durationMs: 220,
                     restoreAutoScale: Boolean(curState.baselineAutoScale),
                     onDone: () => {
                         if (ui._hoverScaleState === curState) ui._hoverScaleState = null;
+                        renderOrderGroupBrackets(ui, null, null);
                     },
                 });
             } else {
@@ -405,6 +431,7 @@
         }
 
         curState.isExpanded = true;
+        renderOrderGroupBrackets(ui, null, ticketOrNull);
         runAnim(ui, psCtx.psApi, target, psCtx.isLog, {
             durationMs: 240,
             restoreAutoScale: false,
@@ -879,7 +906,39 @@
                 overflow: hidden;
             `;
 
+            const paneW = Math.max(0, Math.round(cRect.width));
             const paneH = Math.max(0, Math.round(cRect.height));
+            let safeZoneHtml = '';
+            const hSt = ui._hoverScaleState;
+            if (hSt && hSt.isExpanded && !hSt.restoring && !hSt.userModifiedScale && isolateTarget != null) {
+                const zb = getOrderCorridorBounds(ui, isolateTarget);
+                if (zb && paneW > 40 && paneH > 40) {
+                    const bx = Math.max(2, Math.round(zb.corrLeft));
+                    const bRight = Math.min(paneW - 2, Math.round(Math.min(paneW - 2, zb.corrRight)));
+                    const by = Math.max(2, Math.round(zb.corrTop));
+                    const bBot = Math.min(paneH - 2, Math.round(zb.corrBottom));
+                    const bw = bRight - bx;
+                    const bh = bBot - by;
+                    if (bw >= 24 && bh >= 24) {
+                        const spec0 = specs[0];
+                        const baseCol = (spec0 && spec0.sideColor) ? spec0.sideColor : '#2962ff';
+                        const isSellTint = String(baseCol).toLowerCase().includes('f23645');
+                        const tintRgb = isSellTint ? '242,54,69' : (zb.isLeft ? '245,158,11' : '41,98,255');
+                        const brdCol = `rgba(${tintRgb},${isDark ? '0.44' : '0.36'})`;
+                        const tickCol = `rgba(${tintRgb},${isDark ? '0.75' : '0.68'})`;
+                        const bgCol = `rgba(${tintRgb},${isDark ? '0.028' : '0.020'})`;
+                        const chipBg = isDark ? 'rgba(19,23,34,0.82)' : 'rgba(255,255,255,0.88)';
+                        const chipPos = zb.isLeft ? 'bottom:5px;right:6px;' : 'bottom:5px;left:6px;';
+                        safeZoneHtml = `<div id="tv-hover-safe-zone" style="position:absolute;left:${bx}px;top:${by}px;width:${bw}px;height:${bh}px;border:1px dashed ${brdCol};background:${bgCol};border-radius:8px;box-sizing:border-box;pointer-events:none;">
+                            <span style="position:absolute;top:-1px;left:-1px;width:8px;height:8px;border-top:2px solid ${tickCol};border-left:2px solid ${tickCol};border-top-left-radius:7px;"></span>
+                            <span style="position:absolute;top:-1px;right:-1px;width:8px;height:8px;border-top:2px solid ${tickCol};border-right:2px solid ${tickCol};border-top-right-radius:7px;"></span>
+                            <span style="position:absolute;bottom:-1px;left:-1px;width:8px;height:8px;border-bottom:2px solid ${tickCol};border-left:2px solid ${tickCol};border-bottom-left-radius:7px;"></span>
+                            <span style="position:absolute;bottom:-1px;right:-1px;width:8px;height:8px;border-bottom:2px solid ${tickCol};border-right:2px solid ${tickCol};border-bottom-right-radius:7px;"></span>
+                            <span style="position:absolute;${chipPos}padding:1px 6px;border-radius:4px;background:${chipBg};border:1px solid ${brdCol};color:${tickCol};font-size:9.5px;font-weight:600;line-height:14px;white-space:nowrap;backdrop-filter:blur(3px);">Safe hover zone</span>
+                        </div>`;
+                    }
+                }
+            }
             const renderSide = (list, laneTotal, isLeftSide) => list.map((s) => {
                 const rawTop = Math.round(s.minY);
                 const rawBot = Math.round(s.maxY);
@@ -905,7 +964,7 @@
                 </div>`;
             }).join('');
 
-            rail.innerHTML = renderSide(rightSpecs, rightLanes, false) + renderSide(leftSpecs, leftLanes, true);
+            rail.innerHTML = safeZoneHtml + renderSide(rightSpecs, rightLanes, false) + renderSide(leftSpecs, leftLanes, true);
         } catch (_) {}
     }
 
@@ -1246,6 +1305,7 @@
         cancel,
         markUserOverride,
         onDrawFrame,
+        getOrderCorridorBounds,
         isInOrderCorridor,
         hasActiveInteractionLock,
         setCardSqueezeTier,

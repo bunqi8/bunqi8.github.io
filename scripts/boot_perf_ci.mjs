@@ -438,7 +438,9 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                         const vrWhileDrag = psApi.getVisiblePriceRange();
                         const stillExpDrag = Boolean(ui._hoverScaleState?.isExpanded && vrWhileDrag && vrWhileDrag.to >= farTp);
                         ui._isDraggingTargetLine = false;
-                        corridorDragLockOk = inCorr && heldTicket && stillExpDrag;
+                        const safeZoneEl = iframeDoc?.getElementById('tv-hover-safe-zone');
+                        const safeZoneShownOk = Boolean(safeZoneEl && getComputedStyle(safeZoneEl).pointerEvents === 'none' && safeZoneEl.getBoundingClientRect().width > 50 && safeZoneEl.textContent.includes('Safe hover zone'));
+                        corridorDragLockOk = inCorr && heldTicket && stillExpDrag && safeZoneShownOk;
                       }
                     } catch (_) { ui._isDraggingTargetLine = false; }
                     const row2Leave = document.querySelector(`.tv-bp-pos-row[data-ticket="${paperPos.ticket}"]`) || row2;
@@ -447,7 +449,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const rstVr = psApi.getVisiblePriceRange();
                     const initSpan = Math.max(1, initVr.to - initVr.from);
                     const rstSpan = rstVr ? (rstVr.to - rstVr.from) : 0;
-                    const restoredOk = rstSpan > 0 && Math.abs(rstSpan - initSpan) / initSpan < 0.08;
+                    const restoredOk = rstSpan > 0 && Math.abs(rstSpan - initSpan) / initSpan < 0.08 && !iframeDoc?.getElementById('tv-hover-safe-zone');
                     liveChartScaleOk = Boolean(expandedBoth && timeUnchanged && corridorDragLockOk && restoredOk && targetDottedOk && targetCompactOk && estStableOk);
                   }
                 }
