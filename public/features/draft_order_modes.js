@@ -595,6 +595,11 @@
                         text-overflow: ellipsis !important;
                         white-space: nowrap !important;
                     }
+                    @media (min-width: 721px) and (pointer: fine) {
+                        #tv-mob-quick-draft-bar {
+                            display: none !important;
+                        }
+                    }
                     @media (max-width: 720px), (pointer: coarse) {
                         #tv-native-onchart-trade-widget {
                             max-width: calc(100vw - 132px) !important;
@@ -603,12 +608,86 @@
                             transition: max-height 0.24s ease, margin 0.24s ease, opacity 0.2s ease, visibility 0.24s ease !important;
                         }
                         body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget {
+                            display: none !important;
                             max-height: 0 !important;
-                            margin-top: 0 !important;
-                            margin-bottom: 0 !important;
+                            min-height: 0 !important;
+                            margin: 0 !important;
+                            padding: 0 !important;
                             opacity: 0 !important;
                             visibility: hidden !important;
                             pointer-events: none !important;
+                        }
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-series-item"] {
+                            padding-bottom: 0 !important;
+                            margin-bottom: 0 !important;
+                        }
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] {
+                            margin-top: 2px !important;
+                            padding-top: 0 !important;
+                        }
+                        body:not(.tv-mob-hud-visible) [data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-source-item"]:not(.tv-mob-fade-study) {
+                            min-height: 20px !important;
+                            height: auto !important;
+                            padding-top: 0 !important;
+                            padding-bottom: 0 !important;
+                        }
+                        #tv-mob-quick-draft-bar {
+                            position: absolute !important;
+                            bottom: 48px !important;
+                            left: 50% !important;
+                            transform: translateX(-50%) !important;
+                            z-index: 6 !important;
+                            display: inline-flex !important;
+                            align-items: center !important;
+                            gap: 5px !important;
+                            padding: 2px !important;
+                            border-radius: 8px !important;
+                            background: rgba(255, 255, 255, 0.88) !important;
+                            border: 1px solid rgba(19, 23, 34, 0.14) !important;
+                            backdrop-filter: blur(6px) !important;
+                            -webkit-backdrop-filter: blur(6px) !important;
+                            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12) !important;
+                            transition: opacity 0.22s ease, visibility 0.22s ease !important;
+                        }
+                        .chart-widget--themed-dark #tv-mob-quick-draft-bar {
+                            background: rgba(30, 34, 45, 0.90) !important;
+                            border-color: rgba(255, 255, 255, 0.16) !important;
+                            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38) !important;
+                        }
+                        body.tv-mob-hud-visible #tv-mob-quick-draft-bar {
+                            opacity: 0 !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
+                        }
+                        body:not(.tv-mob-hud-visible) #tv-mob-quick-draft-bar {
+                            opacity: 0.96 !important;
+                            visibility: visible !important;
+                            pointer-events: auto !important;
+                        }
+                        .tv-mob-qd-btn {
+                            height: 24px !important;
+                            padding: 0 9px !important;
+                            border-radius: 6px !important;
+                            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+                            font-size: 10.5px !important;
+                            font-weight: 800 !important;
+                            letter-spacing: 0.2px !important;
+                            cursor: pointer !important;
+                            display: inline-flex !important;
+                            align-items: center !important;
+                            gap: 3px !important;
+                            white-space: nowrap !important;
+                            touch-action: manipulation !important;
+                        }
+                        .tv-mob-qd-sell {
+                            background: rgba(242, 54, 69, 0.12) !important;
+                            border: 1px solid rgba(242, 54, 69, 0.38) !important;
+                            color: #f23645 !important;
+                        }
+                        .tv-mob-qd-buy {
+                            background: rgba(41, 98, 255, 0.12) !important;
+                            border: 1px solid rgba(41, 98, 255, 0.38) !important;
+                            color: #2962ff !important;
                         }
                         body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget .tv-dock-card,
                         body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget .tv-dock-card * {
@@ -804,9 +883,35 @@
                     scheduleHide();
                 };
 
+                const ensureQuickDraftBar = () => {
+                    try {
+                        const cw = iframeDoc.querySelector('.chart-widget');
+                        if (!cw || cw.querySelector('#tv-mob-quick-draft-bar')) return;
+                        const qdBar = iframeDoc.createElement('div');
+                        qdBar.id = 'tv-mob-quick-draft-bar';
+                        qdBar.innerHTML = `
+                            <button id="tv-mob-qd-sell" type="button" class="tv-mob-qd-btn tv-mob-qd-sell" title="Draft Market Sell Order">↘ SELL MKT</button>
+                            <button id="tv-mob-qd-buy" type="button" class="tv-mob-qd-btn tv-mob-qd-buy" title="Draft Market Buy Order">↗ BUY MKT</button>
+                        `;
+                        const triggerDraftMkt = (side) => {
+                            const ui = window.TradeUIInstance;
+                            if (!ui || typeof ui.openDraftOrderLine !== 'function') return;
+                            const px = side === 'SELL'
+                                ? (Number(ui.currentBid) || Number(ui.currentAsk) || null)
+                                : (Number(ui.currentAsk) || Number(ui.currentBid) || null);
+                            ui.openDraftOrderLine(side, px, { forceMarket: true });
+                        };
+                        qdBar.querySelector('#tv-mob-qd-sell').onclick = (e) => { e.stopPropagation(); triggerDraftMkt('SELL'); };
+                        qdBar.querySelector('#tv-mob-qd-buy').onclick = (e) => { e.stopPropagation(); triggerDraftMkt('BUY'); };
+                        cw.appendChild(qdBar);
+                    } catch (_) {}
+                };
+                ensureQuickDraftBar();
+
                 // Tag non-Volume study legend rows so Volume stays visible while other studies auto-hide after 5s
                 const tagNonVolumeStudies = () => {
                     try {
+                        ensureQuickDraftBar();
                         iframeDoc.querySelectorAll('[data-qa-id="legend-sources-wrapper"] [data-qa-id="legend-source-item"]').forEach((item) => {
                             const titleEl = item.querySelector('[data-qa-id~="legend-source-title"]');
                             const rawTitle = String((titleEl && titleEl.textContent) || '').trim().toLowerCase();
@@ -827,10 +932,12 @@
                     revealAll(iframeDoc.querySelector('.chart-widget'));
                 }
 
+                const isQuickDraftTarget = (t) => Boolean(t && t.closest && t.closest('#tv-mob-quick-draft-bar'));
                 const isHudOrConfirmTarget = (t) => Boolean(t && t.closest && t.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill, [data-qa-id="legend-sources-wrapper"]'));
 
                 iframeDoc.addEventListener('pointerdown', (e) => {
                     if (!e || e.pointerType !== 'touch' || e.isPrimary === false) return;
+                    if (isQuickDraftTarget(e.target)) return;
                     const cw = e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
                     if (isHudOrConfirmTarget(e.target) || (e.target && e.target.closest && e.target.closest('.control-bar-wrapper'))) {
                         revealAll(cw);
@@ -842,6 +949,7 @@
 
                 iframeDoc.addEventListener('pointermove', (e) => {
                     if (!e || e.pointerType !== 'touch') return;
+                    if (isQuickDraftTarget(e.target)) return;
                     if (touchDrag && e.pointerId === touchDrag.id) {
                         if (Math.hypot(e.clientX - touchDrag.x, e.clientY - touchDrag.y) > 4) {
                             revealAll(touchDrag.cw || (e.target && e.target.closest ? e.target.closest('.chart-widget') : null));
@@ -854,6 +962,7 @@
 
                 iframeDoc.addEventListener('touchmove', (e) => {
                     const t = e && e.target;
+                    if (isQuickDraftTarget(t)) return;
                     const cw = t && t.closest ? t.closest('.chart-widget') : null;
                     if (cw || isHudOrConfirmTarget(t)) {
                         revealAll(cw);
@@ -869,6 +978,7 @@
                 iframeDoc.addEventListener('pointerup', (e) => {
                     if (!e || e.pointerType !== 'touch') return;
                     if (touchDrag && e.pointerId === touchDrag.id) touchDrag = null;
+                    if (isQuickDraftTarget(e.target)) return;
                     const cw = e.target && e.target.closest ? e.target.closest('.chart-widget') : null;
                     if (cw || isHudOrConfirmTarget(e.target)) {
                         revealAll(cw);

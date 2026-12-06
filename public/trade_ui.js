@@ -1980,7 +1980,7 @@
             }
 
             widget.style.cssText = `
-                display: inline-flex !important;
+                display: inline-flex;
                 flex-direction: row !important;
                 align-items: center !important;
                 align-self: flex-start !important;
@@ -1991,8 +1991,8 @@
                 -webkit-user-select: none !important;
                 -webkit-touch-callout: none !important;
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
-                margin-top: 4px !important;
-                margin-bottom: 4px !important;
+                margin-top: 2px;
+                margin-bottom: 2px;
                 padding: 0 !important;
                 pointer-events: none !important;
                 z-index: 20 !important;
