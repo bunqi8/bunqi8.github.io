@@ -4672,6 +4672,12 @@
                 }
 
                 if (!quotes) quotes = {};
+                if (quotes && typeof quotes === 'object') {
+                    const qAccId = acc ? String(acc.id || '') : '';
+                    for (const [qSym, qVal] of Object.entries(quotes)) {
+                        this._recordLiveQuote(qSym, qVal, qAccId);
+                    }
+                }
 
                 const POPULAR_DEFAULTS = {
                     'BTCUSD': { last: 67420.50, open: 66880.00, change: 0.81, bid: 67415.00, ask: 67425.00 },
@@ -5096,34 +5102,56 @@
             this.tickListeners.delete(callback);
         }
 
+        _recordLiveQuote(rawSym, quoteObj, accountId = '') {
+            if (!rawSym || !quoteObj) return;
+            const cleanSym = String(rawSym).split(':').pop().toUpperCase().trim();
+            if (!cleanSym) return;
+            const bid = Number(quoteObj.bid || quoteObj.last || quoteObj.close || 0);
+            const ask = Number(quoteObj.ask || quoteObj.last || quoteObj.close || 0);
+            if (!(bid > 0 || ask > 0)) return;
+            const qRec = {
+                symbol: cleanSym,
+                bid: bid > 0 ? bid : ask,
+                ask: ask > 0 ? ask : bid,
+                last: Number(quoteObj.last || quoteObj.close || bid || ask || 0),
+                time: Number(quoteObj.time || Date.now()),
+                updatedAt: Date.now(),
+                accountId: accountId ? String(accountId) : '',
+                endpointId: quoteObj.endpointId ? String(quoteObj.endpointId) : ''
+            };
+            if (!this._liveQuotesBySymbol) this._liveQuotesBySymbol = new Map();
+            if (!this._liveQuotesByAccountSymbol) this._liveQuotesByAccountSymbol = new Map();
+            const canonSym = typeof this.canonicalizeSymbol === 'function' ? this.canonicalizeSymbol(cleanSym) : cleanSym;
+            const actId = this.activeAccountId ? String(this.activeAccountId) : '';
+            if (!qRec.accountId || !actId || qRec.accountId === actId || !this._liveQuotesBySymbol.has(cleanSym)) {
+                this._liveQuotesBySymbol.set(cleanSym, qRec);
+                if (canonSym && canonSym !== cleanSym) this._liveQuotesBySymbol.set(canonSym, qRec);
+            }
+            if (qRec.accountId) {
+                this._liveQuotesByAccountSymbol.set(`${qRec.accountId}:${cleanSym}`, qRec);
+                if (canonSym && canonSym !== cleanSym) {
+                    this._liveQuotesByAccountSymbol.set(`${qRec.accountId}:${canonSym}`, qRec);
+                }
+            }
+        }
+
         /** Dispatches a live tick to matching listeners, filtering by bridge, account, and symbol when specified. */
         _dispatchTickToListeners(tickMsg, endpointId) {
             const msgSym = tickMsg && tickMsg.symbol ? String(tickMsg.symbol).split(':').pop().toUpperCase().trim() : '';
             if (msgSym && tickMsg) {
-                if (!this._liveQuotesBySymbol) this._liveQuotesBySymbol = new Map();
-                const bid = Number(tickMsg.bid || tickMsg.last || tickMsg.close || 0);
-                const ask = Number(tickMsg.ask || tickMsg.last || tickMsg.close || 0);
-                if (bid > 0 || ask > 0) {
-                    const qRec = {
-                        symbol: msgSym,
-                        bid: bid > 0 ? bid : ask,
-                        ask: ask > 0 ? ask : bid,
-                        last: Number(tickMsg.last || tickMsg.close || bid || ask || 0),
-                        time: Number(tickMsg.time || Date.now()),
-                        accountId: tickMsg.account_id ? String(tickMsg.account_id) : '',
-                        endpointId: endpointId || ''
-                    };
-                    this._liveQuotesBySymbol.set(msgSym, qRec);
-                    const canonSym = typeof this.canonicalizeSymbol === 'function' ? this.canonicalizeSymbol(msgSym) : msgSym;
-                    if (canonSym && canonSym !== msgSym) this._liveQuotesBySymbol.set(canonSym, qRec);
-                }
+                this._recordLiveQuote(msgSym, { ...tickMsg, endpointId }, tickMsg.account_id ? String(tickMsg.account_id) : '');
             }
+            let deliveredToChart = false;
             this.tickListeners.forEach((info, cb) => {
                 if (info && info.endpointId && endpointId && info.endpointId !== endpointId) return;
                 if (tickMsg.account_id && info && info.accountId && String(tickMsg.account_id) !== String(info.accountId)) return;
                 if (msgSym && info && info.symbol && info.symbol !== msgSym) return;
+                deliveredToChart = true;
                 try { cb(tickMsg); } catch (_) {}
             });
+            if (deliveredToChart || (this.tickListeners && this.tickListeners.size === 0)) {
+                this._lastTickReceivedTime = Date.now();
+            }
             if (typeof window !== 'undefined' && window.TVBrokerPanel && typeof window.TVBrokerPanel.onMt5QuoteTick === 'function') {
                 try { window.TVBrokerPanel.onMt5QuoteTick(tickMsg); } catch (_) {}
             }
@@ -5364,10 +5392,10 @@
                                 }
                                 this.notifyPingListeners(ep.id, livePing);
                             } else if (msg.type === 'tick') {
-                                this._lastTickReceivedTime = Date.now();
                                 msg.endpointId = ep.id;
                                 this._dispatchTickToListeners(msg, ep.id);
                             } else if (msg.type === 'positions') {
+                                ep.status = 'online';
                                 const newPositions = Array.isArray(msg.positions) ? msg.positions : [];
                                 // Reliably update positions strictly for accounts serviced by this WebSocket endpoint
                                 const epAccounts = (this.accounts || []).filter(acc => !acc.endpointId || acc.endpointId === ep.id || acc.endpointUrl === ep.url);
@@ -5394,14 +5422,26 @@
                                         this.positions = activePos;
                                         this._persistAccountsCache();
                                         this.notifyPositionListeners(this.positions);
+                                    } else {
+                                        this._persistAccountsCache();
+                                        if (typeof window !== 'undefined' && window.TVBrokerPanel && typeof window.TVBrokerPanel.scheduleRefresh === 'function') {
+                                            window.TVBrokerPanel.scheduleRefresh('mt5');
+                                        }
                                     }
                                 } else if (newPositions.length === 0 || epAccounts.length <= 1) {
                                     this.positions = newPositions;
                                     this.notifyPositionListeners(this.positions);
+                                } else {
+                                    this._persistAccountsCache();
+                                    if (typeof window !== 'undefined' && window.TVBrokerPanel && typeof window.TVBrokerPanel.scheduleRefresh === 'function') {
+                                        window.TVBrokerPanel.scheduleRefresh('mt5');
+                                    }
                                 }
                             } else if (msg.type === 'orders') {
+                                ep.status = 'online';
                                 this._applyWebSocketOrdersUpdate(ep.id, msg.orders);
                             } else if (msg.type === 'accounts') {
+                                ep.status = 'online';
                                 this.handleWebSocketAccountsUpdate(ep.id, msg);
                             } else if (msg.type === 'dynamic_sl') {
                                 this._handleDynamicSlSnapshot(msg, ep.id);

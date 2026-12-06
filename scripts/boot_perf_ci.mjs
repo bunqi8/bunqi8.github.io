@@ -1342,8 +1342,81 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const posPnlLive2 = document.querySelector('[data-live="pos-pnl-77701"]')?.textContent || '';
               const liveUpnlTxt2 = document.querySelector('[data-live="upnl"]')?.textContent || '';
               const liveDockSyncOk = eqDiffUpnlShown && posRecoveredTab && posPxLive.includes('89,100') && posPnlLive1 !== posPnlLive2 && liveUpnlTxt2.includes(posPnlLive2);
-              if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; }
+
+              // Verify Inspecting Mode updates BOTH active chart account AND inspected account in real time,
+              // plus Closed-Dock Strip hides account name and reveals quick-jump (Positions/Orders/Fleet) buttons
+              const accRegular = api.accounts.find((a) => String(a.id) === 'acc_regular');
+              api.activeAccountId = 'acc_5ers';
+              if (acc5ers) {
+                acc5ers.nickname = '5ersBoot';
+                acc5ers.balance = 10000;
+                acc5ers.equity = 10050;
+                acc5ers.positions = [{ ticket: 77701, account_id: 'acc_5ers', symbol: 'BTCUSD', type: 'BUY', lots: 0.1, open_price: 89000, current_price: 89500, profit: 50, swap: 0, commission: 0 }];
+                acc5ers.orders = [];
+              }
+              if (accRegular) {
+                accRegular.nickname = 'DerivDemoB';
+                accRegular.balance = 10000;
+                accRegular.equity = 10025;
+                accRegular.positions = [{ ticket: 88801, account_id: 'acc_regular', symbol: 'ETHUSD', type: 'BUY', lots: 1, open_price: 3000, current_price: 3025, profit: 25, swap: 0, commission: 0 }];
+                accRegular.orders = [{ ticket: 88802, account_id: 'acc_regular', symbol: 'ETHUSD', type: 'BUY_LIMIT', lots: 0.5, price: 2950 }];
+              }
+              api.positions = acc5ers ? acc5ers.positions : [];
+              api.orders = [];
+              bp.inspectedMt5AccountId = 'acc_regular';
+              bp.subTabs.mt5 = 'positions';
+              dock.openTab('mt5');
+              bp.renderOrPatch('mt5', true);
+              bp.syncBadgesToDock();
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+              let chartTickCountWhileInspecting = 0;
+              const testChartCb = () => { chartTickCountWhileInspecting++; };
+              api.tickListeners.set(testChartCb, { endpointId: 'ep_test', accountId: 'acc_5ers', symbol: 'BTCUSD' });
+              const inspRowPxBefore = document.querySelector('[data-live="pos-px-88801"]')?.textContent || '';
+              const inspRowPnlBefore = document.querySelector('[data-live="pos-pnl-88801"]')?.textContent || '';
+              const activeStripBefore = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
+              api._dispatchTickToListeners({ type: 'tick', symbol: 'BTCUSD', bid: 89600, ask: 89610, last: 89600, account_id: 'acc_5ers' }, 'ep_test');
+              api._recordLiveQuote('ETHUSD', { bid: 3110, ask: 3112, last: 3110 }, 'acc_regular');
+              bp.onMt5QuoteTick();
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const inspRowPxAfter = document.querySelector('[data-live="pos-px-88801"]')?.textContent || '';
+              const inspRowPnlAfter = document.querySelector('[data-live="pos-pnl-88801"]')?.textContent || '';
+              const activeStripAfter = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
+              api.tickListeners.delete(testChartCb);
+              const inspectDualLiveOk = chartTickCountWhileInspecting === 1
+                && activeStripBefore !== activeStripAfter
+                && inspRowPxBefore !== inspRowPxAfter
+                && inspRowPnlBefore !== inspRowPnlAfter;
+
+              bp.inspectedMt5AccountId = null;
+              dock.collapse();
+              bp.syncBadgesToDock();
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const mt5ClosedLiveTxt = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
+              const qJumpsEl = document.getElementById('tv-dock-quick-jumps');
+              const qJumpsVisibleClosed = Boolean(qJumpsEl && getComputedStyle(qJumpsEl).display !== 'none');
+              const qPosTxt = qJumpsEl?.querySelector('[data-qjump="positions"]')?.textContent || '';
+              const qOrdTxt = qJumpsEl?.querySelector('[data-qjump="orders"]')?.textContent || '';
+              const qFltTxt = qJumpsEl?.querySelector('[data-qjump="fleet"]')?.textContent || '';
+              const qFleetBtn = qJumpsEl?.querySelector('[data-qjump="fleet"]');
+              if (qFleetBtn) qFleetBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const openedFleetFromClosed = dock.isOpen && dock.activeTabId === 'mt5' && bp.subTabs.mt5 === 'fleet';
+              const qJumpsHiddenOpen = Boolean(qJumpsEl && getComputedStyle(qJumpsEl).display === 'none');
+              const mt5OpenLiveTxt = document.querySelector('[data-dock-tab="mt5"] .tv-dock-tab-live')?.textContent || '';
+              const closedStripUiOk = !mt5ClosedLiveTxt.includes('5ersBoot')
+                && mt5ClosedLiveTxt.includes('$')
+                && mt5OpenLiveTxt.includes('5ersBoot')
+                && qJumpsVisibleClosed
+                && qPosTxt.includes('Positions') && qOrdTxt.includes('Orders') && qFltTxt.includes('Fleet')
+                && openedFleetFromClosed
+                && qJumpsHiddenOpen;
+
+              if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }
+              if (accRegular) { accRegular.positions = []; accRegular.orders = []; }
               api.positions = [];
+              api.orders = [];
 
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
@@ -1356,8 +1429,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, openedFleetFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }

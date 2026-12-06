@@ -90,6 +90,8 @@
             this.confirmActionKey = null; // e.g. 'pos:123', 'ord:456', 'exit_acc:acc1'
             this.inlineDraft = null;      // { key, kind, brokerKey, accountId, item, tp, sl, hideTp, hideSl, price, lots, dynEnabled, dynTrigger, dynTf, dynExitMode, dynExitPrice, dynWickTrail, hadExistingDyn, saving, err }
             this._pendingRefreshRaf = null;
+            this._inspectQuoteTimer = null;
+            this._inspectQuoteInFlight = false;
 
             this.injectStyles();
             this.bindLiveListeners();
@@ -423,12 +425,14 @@
             this.slots.set(brokerKey, slotEl);
             this.renderOrPatch(brokerKey, true);
             this.syncBadgesToDock();
+            this._syncInspectQuoteLoop();
         }
 
         unmount(brokerKey) {
             if (this.activeBroker === brokerKey) {
                 this.activeBroker = null;
             }
+            this._syncInspectQuoteLoop();
         }
 
         getMt5Accounts() {
@@ -508,10 +512,33 @@
             }
         }
 
-        _lookupQuoteForSymbol(symRaw) {
+        _lookupQuoteForSymbol(symRaw, accountId = null) {
             const sym = cleanSymName(symRaw);
             if (!sym) return null;
             const ui = window.TradeUIInstance;
+            const api = window.MT5API;
+            const activeId = api && api.activeAccountId ? String(api.activeAccountId) : '';
+            const accIdStr = accountId ? String(accountId).trim() : '';
+            const isChartAcc = !accIdStr || !activeId || accIdStr === activeId;
+
+            if (isChartAcc && ui && cleanSymName(ui.currentSymbol) === sym) {
+                const bid = Number(ui.currentBid || 0);
+                const ask = Number(ui.currentAsk || 0);
+                const last = Number(ui.currentLivePrice || 0);
+                if (bid > 0 || ask > 0 || last > 0) {
+                    return { bid: bid || last || ask, ask: ask || last || bid, last: last || bid || ask };
+                }
+            }
+            if (accIdStr && api && api._liveQuotesByAccountSymbol) {
+                const nowMs = Date.now();
+                const accDirect = api._liveQuotesByAccountSymbol.get(`${accIdStr}:${sym}`);
+                if (accDirect && (!accDirect.updatedAt || (nowMs - accDirect.updatedAt) < 15000)) return accDirect;
+                if (typeof api.canonicalizeSymbol === 'function') {
+                    const canon = api.canonicalizeSymbol(sym);
+                    const accCanon = canon ? api._liveQuotesByAccountSymbol.get(`${accIdStr}:${canon}`) : null;
+                    if (accCanon && (!accCanon.updatedAt || (nowMs - accCanon.updatedAt) < 15000)) return accCanon;
+                }
+            }
             if (ui && cleanSymName(ui.currentSymbol) === sym) {
                 const bid = Number(ui.currentBid || 0);
                 const ask = Number(ui.currentAsk || 0);
@@ -520,7 +547,6 @@
                     return { bid: bid || last || ask, ask: ask || last || bid, last: last || bid || ask };
                 }
             }
-            const api = window.MT5API;
             if (api && api._liveQuotesBySymbol) {
                 const direct = api._liveQuotesBySymbol.get(sym);
                 if (direct) return direct;
@@ -537,10 +563,11 @@
             return null;
         }
 
-        estimateMt5PosLivePnl(pos) {
+        estimateMt5PosLivePnl(pos, fallbackAccId = null) {
             const carry = Number(pos.swap || 0) + Number(pos.commission || 0);
             const ui = window.TradeUIInstance;
-            const q = this._lookupQuoteForSymbol(pos.symbol);
+            const accId = (pos && pos.account_id) ? String(pos.account_id) : (fallbackAccId ? String(fallbackAccId) : '');
+            const q = this._lookupQuoteForSymbol(pos.symbol, accId);
             if (q && ui && typeof ui._estimatePositionPnlAtPrice === 'function') {
                 const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
                 const livePx = (isBuy ? Number(q.bid || 0) : Number(q.ask || 0)) || Number(q.last || 0);
@@ -680,8 +707,9 @@
             }
 
             let unrealizedPnl = 0;
+            const accIdStr = String(acc.id || '');
             for (let i = 0; i < positions.length; i++) {
-                unrealizedPnl += this.estimateMt5PosLivePnl(positions[i]).pnl;
+                unrealizedPnl += this.estimateMt5PosLivePnl(positions[i], accIdStr).pnl;
             }
 
             const balance = Number(acc.balance || 0);
@@ -987,26 +1015,39 @@
                 const flt = (window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
+                const fltPending = (flt && flt.counts && flt.counts.pending) || 0;
                 const diffCnt = (flt && flt.counts && flt.counts.diff) || 0;
                 const algoOff = Boolean(activeAcc.connected !== false && activeAcc.is_connected !== false && activeAcc.trade_allowed === false);
                 const subBadgeText = inspTag || (diffCnt > 0 ? `⚠ ${diffCnt}` : (algoOff ? '⊘ Algo OFF' : ''));
+                const openLiveText = `${accName} · ${eqText}${pnlText}`;
+                const closedLiveText = `${eqText}${pnlText}`;
 
                 dock.updateTabLiveText('mt5', {
-                    liveText: `${accName} · ${eqText}${pnlText}`,
+                    liveText: dock.isOpen ? openLiveText : closedLiveText,
+                    openLiveText,
+                    closedLiveText,
                     liveColor: liveCol,
                     liveTitle: `Active MT5 Account: ${accName} · Equity ${eqText}${pnlText}${algoOff ? ' | ⚠ Algo Trading OFF in MT5 — open MT5 tab to enable' : ''}`,
                     badge: cnt > 0 ? String(cnt) : '',
                     subBadge: subBadgeText,
-                    algoOff
+                    algoOff,
+                    quickJumps: [
+                        { id: 'positions', label: 'Positions', count: m.positions.length },
+                        { id: 'orders', label: 'Orders', count: m.orders.length },
+                        { id: 'fleet', label: 'Fleet', count: fltPending, diffCount: diffCnt }
+                    ]
                 });
             } else {
                 dock.updateTabLiveText('mt5', {
                     liveText: 'Offline',
+                    openLiveText: 'Offline',
+                    closedLiveText: 'Offline',
                     liveColor: '#f23645',
                     liveTitle: 'MT5 Offline',
                     badge: '',
                     subBadge: '',
-                    algoOff: false
+                    algoOff: false,
+                    quickJumps: []
                 });
             }
 
@@ -1235,10 +1276,11 @@
             }
 
             if (activeSub === 'positions') {
+                const targetId = snap.targetAccount ? String(snap.targetAccount.id || '') : '';
                 for (let i = 0; i < snap.positions.length; i++) {
                     const p = snap.positions[i];
                     const est = brokerKey === 'mt5'
-                        ? this.estimateMt5PosLivePnl(p)
+                        ? this.estimateMt5PosLivePnl(p, targetId)
                         : { pnl: Number(p.profit || 0), livePx: Number(p.current_price || p.open_price || 0) };
                     setText(`[data-live="pos-px-${p.ticket}"]`, est.livePx ? fmtNum(est.livePx, 3) : '—');
                     setText(`[data-live="pos-pnl-${p.ticket}"]`, fmtSignedMoney(est.pnl, snap.currencySym), est.pnl >= 0 ? '#089981' : '#f23645');
@@ -1629,9 +1671,9 @@
                         <tbody>
                             ${positions.map((p) => {
                                 const isBuy = String(p.type || 'BUY').toUpperCase() === 'BUY';
-                                const est = brokerKey === 'mt5' ? this.estimateMt5PosLivePnl(p) : { pnl: Number(p.profit || 0), livePx: Number(p.current_price || p.open_price || 0) };
-                                const pnlCol = est.pnl >= 0 ? '#089981' : '#f23645';
                                 const accId = p.account_id ? String(p.account_id) : targetId;
+                                const est = brokerKey === 'mt5' ? this.estimateMt5PosLivePnl(p, accId) : { pnl: Number(p.profit || 0), livePx: Number(p.current_price || p.open_price || 0) };
+                                const pnlCol = est.pnl >= 0 ? '#089981' : '#f23645';
                                 const tpEff = this.getEffectiveTarget(p, 'tp', accId);
                                 const slEff = this.getEffectiveTarget(p, 'sl', accId);
                                 const tpVal = tpEff.price;
@@ -2680,6 +2722,8 @@
                         this.inspectedMt5AccountId = id;
                         this.renderOrPatch('mt5', true);
                         this.syncBadgesToDock();
+                        this._syncInspectQuoteLoop();
+                        this._pollInspectQuotesOnce();
                         if (window.MT5API) {
                             Promise.allSettled([
                                 window.MT5API.fetchPositions(id),
@@ -2700,6 +2744,7 @@
                     this.confirmActionKey = null;
                     this.renderOrPatch('mt5', true);
                     this.syncBadgesToDock();
+                    this._syncInspectQuoteLoop();
                 };
             }
 
@@ -2712,6 +2757,7 @@
                     this.confirmActionKey = null;
                     this.renderOrPatch('mt5', true);
                     this.syncBadgesToDock();
+                    this._syncInspectQuoteLoop();
                 };
             }
 
@@ -3117,11 +3163,20 @@
 
             slot.querySelectorAll('.tv-bp-inspect-acc').forEach((btn) => {
                 btn.onclick = () => {
-                    this.inspectedMt5AccountId = btn.getAttribute('data-account');
+                    const id = btn.getAttribute('data-account');
+                    this.inspectedMt5AccountId = id;
                     this.subTabs.mt5 = 'positions';
                     this.confirmActionKey = null;
                     this.renderOrPatch('mt5', true);
                     this.syncBadgesToDock();
+                    this._syncInspectQuoteLoop();
+                    this._pollInspectQuotesOnce();
+                    if (id && window.MT5API) {
+                        Promise.allSettled([
+                            window.MT5API.fetchPositions(id),
+                            window.MT5API.fetchOrders(id)
+                        ]).then(() => this.scheduleRefresh('mt5'));
+                    }
                 };
             });
 
@@ -3133,6 +3188,7 @@
                         this.inspectedMt5AccountId = null;
                         this.renderOrPatch('mt5', true);
                         this.syncBadgesToDock();
+                        this._syncInspectQuoteLoop();
                     }
                 };
             });
@@ -3686,6 +3742,62 @@
                 } catch (_) {}
             }
             performJumpAndDraw();
+        }
+
+        async _pollInspectQuotesOnce() {
+            if (this._inspectQuoteInFlight) return;
+            const dock = window.TVBottomDock;
+            const api = window.MT5API;
+            if (!api || !api.isConnected || typeof api.fetchQuotes !== 'function') return;
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (!dock || !dock.isOpen || this._resolveVisibleBrokerKey() !== 'mt5') return;
+
+            const target = this.getTargetMt5Account();
+            if (!target || !target.id) return;
+            const targetId = String(target.id);
+            const activeId = api.activeAccountId ? String(api.activeAccountId) : '';
+            const isInspecting = Boolean(this.inspectedMt5AccountId && activeId && targetId !== activeId);
+            const ui = window.TradeUIInstance;
+            const chartSym = cleanSymName(ui && ui.currentSymbol);
+            const m = this.getMt5AccountMetrics(target);
+            const syms = [];
+            const seen = new Set();
+            for (let i = 0; i < m.positions.length; i++) {
+                const s = cleanSymName(m.positions[i] && m.positions[i].symbol);
+                if (!s || seen.has(s)) continue;
+                if (isInspecting || s !== chartSym) {
+                    seen.add(s);
+                    syms.push(s);
+                }
+            }
+            if (!syms.length) return;
+
+            this._inspectQuoteInFlight = true;
+            try {
+                await api.fetchQuotes(syms, targetId);
+                this.onMt5QuoteTick();
+            } catch (_) {
+            } finally {
+                this._inspectQuoteInFlight = false;
+            }
+        }
+
+        _syncInspectQuoteLoop() {
+            const dock = window.TVBottomDock;
+            const shouldRun = Boolean(
+                dock && dock.isOpen && this._resolveVisibleBrokerKey() === 'mt5' &&
+                window.MT5API && window.MT5API.isConnected
+            );
+            if (!shouldRun) {
+                if (this._inspectQuoteTimer) {
+                    clearInterval(this._inspectQuoteTimer);
+                    this._inspectQuoteTimer = null;
+                }
+                return;
+            }
+            if (!this._inspectQuoteTimer) {
+                this._inspectQuoteTimer = setInterval(() => this._pollInspectQuotesOnce(), 450);
+            }
         }
 
         scheduleRefresh(brokerKey = null) {

@@ -211,6 +211,49 @@
                     margin-left: 2px;
                     border-left: 1px solid rgba(100, 116, 139, 0.25);
                 }
+                #tv-bottom-dock:not(.dock-open) .tv-dock-tab-live {
+                    min-width: 0;
+                    max-width: 195px;
+                }
+                .tv-dock-quick-jumps {
+                    display: inline-flex;
+                    align-items: center;
+                    align-self: center;
+                    gap: 4px;
+                    padding: 0 6px;
+                    margin: 0 2px;
+                    border-left: 1px solid rgba(100, 116, 139, 0.25);
+                    border-right: 1px solid rgba(100, 116, 139, 0.25);
+                    flex-shrink: 0;
+                }
+                #tv-bottom-dock.dock-open .tv-dock-quick-jumps {
+                    display: none !important;
+                }
+                .tv-dock-qjump-btn {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 4px;
+                    height: 22px;
+                    padding: 0 7px;
+                    border-radius: 11px;
+                    border: 1px solid transparent;
+                    font-size: 11px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    white-space: nowrap;
+                    font-variant-numeric: tabular-nums;
+                    box-sizing: border-box;
+                    touch-action: manipulation;
+                    transition: background 0.12s ease, border-color 0.12s ease;
+                }
+                .tv-dock-qjump-btn:hover {
+                    border-color: rgba(41, 98, 255, 0.45) !important;
+                }
+                .tv-dock-qjump-cnt {
+                    font-size: 10px;
+                    font-weight: 700;
+                    opacity: 0.85;
+                }
                 .tv-dock-tab-badge {
                     font-size: 10px;
                     font-weight: 700;
@@ -362,6 +405,7 @@
             this.root.querySelectorAll('.tv-dock-win-btn').forEach((btn) => {
                 btn.style.color = theme.textMuted;
             });
+            this._renderQuickJumps();
             this.updateWindowButtons();
         }
 
@@ -414,15 +458,131 @@
             }
         }
 
-        updateTabLiveText(id, { liveText = '', liveColor = '', liveTitle = '', badge = null, subBadge = null } = {}) {
+        updateTabLiveText(id, { liveText = '', closedLiveText = null, openLiveText = null, liveColor = '', liveTitle = '', badge = null, subBadge = null, algoOff = null, quickJumps = null } = {}) {
             const tab = this.tabs.get(id);
             if (!tab) return;
             tab.liveText = liveText;
+            if (closedLiveText !== null) tab.closedLiveText = closedLiveText;
+            else if (tab.closedLiveText === undefined) tab.closedLiveText = liveText;
+            if (openLiveText !== null) tab.openLiveText = openLiveText;
+            else if (tab.openLiveText === undefined) tab.openLiveText = liveText;
             tab.liveColor = liveColor;
             tab.liveTitle = liveTitle;
             if (badge !== null) tab.badge = badge;
             if (subBadge !== null) tab.subBadge = subBadge;
+            if (algoOff !== null) tab.algoOff = Boolean(algoOff);
+            if (quickJumps !== null) {
+                tab.quickJumps = Array.isArray(quickJumps) ? quickJumps : [];
+                this._renderQuickJumps();
+            }
             this._patchTabButton(id);
+        }
+
+        _getQuickJumpIconSvg(subId) {
+            if (subId === 'positions') {
+                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 5.5L8 2.5l6 3-6 3-6-3z"/><path d="M2 8.5l6 3 6-3"/><path d="M2 11.5l6 3 6-3"/></svg>';
+            }
+            if (subId === 'orders') {
+                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8v3.5l2.4 1.4"/></svg>';
+            }
+            if (subId === 'fleet') {
+                return '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="3.5" cy="8" r="1.7"/><circle cx="12.5" cy="4" r="1.7"/><circle cx="12.5" cy="12" r="1.7"/><path d="M5 7.2l5.9-2.5M5 8.8l5.9 2.5"/></svg>';
+            }
+            return '';
+        }
+
+        _ensureQuickJumpsContainer() {
+            if (!this.tabsEl) return null;
+            if (!this.quickJumpsEl) {
+                const wrap = document.createElement('div');
+                wrap.id = 'tv-dock-quick-jumps';
+                wrap.className = 'tv-dock-quick-jumps';
+                wrap.style.display = 'none';
+                this.quickJumpsEl = wrap;
+                this.quickJumpEls = new Map();
+            }
+            const mt5Refs = this.tabEls.get('mt5');
+            if (mt5Refs && mt5Refs.btn && mt5Refs.btn.parentElement === this.tabsEl) {
+                if (this.quickJumpsEl.previousElementSibling !== mt5Refs.btn) {
+                    this.tabsEl.insertBefore(this.quickJumpsEl, mt5Refs.btn.nextSibling);
+                }
+            } else if (this.quickJumpsEl.parentElement !== this.tabsEl) {
+                this.tabsEl.appendChild(this.quickJumpsEl);
+            }
+            return this.quickJumpsEl;
+        }
+
+        _renderQuickJumps() {
+            const mt5Tab = this.tabs.get('mt5');
+            const items = (mt5Tab && Array.isArray(mt5Tab.quickJumps)) ? mt5Tab.quickJumps : [];
+            const wrap = this._ensureQuickJumpsContainer();
+            if (!wrap) return;
+
+            if (this.isOpen || items.length === 0) {
+                wrap.style.display = 'none';
+                return;
+            }
+            wrap.style.display = 'inline-flex';
+            const theme = this.getTheme();
+
+            const sig = items.map((it) => it.id).join(',');
+            if (this._quickJumpsOrderSig !== sig) {
+                this._quickJumpsOrderSig = sig;
+                wrap.innerHTML = '';
+                this.quickJumpEls.clear();
+                for (const it of items) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'tv-dock-qjump-btn';
+                    btn.dataset.qjump = it.id;
+
+                    const ico = document.createElement('span');
+                    ico.style.cssText = 'display:inline-flex;align-items:center;opacity:0.86;';
+                    ico.innerHTML = this._getQuickJumpIconSvg(it.id);
+
+                    const lbl = document.createElement('span');
+                    const cnt = document.createElement('span');
+                    cnt.className = 'tv-dock-qjump-cnt';
+
+                    btn.append(ico, lbl, cnt);
+                    btn.addEventListener('pointerdown', (e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        const subId = btn.dataset.qjump;
+                        const bp = window.TVBrokerPanel;
+                        if (bp && bp.subTabs) {
+                            bp.subTabs.mt5 = subId;
+                        }
+                        this.openTab('mt5');
+                        if (bp && typeof bp.renderOrPatch === 'function') {
+                            bp.renderOrPatch('mt5', true);
+                        }
+                    });
+                    wrap.appendChild(btn);
+                    this.quickJumpEls.set(it.id, { btn, lbl, cnt });
+                }
+            }
+
+            for (const it of items) {
+                const refs = this.quickJumpEls.get(it.id);
+                if (!refs) continue;
+                const diffCnt = Number(it.diffCount || 0);
+                const countNum = Number(it.count || 0);
+                const lblText = it.label || it.id;
+                const cntText = diffCnt > 0 ? `(⚠ ${diffCnt})` : `(${countNum})`;
+                if (refs.lbl.textContent !== lblText) refs.lbl.textContent = lblText;
+                if (refs.cnt.textContent !== cntText) refs.cnt.textContent = cntText;
+                refs.btn.title = `Open MT5 ${lblText} tab`;
+                if (diffCnt > 0) {
+                    refs.btn.style.background = 'rgba(245,158,11,0.16)';
+                    refs.btn.style.color = '#d97706';
+                    refs.btn.style.borderColor = 'rgba(245,158,11,0.45)';
+                } else {
+                    refs.btn.style.background = theme.isDark ? 'rgba(255,255,255,0.06)' : '#ffffff';
+                    refs.btn.style.color = theme.text;
+                    refs.btn.style.borderColor = theme.border;
+                }
+            }
         }
 
         registerBuiltInTabs() {
@@ -624,8 +784,12 @@
                 refs.titleEl.textContent = tab.title;
             }
 
-            if (tab.liveText) {
-                if (refs.liveEl.textContent !== tab.liveText) refs.liveEl.textContent = tab.liveText;
+            const activeLiveText = this.isOpen
+                ? (tab.openLiveText || tab.liveText)
+                : (tab.closedLiveText || tab.liveText);
+
+            if (activeLiveText) {
+                if (refs.liveEl.textContent !== activeLiveText) refs.liveEl.textContent = activeLiveText;
                 refs.liveEl.style.color = tab.liveColor || theme.text;
                 refs.liveEl.style.display = 'inline-flex';
             } else {
@@ -698,6 +862,7 @@
             for (const id of this.tabOrder) {
                 this._patchTabButton(id);
             }
+            this._renderQuickJumps();
         }
 
         mountTab(id) {
