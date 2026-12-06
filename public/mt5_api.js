@@ -5099,12 +5099,34 @@
         /** Dispatches a live tick to matching listeners, filtering by bridge, account, and symbol when specified. */
         _dispatchTickToListeners(tickMsg, endpointId) {
             const msgSym = tickMsg && tickMsg.symbol ? String(tickMsg.symbol).split(':').pop().toUpperCase().trim() : '';
+            if (msgSym && tickMsg) {
+                if (!this._liveQuotesBySymbol) this._liveQuotesBySymbol = new Map();
+                const bid = Number(tickMsg.bid || tickMsg.last || tickMsg.close || 0);
+                const ask = Number(tickMsg.ask || tickMsg.last || tickMsg.close || 0);
+                if (bid > 0 || ask > 0) {
+                    const qRec = {
+                        symbol: msgSym,
+                        bid: bid > 0 ? bid : ask,
+                        ask: ask > 0 ? ask : bid,
+                        last: Number(tickMsg.last || tickMsg.close || bid || ask || 0),
+                        time: Number(tickMsg.time || Date.now()),
+                        accountId: tickMsg.account_id ? String(tickMsg.account_id) : '',
+                        endpointId: endpointId || ''
+                    };
+                    this._liveQuotesBySymbol.set(msgSym, qRec);
+                    const canonSym = typeof this.canonicalizeSymbol === 'function' ? this.canonicalizeSymbol(msgSym) : msgSym;
+                    if (canonSym && canonSym !== msgSym) this._liveQuotesBySymbol.set(canonSym, qRec);
+                }
+            }
             this.tickListeners.forEach((info, cb) => {
                 if (info && info.endpointId && endpointId && info.endpointId !== endpointId) return;
                 if (tickMsg.account_id && info && info.accountId && String(tickMsg.account_id) !== String(info.accountId)) return;
                 if (msgSym && info && info.symbol && info.symbol !== msgSym) return;
                 try { cb(tickMsg); } catch (_) {}
             });
+            if (typeof window !== 'undefined' && window.TVBrokerPanel && typeof window.TVBrokerPanel.onMt5QuoteTick === 'function') {
+                try { window.TVBrokerPanel.onMt5QuoteTick(tickMsg); } catch (_) {}
+            }
         }
 
         startFallbackTickPolling() {
@@ -5367,6 +5389,8 @@
                                             activePos = this.processPositionDiff(curActive.id, rawActivePos);
                                         }
                                         curActive.positions = activePos;
+                                        const curAccRef = (this.accounts || []).find(a => String(a.id) === String(curActive.id));
+                                        if (curAccRef) curAccRef.positions = activePos;
                                         this.positions = activePos;
                                         this._persistAccountsCache();
                                         this.notifyPositionListeners(this.positions);
@@ -6615,6 +6639,9 @@
             this.accountListeners.forEach(cb => {
                 try { cb(payload); } catch (_) {}
             });
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                try { window.dispatchEvent(new CustomEvent('mt5_accounts_updated', { detail: payload })); } catch (_) {}
+            }
         }
 
         onPositionUpdate(cb) {
@@ -7348,11 +7375,16 @@
         _matchesPositionAccount(pos, acc) {
             if (!pos || !acc) return false;
             const pAid = String(pos.account_id || '').trim();
-            if (!pAid) return false;
+            if (!pAid) {
+                const connectedAccs = (this.accounts || []).filter(a => a && a.is_connected && !a.is_paused);
+                return (this.accounts || []).length <= 1 || connectedAccs.length <= 1;
+            }
             const accId = String(acc.id || '').trim();
+            const altAccId = String(acc.account_id || '').trim();
             const cleanId = accId.replace(/^mt5_/, '');
             const cleanLogin = String(acc.login || '').trim();
             return pAid === accId ||
+                (altAccId && pAid === altAccId) ||
                 (cleanId && pAid === cleanId) ||
                 (cleanLogin && (pAid === cleanLogin || pAid.replace(/^mt5_/, '') === cleanLogin));
         }
@@ -7820,6 +7852,9 @@
             this.positionListeners.forEach(cb => {
                 try { cb(posToSend); } catch (_) {}
             });
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                try { window.dispatchEvent(new CustomEvent('mt5_positions_updated', { detail: posToSend })); } catch (_) {}
+            }
         }
 
         onOrderUpdate(cb) {
@@ -7831,6 +7866,9 @@
             this.orderListeners.forEach(cb => {
                 try { cb(list); } catch (_) {}
             });
+            if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                try { window.dispatchEvent(new CustomEvent('mt5_orders_updated', { detail: list })); } catch (_) {}
+            }
         }
 
         onSymbolSpecUpdate(cb) {

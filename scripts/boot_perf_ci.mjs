@@ -1145,7 +1145,9 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               if (histTab) histTab.click();
               const subbarHasPairedBtn = Boolean(document.querySelector('.tv-bp-subbar .tv-bp-hist-mode[data-mode="paired"]'));
               const pairedBodyText = document.querySelector('.tv-bp-body')?.textContent || '';
-              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('SL 3,890') && pairedBodyText.includes('SL Hit') && pairedBodyText.includes('TP 3,840') && pairedBodyText.includes('TP Hit') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+              const slTpCells = Array.from(document.querySelectorAll('.tv-bp-hist-sltp'));
+              const compactSlTpOk = slTpCells.length >= 2 && slTpCells.every((c) => getComputedStyle(c).flexDirection === 'row' && c.getBoundingClientRect().height <= 26) && !pairedBodyText.includes('SL —') && !pairedBodyText.includes('TP —');
+              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('SL 3,890') && pairedBodyText.includes('TP 3,840') && pairedBodyText.includes('(Hit)') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled') && compactSlTpOk;
 
               // Algo OFF badge on MT5 dock tab + one-click enable inside MT5 tab
               bp.syncBadgesToDock();
@@ -1230,6 +1232,33 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 }
               }
 
+              // Verify real-time dock sync: even when acc.positions is [] while api.positions has a trade & activeBroker was cleared, live quote tick & sync recover Positions (1) and live PnL
+              bp.subTabs.mt5 = 'positions';
+              const acc5ers = api.accounts.find((a) => String(a.id) === 'acc_5ers');
+              const prev5ersPos = acc5ers ? acc5ers.positions : [];
+              const prev5ersEq = acc5ers ? acc5ers.equity : 5000;
+              if (acc5ers) {
+                acc5ers.positions = [];
+                acc5ers.balance = 5000;
+                acc5ers.equity = 4997.5;
+              }
+              bp.renderOrPatch('mt5', true);
+              const eqDiffUpnlShown = (document.querySelector('[data-live="upnl"]')?.textContent || '').includes('2.50');
+              api.positions = [{ ticket: 77701, account_id: 'acc_5ers', symbol: 'BTCUSD', type: 'BUY', lots: 0.1, open_price: 89000, current_price: 89050, profit: 5.0, swap: 0, commission: 0 }];
+              bp.activeBroker = null;
+              api._dispatchTickToListeners({ type: 'tick', symbol: 'BTCUSD', bid: 89100, ask: 89110, last: 89100, account_id: 'acc_5ers' }, 'ep_test');
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const posRecoveredTab = (document.querySelector('[data-subtab="positions"]')?.textContent || '').includes('(1)');
+              const posPxLive = document.querySelector('[data-live="pos-px-77701"]')?.textContent || '';
+              const posPnlLive1 = document.querySelector('[data-live="pos-pnl-77701"]')?.textContent || '';
+              api._dispatchTickToListeners({ type: 'tick', symbol: 'BTCUSD', bid: 89250, ask: 89260, last: 89250, account_id: 'acc_5ers' }, 'ep_test');
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const posPnlLive2 = document.querySelector('[data-live="pos-pnl-77701"]')?.textContent || '';
+              const liveUpnlTxt2 = document.querySelector('[data-live="upnl"]')?.textContent || '';
+              const liveDockSyncOk = eqDiffUpnlShown && posRecoveredTab && posPxLive.includes('89,100') && posPnlLive1 !== posPnlLive2 && liveUpnlTxt2.includes(posPnlLive2);
+              if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; }
+              api.positions = [];
+
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
               const hiddenAgainOnRegular = !document.querySelector('.tv-bp-prop-guard');
@@ -1241,8 +1270,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }

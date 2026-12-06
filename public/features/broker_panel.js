@@ -248,6 +248,10 @@
                 .tv-bp-hist-row {
                     cursor: pointer;
                 }
+                .tv-bp-hist-row td {
+                    padding: 4px 12px;
+                    line-height: 1.25;
+                }
                 .tv-bp-hist-row:hover td {
                     background: rgba(41, 98, 255, 0.06);
                 }
@@ -504,27 +508,84 @@
             }
         }
 
+        _lookupQuoteForSymbol(symRaw) {
+            const sym = cleanSymName(symRaw);
+            if (!sym) return null;
+            const ui = window.TradeUIInstance;
+            if (ui && cleanSymName(ui.currentSymbol) === sym) {
+                const bid = Number(ui.currentBid || 0);
+                const ask = Number(ui.currentAsk || 0);
+                const last = Number(ui.currentLivePrice || 0);
+                if (bid > 0 || ask > 0 || last > 0) {
+                    return { bid: bid || last || ask, ask: ask || last || bid, last: last || bid || ask };
+                }
+            }
+            const api = window.MT5API;
+            if (api && api._liveQuotesBySymbol) {
+                const direct = api._liveQuotesBySymbol.get(sym);
+                if (direct) return direct;
+                if (typeof api.canonicalizeSymbol === 'function') {
+                    const canon = api.canonicalizeSymbol(sym);
+                    const cHit = canon ? api._liveQuotesBySymbol.get(canon) : null;
+                    if (cHit) return cHit;
+                }
+            }
+            if (window._tvLatestMarketPrice) {
+                const p = Number(window._tvLatestMarketPrice[sym] || window._tvLatestMarketPrice[String(symRaw || '').toUpperCase()] || 0);
+                if (p > 0) return { bid: p, ask: p, last: p };
+            }
+            return null;
+        }
+
         estimateMt5PosLivePnl(pos) {
             const carry = Number(pos.swap || 0) + Number(pos.commission || 0);
             const ui = window.TradeUIInstance;
-            if (ui && typeof ui._estimatePositionPnlAtPrice === 'function') {
-                const chartSym = cleanSymName(ui.currentSymbol);
-                const pSym = cleanSymName(pos.symbol);
-                if (chartSym && pSym === chartSym) {
-                    const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
-                    const livePx = (isBuy ? Number(ui.currentBid || 0) : Number(ui.currentAsk || 0)) || Number(ui.currentLivePrice || 0);
-                    if (livePx > 0) {
-                        return {
-                            pnl: ui._estimatePositionPnlAtPrice(pos, livePx) + carry,
-                            livePx
-                        };
-                    }
+            const q = this._lookupQuoteForSymbol(pos.symbol);
+            if (q && ui && typeof ui._estimatePositionPnlAtPrice === 'function') {
+                const isBuy = String(pos.type || 'BUY').toUpperCase() === 'BUY';
+                const livePx = (isBuy ? Number(q.bid || 0) : Number(q.ask || 0)) || Number(q.last || 0);
+                if (livePx > 0) {
+                    return {
+                        pnl: ui._estimatePositionPnlAtPrice(pos, livePx) + carry,
+                        livePx
+                    };
                 }
             }
             return {
                 pnl: Number(pos.profit || 0) + carry,
                 livePx: Number(pos.current_price || pos.price_current || pos.open_price || 0)
             };
+        }
+
+        _isMt5AccActiveTarget(acc) {
+            const api = window.MT5API;
+            if (!acc || !api) return false;
+            const aid = String(acc.id || '');
+            const activeId = api.activeAccountId ? String(api.activeAccountId) : '';
+            if (activeId && aid && aid === activeId) return true;
+            const actAcc = typeof api.getActiveAccount === 'function' ? api.getActiveAccount() : null;
+            if (!actAcc) return false;
+            if (String(actAcc.id || '') === aid) return true;
+            const aLogin = String(acc.login || '').trim();
+            const actLogin = String(actAcc.login || '').trim();
+            const aSrv = String(acc.server || '').trim().toLowerCase();
+            const actSrv = String(actAcc.server || '').trim().toLowerCase();
+            return Boolean(aLogin && actLogin && aLogin === actLogin && (!aSrv || !actSrv || aSrv === actSrv));
+        }
+
+        _matchesPosOrOrdAccount(item, acc) {
+            if (!item || !acc) return false;
+            const itemAid = String(item.account_id || '').trim();
+            if (!itemAid) return true;
+            const accId = String(acc.id || '').trim();
+            const altAccId = String(acc.account_id || '').trim();
+            const cleanAccId = accId.replace(/^mt5_/, '');
+            const cleanItemAid = itemAid.replace(/^mt5_/, '');
+            const login = String(acc.login || '').trim();
+            return itemAid === accId ||
+                (altAccId && itemAid === altAccId) ||
+                (cleanAccId && cleanItemAid === cleanAccId) ||
+                (login && (itemAid === login || cleanItemAid === login));
         }
 
         getMt5AccountMetrics(acc) {
@@ -535,12 +596,71 @@
                     margin: 0, freeMargin: 0, marginPct: 100, currencySym: '$'
                 };
             }
-            const positions = Array.isArray(acc.positions) ? acc.positions : [];
-            const orders = Array.isArray(acc.orders)
-                ? acc.orders
-                : ((window.MT5API && String(window.MT5API.activeAccountId) === String(acc.id) && Array.isArray(window.MT5API.orders))
-                    ? window.MT5API.orders
-                    : []);
+            const api = window.MT5API;
+            const isActiveTarget = this._isMt5AccActiveTarget(acc);
+            const posMap = new Map();
+            const pushPos = (list) => {
+                if (!Array.isArray(list)) return;
+                for (let i = 0; i < list.length; i++) {
+                    const p = list[i];
+                    if (!p || p.ticket == null) continue;
+                    if (!this._matchesPosOrOrdAccount(p, acc)) continue;
+                    const key = String(p.ticket);
+                    if (!posMap.has(key)) {
+                        posMap.set(key, p);
+                    } else {
+                        const prev = posMap.get(key);
+                        if ((!prev.current_price && p.current_price) || (!prev.profit && p.profit)) {
+                            posMap.set(key, { ...prev, ...p });
+                        }
+                    }
+                }
+            };
+            pushPos(acc.positions);
+            const accHadEmptyPos = posMap.size === 0;
+            if (isActiveTarget) {
+                if (api && Array.isArray(api.positions)) pushPos(api.positions);
+                const ui = window.TradeUIInstance;
+                if (ui && typeof ui._getAccountOpenPositions === 'function') {
+                    try { pushPos(ui._getAccountOpenPositions()); } catch (_) {}
+                } else if (ui && Array.isArray(ui.positions)) {
+                    pushPos(ui.positions);
+                }
+            }
+            const positions = Array.from(posMap.values());
+
+            if (accHadEmptyPos && positions.length > 0 && api && typeof api.fetchPositions === 'function') {
+                const aidStr = String(acc.id);
+                const nowMs = Date.now();
+                if (!this._posRecoverCooldown) this._posRecoverCooldown = new Map();
+                const lastTry = this._posRecoverCooldown.get(aidStr) || 0;
+                if (nowMs - lastTry > 2000) {
+                    this._posRecoverCooldown.set(aidStr, nowMs);
+                    Promise.resolve().then(() => api.fetchPositions(aidStr).catch(() => {}));
+                }
+            }
+
+            const ordMap = new Map();
+            const pushOrd = (list) => {
+                if (!Array.isArray(list)) return;
+                for (let i = 0; i < list.length; i++) {
+                    const o = list[i];
+                    if (!o) continue;
+                    const oid = o.ticket != null ? o.ticket : o.id;
+                    if (oid == null) continue;
+                    if (!this._matchesPosOrOrdAccount(o, acc)) continue;
+                    const key = String(oid);
+                    if (!ordMap.has(key)) ordMap.set(key, o);
+                }
+            };
+            pushOrd(acc.orders);
+            if (isActiveTarget) {
+                if (api && Array.isArray(api.orders)) pushOrd(api.orders);
+                const ui = window.TradeUIInstance;
+                if (ui && Array.isArray(ui.orders)) pushOrd(ui.orders);
+            }
+            const orders = Array.from(ordMap.values());
+
             const aid = String(acc.id);
             let history = this.historyCache.get(aid);
             if (!history && typeof localStorage !== 'undefined') {
@@ -566,6 +686,9 @@
 
             const balance = Number(acc.balance || 0);
             const serverEq = acc.equity != null ? Number(acc.equity) : balance;
+            if (positions.length === 0 && Math.abs(serverEq - balance) >= 0.005) {
+                unrealizedPnl = serverEq - balance;
+            }
             const equity = positions.length > 0 ? (balance + unrealizedPnl) : serverEq;
             const margin = Number(acc.margin || 0);
             const freeMargin = acc.margin_free != null ? Number(acc.margin_free) : Math.max(0, equity - margin);
@@ -636,11 +759,34 @@
             };
         }
 
+        _resolveVisibleBrokerKey() {
+            if (this.activeBroker && this.slots.has(this.activeBroker)) return this.activeBroker;
+            const dock = window.TVBottomDock;
+            if (dock && dock.isOpen && dock.activeTabId && this.slots.has(dock.activeTabId)) {
+                this.activeBroker = dock.activeTabId;
+                return dock.activeTabId;
+            }
+            return null;
+        }
+
         onLiveTickOrAccountSync(accDisp = null) {
             this.syncBadgesToDock(accDisp);
-            if (this.activeBroker && this.slots.has(this.activeBroker)) {
-                this.renderOrPatch(this.activeBroker, false);
+            const brokerKey = this._resolveVisibleBrokerKey();
+            if (brokerKey) {
+                this.renderOrPatch(brokerKey, false);
             }
+        }
+
+        onMt5QuoteTick() {
+            if (this._quoteTickRaf) return;
+            this._quoteTickRaf = requestAnimationFrame(() => {
+                this._quoteTickRaf = null;
+                this.syncBadgesToDock();
+                const brokerKey = this._resolveVisibleBrokerKey();
+                if (brokerKey === 'mt5') {
+                    this.renderOrPatch('mt5', false);
+                }
+            });
         }
 
         /**
@@ -1072,6 +1218,22 @@
             setText('[data-live="freemargin"]', `${snap.currencySym}${fmtNum(snap.freeMargin)}`);
             setText('[data-live="marginpct"]', snap.margin > 0 ? `${fmtNum(snap.marginPct, 1)}%` : '∞');
 
+            const selEl = slot.querySelector('.tv-bp-select');
+            if (selEl && snap.targetAccount && document.activeElement !== selEl) {
+                const tAcc = snap.targetAccount;
+                const tAid = String(tAcc.id || tAcc.fy_id || '');
+                const opt = Array.from(selEl.options || []).find((o) => String(o.value) === tAid);
+                if (opt) {
+                    const label = tAcc.nickname || tAcc.broker || tAcc.fy_id || `MT5 #${tAcc.login || tAid}`;
+                    const isChartActive = tAid === String(snap.activeAccountId);
+                    const posCnt = snap.positions.length;
+                    const ordCnt = snap.orders.length;
+                    const tagStr = [isChartActive ? 'Active' : '', posCnt ? `${posCnt} pos` : '', ordCnt ? `${ordCnt} ord` : ''].filter(Boolean).join(', ');
+                    const nextOptTxt = `${label} · ${snap.currencySym}${fmtNum(snap.equity)}${tagStr ? ` (${tagStr})` : ''}`;
+                    if (opt.textContent !== nextOptTxt) opt.textContent = nextOptTxt;
+                }
+            }
+
             if (activeSub === 'positions') {
                 for (let i = 0; i < snap.positions.length; i++) {
                     const p = snap.positions[i];
@@ -1099,6 +1261,24 @@
                 setText('[data-live="prop-safe-risk"]', `${propEval.currencySym}${fmtNum(propEval.safeRiskUsd)}`);
                 setText('[data-live="prop-sel-headline"]', propEval.selectedRule.headline, sc[propEval.selectedRule.status] || theme.text);
                 setText('[data-live="prop-sel-guide"]', propEval.selectedRule.guide);
+                if (activeSub === 'prop_rules') {
+                    setText('[data-live="prop-top-day-bal"]', `${propEval.currencySym}${fmtNum(propEval.dayStartBalance)}`);
+                    setText('[data-live="prop-top-eq-ref"]', `${propEval.currencySym}${fmtNum(propEval.dailyRef)}`);
+                    setText('[data-live="prop-top-closed-pnl"]', fmtSignedMoney(propEval.todaysClosedPnl, propEval.currencySym), propEval.todaysClosedPnl >= 0 ? '#089981' : '#f23645');
+                    for (let i = 0; i < propEval.rules.length; i++) {
+                        const r = propEval.rules[i];
+                        const rCol = sc[r.status] || theme.text;
+                        setText(`[data-live="prop-card-head-${r.id}"]`, r.headline, rCol);
+                        setText(`[data-live="prop-card-sub-${r.id}"]`, r.subline);
+                        setText(`[data-live="prop-card-guide-${r.id}"]`, r.guide);
+                        const barEl = slot.querySelector(`[data-live="prop-card-bar-${r.id}"]`);
+                        if (barEl) {
+                            const pct = Math.max(0, Math.min(100, Number(r.usedPct || 0)));
+                            barEl.style.width = `${pct.toFixed(1)}%`;
+                            barEl.style.background = rCol;
+                        }
+                    }
+                }
             }
         }
 
@@ -1681,9 +1861,9 @@
                         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
                             <div style="font-size:12px;color:${theme.muted};display:flex;gap:14px;flex-wrap:wrap;">
                                 <span>Server Day (UTC+${cfg.serverUtcOffsetHours ?? 3}): <strong style="color:${theme.text};">${escHtml(evalRes.dayKey)}</strong></span>
-                                <span>Day Start Bal: <strong style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dayStartBalance)}</strong></span>
-                                <span>Day Eq Ref: <strong style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dailyRef)}</strong></span>
-                                <span>Today Closed PnL: <strong style="color:${evalRes.todaysClosedPnl >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(evalRes.todaysClosedPnl, evalRes.currencySym)}</strong></span>
+                                <span>Day Start Bal: <strong data-live="prop-top-day-bal" style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dayStartBalance)}</strong></span>
+                                <span>Day Eq Ref: <strong data-live="prop-top-eq-ref" style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dailyRef)}</strong></span>
+                                <span>Today Closed PnL: <strong data-live="prop-top-closed-pnl" style="color:${evalRes.todaysClosedPnl >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(evalRes.todaysClosedPnl, evalRes.currencySym)}</strong></span>
                                 <span>Max Floor: <strong style="color:${theme.text};">${evalRes.maxFloor > 0 ? `${evalRes.currencySym}${fmtNum(evalRes.maxFloor)}` : '—'}</strong></span>
                             </div>
                             <div style="display:flex;gap:6px;">
@@ -1700,14 +1880,14 @@
                                     <div class="tv-bp-prop-select-rule" data-rule-id="${escHtml(r.id)}" style="cursor:pointer;padding:10px 12px;border-radius:7px;border:1px solid ${isSel ? st.fg : theme.border};background:${theme.subBg};box-shadow:${isSel ? `0 0 0 1px ${st.fg}` : 'none'};display:flex;flex-direction:column;gap:6px;">
                                         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                                             <strong style="font-size:12px;">${escHtml(r.title)} <span style="color:${theme.muted};font-weight:600;">(${escHtml(r.badge)})</span></strong>
-                                            <span class="tv-bp-pill" style="background:${st.bg};color:${st.fg};">${st.lbl}</span>
+                                            <span class="tv-bp-pill" data-live="prop-card-badge-${escHtml(r.id)}" style="background:${st.bg};color:${st.fg};">${st.lbl}</span>
                                         </div>
-                                        <div style="font-size:12.5px;font-weight:700;color:${st.fg};">${escHtml(r.headline)}</div>
+                                        <div data-live="prop-card-head-${escHtml(r.id)}" style="font-size:12.5px;font-weight:700;color:${st.fg};">${escHtml(r.headline)}</div>
                                         <div style="height:5px;border-radius:3px;background:${theme.border};overflow:hidden;">
-                                            <div style="height:100%;width:${pct.toFixed(1)}%;background:${st.fg};"></div>
+                                            <div data-live="prop-card-bar-${escHtml(r.id)}" style="height:100%;width:${pct.toFixed(1)}%;background:${st.fg};"></div>
                                         </div>
-                                        <div style="font-size:11px;color:${theme.muted};">${escHtml(r.subline)}</div>
-                                        <div style="font-size:11px;color:${theme.text};line-height:1.4;border-top:1px dashed ${theme.border};padding-top:5px;">${escHtml(r.guide)}</div>
+                                        <div data-live="prop-card-sub-${escHtml(r.id)}" style="font-size:11px;color:${theme.muted};">${escHtml(r.subline)}</div>
+                                        <div data-live="prop-card-guide-${escHtml(r.id)}" style="font-size:11px;color:${theme.text};line-height:1.4;border-top:1px dashed ${theme.border};padding-top:5px;">${escHtml(r.guide)}</div>
                                     </div>
                                 `;
                             }).join('')}
@@ -1784,24 +1964,27 @@
                                     const slExec = hitTarget === 'sl';
                                     const tpExec = hitTarget === 'tp';
                                     const soExec = hitTarget === 'so';
-                                    const fmtTargetLine = (lbl, pxVal, isExec, col, badgeTxt) => {
-                                        const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : `${lbl} —`;
+                                    const fmtTargetChip = (lbl, pxVal, isExec, col) => {
+                                        if (!(pxVal > 0) && !isExec) return '';
+                                        const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : lbl;
                                         if (isExec) {
-                                            return `<span style="display:inline-flex;align-items:center;gap:3px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;" title="${escHtml(lbl)} executed on close">✓ ${txt} <span style="font-size:9px;opacity:0.9;">(${badgeTxt})</span></span>`;
+                                            return `<span style="display:inline-flex;align-items:center;gap:2px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;" title="${escHtml(lbl)} executed on close">✓ ${txt} (Hit)</span>`;
                                         }
-                                        return `<span style="color:${pxVal > 0 ? col : theme.muted};opacity:${(slExec || tpExec) && pxVal > 0 ? '0.68' : '1'};">${txt}</span>`;
+                                        return `<span style="color:${col};opacity:${(slExec || tpExec) ? '0.68' : '1'};" title="${escHtml(lbl)} target">${txt}</span>`;
                                     };
-                                    const slTpHtml = (hasSl || hasTp || slExec || tpExec || soExec)
-                                        ? `<div style="font-size:10.5px;line-height:1.3;display:flex;flex-direction:column;gap:2px;align-items:flex-start;">
-                                            ${fmtTargetLine('SL', Number(r.sl || 0), slExec, '#f23645', 'SL Hit')}
-                                            ${fmtTargetLine('TP', Number(r.tp || 0), tpExec, '#089981', 'TP Hit')}
-                                            ${soExec ? `<span style="font-size:9.5px;color:#f23645;font-weight:700;">⚡ Stop Out</span>` : ''}
-                                           </div>`
+                                    const targetParts = [
+                                        fmtTargetChip('SL', Number(r.sl || 0), slExec, '#f23645'),
+                                        fmtTargetChip('TP', Number(r.tp || 0), tpExec, '#089981'),
+                                        soExec ? `<span style="color:#f23645;font-weight:700;">⚡ SO</span>` : ''
+                                    ].filter(Boolean);
+                                    const slTpHtml = targetParts.length
+                                        ? `<span class="tv-bp-hist-sltp" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">${targetParts.join(`<span style="color:${theme.muted};opacity:0.45;">·</span>`)}</span>`
                                         : `<span style="color:${theme.muted};">—</span>`;
                                     const feeTip = `Gross: ${fmtSignedMoney(gross, snap.currencySym)} | Swap: ${fmtSignedMoney(swp, snap.currencySym)} | Comm: ${fmtSignedMoney(comm, snap.currencySym)}`;
                                     const durStr = paMod && typeof paMod.fmtDuration === 'function' ? paMod.fmtDuration(r.durationMs) : '';
                                     const closeStr = this.formatHistoryTime(r.closeTime || r.time, snap, mainLeg);
                                     const openStr = (r.openTime && Number(r.openTime) !== Number(r.closeTime)) ? this.formatHistoryTime(r.openTime, snap, openLeg) : '';
+                                    const timeTip = openStr ? `Open: ${openStr} → Close: ${closeStr}${durStr && durStr !== '—' ? ` (${durStr})` : ''}` : closeStr;
                                     return `
                                         <tr class="tv-bp-hist-row" data-hist-idx="${rIdx}" title="Double-click to move chart & highlight trade timeline">
                                             <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(r.symbol || '—')}</strong> <span style="color:${theme.muted};font-size:11px;">Pos #${escHtml(r.positionId || r.ticket || '')}</span> ${tags}</td>
@@ -1812,14 +1995,8 @@
                                             <td style="border-bottom:1px solid ${theme.border};">${slTpHtml}</td>
                                             <td style="border-bottom:1px solid ${theme.border};color:${swp > 0.004 ? '#089981' : (swp < -0.004 ? '#f23645' : theme.muted)};">${swp !== 0 ? fmtSignedMoney(swp, snap.currencySym) : `${snap.currencySym}0.00`}</td>
                                             <td style="border-bottom:1px solid ${theme.border};color:${comm < -0.004 ? '#f23645' : (comm > 0.004 ? '#089981' : theme.muted)};">${comm !== 0 ? fmtSignedMoney(comm, snap.currencySym) : `${snap.currencySym}0.00`}</td>
-                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${net >= 0 ? '#089981' : '#f23645'};" title="${escHtml(feeTip)}">
-                                                ${fmtSignedMoney(net, snap.currencySym)}
-                                                ${Math.abs(gross - net) > 0.004 ? `<div style="font-size:10px;font-weight:500;color:${theme.muted};">Gross ${fmtSignedMoney(gross, snap.currencySym)}</div>` : ''}
-                                            </td>
-                                            <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};font-size:11px;line-height:1.25;">
-                                                <div>${durStr && durStr !== '—' ? `<strong style="color:${theme.text};">${escHtml(durStr)}</strong> · ` : ''}${escHtml(closeStr)}</div>
-                                                ${openStr ? `<div style="font-size:10px;opacity:0.8;">Open: ${escHtml(openStr)}</div>` : ''}
-                                            </td>
+                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${net >= 0 ? '#089981' : '#f23645'};" title="${escHtml(feeTip)}">${fmtSignedMoney(net, snap.currencySym)}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};font-size:11px;" title="${escHtml(timeTip)}">${durStr && durStr !== '—' ? `<strong style="color:${theme.text};">${escHtml(durStr)}</strong> · ` : ''}${escHtml(closeStr)}</td>
                                         </tr>
                                     `;
                                 }).join('')}
@@ -1845,15 +2022,21 @@
                                 const rHit = h.exit_reason || (rCode === 5 || cLow.includes('[tp') ? 'tp' : (rCode === 4 || cLow.includes('[sl') ? 'sl' : (rCode === 6 ? 'so' : '')));
                                 const slExec = rHit === 'sl';
                                 const tpExec = rHit === 'tp';
-                                const fmtRawTgt = (lbl, pxVal, isExec, col, badgeTxt) => {
-                                    const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : `${lbl} —`;
+                                const fmtRawTgt = (lbl, pxVal, isExec, col) => {
+                                    if (!(pxVal > 0) && !isExec) return '';
+                                    const txt = pxVal > 0 ? `${lbl} ${fmtNum(pxVal, 3)}` : lbl;
                                     if (isExec) {
-                                        return `<span style="display:inline-flex;align-items:center;gap:3px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;">✓ ${txt} <span style="font-size:9px;">(${badgeTxt})</span></span>`;
+                                        return `<span style="display:inline-flex;align-items:center;gap:2px;padding:0 5px;border-radius:3px;background:${col === '#089981' ? 'rgba(8,153,129,0.14)' : 'rgba(242,54,69,0.14)'};color:${col};border:1px solid ${col === '#089981' ? 'rgba(8,153,129,0.4)' : 'rgba(242,54,69,0.4)'};font-weight:700;" title="${escHtml(lbl)} executed">✓ ${txt} (Hit)</span>`;
                                     }
-                                    return `<span style="color:${pxVal > 0 ? col : theme.muted};opacity:${(slExec || tpExec) && pxVal > 0 ? '0.68' : '1'};">${txt}</span>`;
+                                    return `<span style="color:${col};opacity:${(slExec || tpExec) ? '0.68' : '1'};">${txt}</span>`;
                                 };
-                                const slTpHtml = (hasSl || hasTp || slExec || tpExec)
-                                    ? `<div style="font-size:10.5px;line-height:1.3;display:flex;flex-direction:column;gap:2px;align-items:flex-start;">${fmtRawTgt('SL', Number(h.sl || 0), slExec, '#f23645', 'SL Hit')}${fmtRawTgt('TP', Number(h.tp || 0), tpExec, '#089981', 'TP Hit')}</div>`
+                                const rawTgtParts = [
+                                    fmtRawTgt('SL', Number(h.sl || 0), slExec, '#f23645'),
+                                    fmtRawTgt('TP', Number(h.tp || 0), tpExec, '#089981'),
+                                    rHit === 'so' ? `<span style="color:#f23645;font-weight:700;">⚡ SO</span>` : ''
+                                ].filter(Boolean);
+                                const slTpHtml = rawTgtParts.length
+                                    ? `<span class="tv-bp-hist-sltp" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">${rawTgtParts.join(`<span style="color:${theme.muted};opacity:0.45;">·</span>`)}</span>`
                                     : `<span style="color:${theme.muted};">—</span>`;
                                 return `
                                     <tr class="tv-bp-hist-row" data-hist-idx="${rIdx}" title="Double-click to jump chart to execution candle">
@@ -3510,7 +3693,8 @@
             this._pendingRefreshRaf = requestAnimationFrame(() => {
                 this._pendingRefreshRaf = null;
                 this.syncBadgesToDock();
-                const target = brokerKey || this.activeBroker;
+                const resolved = this._resolveVisibleBrokerKey();
+                const target = (brokerKey && this.slots.has(brokerKey) && (brokerKey === resolved || !resolved)) ? brokerKey : resolved;
                 if (target && this.slots.has(target)) {
                     this.renderOrPatch(target, false);
                 }
@@ -3542,7 +3726,26 @@
                 });
             });
             if (window.MT5API && typeof window.MT5API.onPositionUpdate === 'function') {
-                window.MT5API.onPositionUpdate(() => this.scheduleRefresh('mt5'));
+                window.MT5API.onPositionUpdate((posList) => {
+                    const target = this.getTargetMt5Account();
+                    const aid = target ? String(target.id) : (window.MT5API.activeAccountId ? String(window.MT5API.activeAccountId) : '');
+                    if (aid && Array.isArray(posList)) {
+                        if (!this._prevPosTicketsByAcc) this._prevPosTicketsByAcc = new Map();
+                        const nextSet = new Set(posList.map((p) => String(p.ticket)));
+                        const prevSet = this._prevPosTicketsByAcc.get(aid);
+                        this._prevPosTicketsByAcc.set(aid, nextSet);
+                        if (prevSet && prevSet.size > 0) {
+                            let closedOne = false;
+                            for (const tk of prevSet) {
+                                if (!nextSet.has(tk)) { closedOne = true; break; }
+                            }
+                            if (closedOne) {
+                                setTimeout(() => this.loadMt5History(aid, true).catch(() => {}), 500);
+                            }
+                        }
+                    }
+                    this.scheduleRefresh('mt5');
+                });
             }
             if (window.MT5API && typeof window.MT5API.onOrderUpdate === 'function') {
                 window.MT5API.onOrderUpdate(() => this.scheduleRefresh('mt5'));
