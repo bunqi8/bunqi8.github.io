@@ -1184,13 +1184,15 @@
                     align-items: center;
                     flex-wrap: wrap;
                     gap: 6px 8px;
-                    max-width: min(360px, calc(100vw - 16px));
+                    max-width: calc(100vw - 16px);
+                    width: max-content;
                     box-sizing: border-box;
                     line-height: 1.3;
                     z-index: 2147483647;
                     pointer-events: none;
                     white-space: normal;
-                    word-break: break-word;
+                    word-break: normal;
+                    overflow-wrap: break-word;
                 }
                 /* MINIMAL ACTIONS NEXT TO BUY BUTTON */
                 .tv-legend-actions-wrap {

@@ -1271,18 +1271,18 @@
                     font-weight: 500;
                     line-height: 1.35;
                     font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
-                    max-width: min(360px, calc(100vw - 16px));
+                    max-width: calc(100vw - 16px);
+                    width: max-content;
                     white-space: normal;
-                    word-break: break-word;
-                    overflow-wrap: anywhere;
+                    word-break: normal;
+                    overflow-wrap: break-word;
                     pointer-events: none;
                     box-sizing: border-box;
                 }
-                [class*="common-tooltip"],
-                [role="tooltip"] {
-                    max-width: min(360px, calc(100vw - 16px)) !important;
+                #overlap-manager-root [class*="common-tooltip"],
+                #tv-global-ui-tooltip {
+                    max-width: calc(100vw - 16px) !important;
                     white-space: normal !important;
-                    word-break: break-word !important;
                 }
             `;
             doc.head.appendChild(st);
@@ -1424,11 +1424,11 @@
         doc.addEventListener('pointercancel', cancelTouchTip, true);
         doc.addEventListener('scroll', hideTip, true);
 
-        // Also clamp any TradingView common-tooltip overlays inside viewport edges
+        // Also clamp any TradingView rendered tooltip popups (inside #overlap-manager-root only, never trigger buttons)
         if (typeof MutationObserver === 'function') {
             const clampTvTooltips = () => {
                 const vw = doc.documentElement ? (doc.documentElement.clientWidth || 360) : 360;
-                const nodes = doc.querySelectorAll('[class*="common-tooltip"]:not(#tv-global-ui-tooltip)');
+                const nodes = doc.querySelectorAll('#overlap-manager-root [class*="common-tooltip"], #overlap-manager-root [role="tooltip"]');
                 for (const n of nodes) {
                     const rect = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
                     if (!rect || rect.width <= 0 || rect.height <= 0) continue;
@@ -1439,8 +1439,9 @@
                     }
                 }
             };
+            const root = doc.getElementById('overlap-manager-root') || doc.body;
             const obs = new MutationObserver(() => clampTvTooltips());
-            obs.observe(doc.body, { childList: true, subtree: true });
+            obs.observe(root, { childList: true, subtree: true });
         }
         return true;
     }
