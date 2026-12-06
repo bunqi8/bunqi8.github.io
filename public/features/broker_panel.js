@@ -93,6 +93,8 @@
             this._inspectQuoteTimer = null;
             this._inspectQuoteInFlight = false;
             this.mobileDetailsOpen = false;
+            this.expandedMobileRows = new Set();
+            this._selectInteractingUntil = 0;
 
             this.injectStyles();
             this.bindLiveListeners();
@@ -445,12 +447,15 @@
                         flex-shrink: 0;
                     }
                     .tv-bp-select-wrap {
-                        height: 25px;
+                        height: 26px;
                         padding: 0 6px;
+                        min-width: 118px;
+                        max-width: 162px;
                     }
                     .tv-bp-select {
-                        max-width: 118px;
-                        font-size: 11px;
+                        max-width: 146px;
+                        width: 100%;
+                        font-size: 12px;
                     }
                     .tv-bp-btn {
                         height: 24px;
@@ -519,8 +524,8 @@
                         display: flex;
                         flex-wrap: wrap;
                         align-items: center;
-                        gap: 3px 6px;
-                        padding: 7px 8px;
+                        gap: 4px 6px;
+                        padding: 7px 10px;
                         width: 100%;
                         box-sizing: border-box;
                         border-bottom: 1px solid rgba(100, 116, 139, 0.20);
@@ -535,6 +540,7 @@
                         border-bottom: none !important;
                         padding: 0 !important;
                         white-space: nowrap;
+                        box-sizing: border-box;
                     }
                     .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(1) { order: 1; font-size: 11.5px; max-width: 142px; overflow: hidden; text-overflow: ellipsis; }
                     .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(1) span { font-size: 10px !important; }
@@ -547,15 +553,37 @@
                     .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(7) { order: 4; margin-left: auto; }
                     .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(7) .tv-bp-pill { font-size: 9.5px; padding: 1px 5px; }
                     .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(8) { order: 5; }
-                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(4) { order: 10; font-size: 11px; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(4),
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5),
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6),
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7) {
+                        flex: 0 0 calc(50% - 4px);
+                        max-width: calc(50% - 4px);
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                        font-size: 11px;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(4) { order: 10; }
                     .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(4)::before { content: 'Ent '; opacity: 0.6; }
                     .tv-bp-table.tv-bp-mob-ord tbody td:nth-child(4)::before { content: 'Px '; opacity: 0.6; }
-                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5) { order: 11; font-size: 11px; color: #089981; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5) { order: 11; color: #089981; }
                     .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(5)::before { content: 'TP '; opacity: 0.65; }
-                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6) { order: 12; font-size: 11px; color: #d97706; }
+                    .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6) { order: 12; color: #d97706; }
                     .tv-bp-table.tv-bp-mob-cards tbody td:nth-child(6)::before { content: 'SL '; opacity: 0.65; }
-                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7) { order: 13; font-size: 11px; margin-left: auto; }
+                    .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7) { order: 13; }
                     .tv-bp-table.tv-bp-mob-pos tbody td:nth-child(7)::before { content: 'Now '; opacity: 0.6; }
+                    .tv-bp-table.tv-bp-mob-cards.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) {
+                        padding: 6px 10px;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row)::after {
+                        display: none;
+                    }
+                    .tv-bp-table.tv-bp-mob-cards.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) td:nth-child(4),
+                    .tv-bp-table.tv-bp-mob-cards.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) td:nth-child(5),
+                    .tv-bp-table.tv-bp-mob-cards.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) td:nth-child(6),
+                    .tv-bp-table.tv-bp-mob-pos.tv-bp-mob-dense tbody tr:not(.tv-bp-mob-row-open):not(.tv-bp-inline-edit-row) td:nth-child(7) {
+                        display: none;
+                    }
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td::before {
                         display: none !important;
                     }
@@ -564,6 +592,7 @@
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(5),
                     .tv-bp-table.tv-bp-mob-cards tbody tr.tv-bp-inline-edit-row td:nth-child(6) {
                         flex: 1 1 100%;
+                        max-width: 100%;
                         white-space: normal;
                     }
                     .tv-bp-icon-btn {
@@ -1293,11 +1322,27 @@
                     : '';
                 fltSig = `${flt.canonSym || ''}|${diffSig}|${linkSig}|${pendSig}|${ghostSig}|${lm}`;
             }
+            const isMobDenseSig = (window.innerWidth || 1200) <= 720
+                ? (activeSub === 'positions'
+                    ? (this.isMobDenseRows(brokerKey, snap.positions.length) ? 'DP1' : 'DP0')
+                    : (activeSub === 'orders' ? (this.isMobDenseRows(brokerKey, snap.orders.length) ? 'DO1' : 'DO0') : ''))
+                : '';
             return [
                 brokerKey, targetId, snap.activeAccountId, snap.isInspectingOther,
                 activeSub, symQ, accSig, posSig, ordSig, histSig, propSig, actLen, fltSig,
-                algoStateVal, this.confirmActionKey || '', editSig, this.getTheme().isDark
+                algoStateVal, this.confirmActionKey || '', editSig, isMobDenseSig, this.getTheme().isDark
             ].join('|');
+        }
+
+        isMobDenseRows(brokerKey, count) {
+            if ((window.innerWidth || 1200) > 720 || !(count > 1)) return false;
+            const slotEl = this.slots.get(brokerKey);
+            const bodyEl = slotEl && slotEl.querySelector('.tv-bp-body');
+            const dock = window.TVBottomDock;
+            const availH = (bodyEl && bodyEl.clientHeight > 40)
+                ? bodyEl.clientHeight
+                : Math.max(120, ((dock && dock.isOpen ? (dock.isFullscreen ? window.innerHeight : dock.height) : 310) - 72));
+            return (count * 76) > availH;
         }
 
         getServerOffsetSec(snap, leg = null) {
@@ -1387,7 +1432,8 @@
             }
 
             const activeEl = document.activeElement;
-            if (!forceRebuild && activeEl && slot.contains(activeEl) && (activeEl.tagName === 'SELECT' || activeEl.classList.contains('tv-bp-ed-input'))) {
+            const isSelectBusy = Date.now() < (this._selectInteractingUntil || 0);
+            if (!forceRebuild && (isSelectBusy || (activeEl && slot.contains(activeEl) && (activeEl.tagName === 'SELECT' || activeEl.classList.contains('tv-bp-ed-input'))))) {
                 this.patchLiveNumbers(brokerKey, slot, snap, activeSub);
                 return;
             }
@@ -1437,7 +1483,8 @@
             setText('[data-live="marginpct"]', snap.margin > 0 ? `${fmtNum(snap.marginPct, 1)}%` : '∞');
 
             const selEl = slot.querySelector('.tv-bp-select');
-            if (selEl && snap.targetAccount && document.activeElement !== selEl) {
+            const isSelectBusy = Date.now() < (this._selectInteractingUntil || 0);
+            if (selEl && snap.targetAccount && document.activeElement !== selEl && !isSelectBusy) {
                 const tAcc = snap.targetAccount;
                 const tAid = String(tAcc.id || tAcc.fy_id || '');
                 const opt = Array.from(selEl.options || []).find((o) => String(o.value) === tAid);
@@ -1574,7 +1621,7 @@
                     <div class="tv-bp-hdr-bar">
                         <div class="tv-bp-acc-group">
                             <div class="tv-bp-select-wrap" style="background:${theme.subBg};border-color:${snap.isInspectingOther ? theme.accent : theme.border};">
-                                <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
+                                <span style="width:7px;height:7px;border-radius:50%;background:${dotCol};flex-shrink:0;pointer-events:none;"></span>
                                 ${snap.accounts.length > 0
                                     ? `<select class="tv-bp-select" style="color:${theme.text};">${accOptions}</select>`
                                     : `<span style="font-size:11.5px;color:${theme.muted};">No ${escHtml(brokerKey.toUpperCase())} account connected</span>`}
@@ -1851,8 +1898,9 @@
                 const flt = (brokerKey === 'mt5' && !snap.isInspectingOther && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
+                const densePos = this.isMobDenseRows(brokerKey, positions.length);
                 return `
-                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-pos">
+                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-pos${densePos ? ' tv-bp-mob-dense' : ''}">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Entry</th><th style="${thStyle}">TP</th><th style="${thStyle}">SL / Dyn SL</th><th style="${thStyle}">Live Price</th><th style="${thStyle}">Unrealized PnL</th><th style="${thStyle}text-align:center;">Actions</th>
                         </tr></thead>
@@ -1915,8 +1963,9 @@
                                     : (diffItem ? 'background:rgba(245,158,11,0.06);' : '');
                                 const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
+                                const isExpandedMob = this.expandedMobileRows && this.expandedMobileRows.has(rowEditKey);
                                 return `
-                                    <tr class="tv-bp-pos-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-kind="pos" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;${rowBg}">
+                                    <tr class="tv-bp-pos-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}${isExpandedMob ? ' tv-bp-mob-row-open' : ''}" data-row-key="${escHtml(rowEditKey)}" data-ticket="${escHtml(p.ticket)}" data-account="${escHtml(accId)}" data-edit-kind="pos" data-symbol="${escHtml(p.symbol || '')}" style="cursor:pointer;${rowBg}">
                                         <td style="border-bottom:${cellBorder};"><strong>${escHtml(p.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(p.ticket)}</span>${linkPillHtml}${diffPillHtml}${dErr}</td>
                                         <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${isBuy ? 'Long' : 'Short'}</span></td>
                                         <td style="border-bottom:${cellBorder};">${escHtml(p.lots != null ? p.lots : (p.qty || 0))}</td>
@@ -1942,8 +1991,9 @@
                 const flt = (brokerKey === 'mt5' && !snap.isInspectingOther && window.TVFleetMirror && typeof window.TVFleetMirror.getDiscoveryState === 'function')
                     ? window.TVFleetMirror.getDiscoveryState()
                     : null;
+                const denseOrd = this.isMobDenseRows(brokerKey, orders.length);
                 return `
-                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-ord">
+                    <table class="tv-bp-table tv-bp-mob-cards tv-bp-mob-ord${denseOrd ? ' tv-bp-mob-dense' : ''}">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Type</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Price</th><th style="${thStyle}">TP</th><th style="${thStyle}">SL / Dyn SL</th><th style="${thStyle}">Status</th><th style="${thStyle}text-align:center;">Actions</th>
                         </tr></thead>
@@ -2003,8 +2053,9 @@
                                     : (diffItem ? 'background:rgba(245,158,11,0.06);' : '');
                                 const cellBorder = isEditing ? `1px solid ${theme.accent}` : `1px solid ${theme.border}`;
 
+                                const isExpandedMobOrd = this.expandedMobileRows && this.expandedMobileRows.has(rowEditKey);
                                 return `
-                                    <tr class="tv-bp-ord-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-kind="order" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;${rowBg}">
+                                    <tr class="tv-bp-ord-row ${isEditing ? 'tv-bp-inline-edit-row' : ''}${isExpandedMobOrd ? ' tv-bp-mob-row-open' : ''}" data-row-key="${escHtml(rowEditKey)}" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-kind="order" data-symbol="${escHtml(o.symbol || '')}" style="cursor:pointer;${rowBg}">
                                         <td style="border-bottom:${cellBorder};"><strong>${escHtml(o.symbol)}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(tid)}</span>${linkPillHtml}${diffPillHtml}${dErr}</td>
                                         <td style="border-bottom:${cellBorder};"><span class="tv-bp-pill" style="background:${isBuy ? 'rgba(8,153,129,0.12)' : 'rgba(242,54,69,0.12)'};color:${isBuy ? '#089981' : '#f23645'};">${escHtml(ordType)}</span></td>
                                         <td ${isEditing ? '' : `class="tv-bp-dbl-edit" data-edit-kind="order" data-ticket="${escHtml(tid)}" data-account="${escHtml(accId)}" data-edit-field="lots" title="Double-click to edit Lots"`} style="border-bottom:${cellBorder};">${isEditing ? `<input class="tv-bp-ed-input tv-bp-ed-lots" type="number" step="0.01" min="0.01" value="${escHtml(this.inlineDraft.lots)}" style="width:58px;background:${theme.bg};color:${theme.text};border:1px solid ${theme.border};">` : escHtml(o.lots != null ? o.lots : (o.qty || 0))}</td>
@@ -2902,12 +2953,19 @@
 
             const sel = slot.querySelector('.tv-bp-select');
             if (sel) {
+                const holdSelect = () => { this._selectInteractingUntil = Date.now() + 12000; };
+                sel.addEventListener('pointerdown', holdSelect, { passive: true });
+                sel.addEventListener('touchstart', holdSelect, { passive: true });
+                sel.addEventListener('focus', holdSelect, { passive: true });
+                sel.addEventListener('blur', () => { this._selectInteractingUntil = 0; });
                 sel.onchange = async (e) => {
+                    this._selectInteractingUntil = 0;
                     const id = String(e.target.value);
                     this.confirmActionKey = null;
                     this.inlineDraft = null;
                     if (brokerKey === 'mt5') {
-                        this.inspectedMt5AccountId = id;
+                        const actId = window.MT5API && window.MT5API.activeAccountId ? String(window.MT5API.activeAccountId) : '';
+                        this.inspectedMt5AccountId = (actId && id === actId) ? null : id;
                         this.renderOrPatch('mt5', true);
                         this.syncBadgesToDock();
                         this._syncInspectQuoteLoop();
@@ -3049,6 +3107,7 @@
 
             slot.querySelectorAll('.tv-bp-pos-row, .tv-bp-ord-row').forEach((row) => {
                 const tAttr = row.getAttribute('data-ticket');
+                const rowKeyAttr = row.getAttribute('data-row-key');
                 const symAttr = row.getAttribute('data-symbol') || '';
                 row.addEventListener('touchstart', () => {
                     if (ui) ui._lastTouchInteractAt = Date.now();
@@ -3062,7 +3121,16 @@
                     this.setChartHoverTicket(null);
                 };
                 row.onclick = (e) => {
-                    if (e.target && e.target.closest('button')) return;
+                    if (e.target && e.target.closest('button, input, select, label')) return;
+                    if (rowKeyAttr && ((window.innerWidth || 1200) <= 720 || (ui && (Date.now() - (ui._lastTouchInteractAt || 0)) < 1500))) {
+                        if (this.expandedMobileRows.has(rowKeyAttr)) {
+                            this.expandedMobileRows.delete(rowKeyAttr);
+                            row.classList.remove('tv-bp-mob-row-open');
+                        } else {
+                            this.expandedMobileRows.add(rowKeyAttr);
+                            row.classList.add('tv-bp-mob-row-open');
+                        }
+                    }
                     if (tAttr && ui && !snap.isInspectingOther) {
                         const num = Number(tAttr);
                         const parsed = Number.isFinite(num) && String(num) === tAttr ? num : tAttr;
@@ -4091,6 +4159,12 @@
             if (window.PaperTrading && typeof window.PaperTrading.onUpdate === 'function') {
                 window.PaperTrading.onUpdate(() => this.scheduleRefresh('paper'));
             }
+            window.addEventListener('resize', () => {
+                if ((window.innerWidth || 1200) <= 720) {
+                    const visKey = this._resolveVisibleBrokerKey();
+                    if (visKey) this.scheduleRefresh(visKey);
+                }
+            });
 
             // Eager post-chart background hydration so Orders & History counts and main-screen KPIs appear immediately without clicking tabs
             setTimeout(() => {

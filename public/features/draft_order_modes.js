@@ -450,6 +450,129 @@
         return `<button id="tv-target-confirm-close-last-close" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 8px;background:${bg};color:#fff;font-size:10px;font-weight:800;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">${label}</button>`;
     }
 
+    function syncDraftEntryLine(ui, data, line, fallbackOrd, commitMove = false) {
+        const curOrd = data.ord || fallbackOrd;
+        if (!curOrd || !line) return;
+        const newPrice = line.getPrice();
+        if (!(newPrice > 0)) return;
+        data._isDraftDragging = !commitMove;
+        const isDarkDrag = Boolean(ui.getTheme && ui.getTheme().isDark);
+        const d = ui._getSymbolDecimals(curOrd.symbol || ui.currentSymbol);
+        let p = ui._roundTargetPrice(newPrice, curOrd.symbol || ui.currentSymbol) || Number(newPrice.toFixed(d));
+        const rawKind = ui._resolveDraftOrderKind(curOrd.type, p, line, { ignoreLock: true });
+        const prevLocked = Boolean(curOrd.draftMarketLock);
+        curOrd.draftPreset = null;
+        curOrd.draftPendingLock = true;
+        curOrd.specifiedPrice = p;
+        if (!rawKind.isMarketNow) {
+            curOrd.draftMarketLock = false;
+        } else if (commitMove) {
+            curOrd.draftMarketLock = true;
+            curOrd.draftPendingLock = false;
+            const refLive = rawKind.isBuy
+                ? (Number(ui.currentAsk || 0) || Number(ui.currentBid || 0))
+                : (Number(ui.currentBid || 0) || Number(ui.currentAsk || 0));
+            if (refLive > 0) {
+                p = ui._roundTargetPrice(refLive, curOrd.symbol || ui.currentSymbol) || Number(refLive.toFixed(d));
+                try { line.setPrice(p); } catch (_) {}
+            }
+        }
+        const nextKind = rawKind;
+        curOrd.price = p;
+        curOrd.orderType = nextKind.isMarketNow ? 'market' : (nextKind.isStop ? 'stop' : 'limit');
+        curOrd.mt5_type = nextKind.kindLabel;
+        data.lastPrice = p;
+        const nxtTxt = nextKind.displayLabel;
+        if (data.lastType !== nxtTxt) {
+            data.lastType = nxtTxt;
+            try { line.setText(nxtTxt); } catch (_) {}
+        }
+        const styleKey = `${nextKind.isBuy ? 'B' : 'S'}:${nextKind.isMarketNow ? 'MKT' : (nextKind.isLastClose ? 'LC' : 'PEND')}:${isDarkDrag ? 'D' : 'L'}`;
+        if (data.lastDraftStyleKey !== styleKey) {
+            data.lastDraftStyleKey = styleKey;
+            styleDraftChartLine(ui, line, nextKind);
+        }
+        if (commitMove && prevLocked !== Boolean(curOrd.draftMarketLock)) {
+            const activePendNow = ui._pendingTargetConfirm;
+            if (activePendNow && activePendNow.actionType === 'edit_pending_order' && String(activePendNow.ticket) === String(curOrd.ticket)) {
+                activePendNow.nextPrice = p;
+                ui._renderTargetConfirmBar();
+            }
+        } else {
+            updateDraftExecIndicator(ui, nextKind);
+        }
+        const activePend = ui._pendingTargetConfirm;
+        if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+            activePend.nextPrice = p;
+            const pxIn = document.getElementById('tv-pend-inline-price');
+            if (pxIn && document.activeElement !== pxIn) pxIn.value = p.toFixed(d);
+            ui._syncRRGuidesForPending(activePend);
+        }
+        if (commitMove) {
+            ui.syncNativeChartLines();
+        }
+    }
+
+    function syncEntryDragMove(ui, data, line, fallbackOrd) {
+        const curOrd = data.ord || fallbackOrd;
+        if (!curOrd || !line) return;
+        if (curOrd.isDraft) {
+            syncDraftEntryLine(ui, data, line, fallbackOrd, false);
+            return;
+        }
+        const np = line.getPrice();
+        if (!(np > 0)) return;
+        const dec = ui._getSymbolDecimals(curOrd.symbol || ui.currentSymbol);
+        const p = ui._roundTargetPrice(np, curOrd.symbol || ui.currentSymbol) || Number(np.toFixed(dec));
+        data.lastPrice = p;
+        const activePend = ui._pendingTargetConfirm;
+        if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+            activePend.nextPrice = p;
+            const pxIn = document.getElementById('tv-pend-inline-price');
+            if (pxIn && document.activeElement !== pxIn) pxIn.value = p.toFixed(dec);
+            ui._syncRRGuidesForPending(activePend);
+        }
+    }
+
+    async function commitEntryDragMove(ui, data, line, fallbackOrd, fallbackPrice = 0, explicitNewPrice = null, explicitPrevPrice = null) {
+        const curOrd = data.ord || fallbackOrd;
+        if (!curOrd || !line) return;
+        if (curOrd.isDraft) {
+            syncDraftEntryLine(ui, data, line, fallbackOrd, true);
+            return;
+        }
+        const prevOrdPx = explicitPrevPrice > 0 ? Number(explicitPrevPrice) : Number(curOrd.price || fallbackPrice || 0);
+        const newPrice = explicitNewPrice > 0 ? explicitNewPrice : line.getPrice();
+        if (newPrice && newPrice > 0) {
+            const sym = curOrd.symbol || ui.currentSymbol;
+            const dec = ui._getSymbolDecimals(sym);
+            const p = ui._roundTargetPrice(newPrice, sym) || Number(newPrice.toFixed(dec));
+            if (window.TradingEngine) {
+                const res = await window.TradingEngine.modifyOrder({ ticket: curOrd.ticket, price: p, accountId: curOrd.account_id });
+                if (res && res.success === false) {
+                    if (window.FyersAPI && window.FyersAPI.showToast) {
+                        window.FyersAPI.showToast(`Modify order #${curOrd.ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                    }
+                    data.lastPrice = prevOrdPx;
+                    try { line.setPrice(prevOrdPx); } catch (_) {}
+                } else {
+                    data.lastPrice = p;
+                    if (data.ord) data.ord = { ...curOrd, price: p };
+                    const activePend = ui._pendingTargetConfirm;
+                    if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                        activePend.nextPrice = p;
+                        const pxIn = document.getElementById('tv-pend-inline-price');
+                        if (pxIn) pxIn.value = p.toFixed(dec);
+                    }
+                    ui.syncNativeChartLines();
+                }
+            } else if (window.PaperTrading) {
+                window.PaperTrading.modifyOrder({ ticket: curOrd.ticket, price: p });
+            }
+            if (ui.isBottomPanelOpen) ui.renderBottomTradingPanel();
+        }
+    }
+
     window.TVDraftOrderModes = {
         getActiveBarsCollection,
         getLastClosedClose,
@@ -462,5 +585,7 @@
         updateDraftExecIndicator,
         evaluateActiveCloseLastClose,
         buildClosePosLastCloseActionHtml,
+        syncEntryDragMove,
+        commitEntryDragMove,
     };
 })();

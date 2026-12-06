@@ -1624,7 +1624,17 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const expandedMobKpi = bp.mobileDetailsOpen === true && Boolean(document.querySelector('.tv-bp-kpis.tv-bp-kpis-mob-open'));
                   bp.mobileDetailsOpen = false;
                   bp.renderOrPatch('mt5', true);
-                  mobileDockResizerOk = taNone && grewHeight && hasMobPosCards && defCollapsed && expandedMobKpi;
+                  const origWinW = window.innerWidth;
+                  Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => 390 });
+                  const denseMany = bp.isMobDenseRows('mt5', 5) === true;
+                  const fullFew = bp.isMobDenseRows('mt5', 2) === false;
+                  Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => origWinW });
+                  const draftBtnPresent = Boolean(iframeDoc && iframeDoc.getElementById('tv-native-btn-draft'));
+                  const selEl = document.querySelector('.tv-bp-select');
+                  if (selEl) selEl.dispatchEvent(new Event('touchstart', { bubbles: true }));
+                  const selGuardActive = Date.now() < (bp._selectInteractingUntil || 0);
+                  bp._selectInteractingUntil = 0;
+                  mobileDockResizerOk = taNone && grewHeight && hasMobPosCards && defCollapsed && expandedMobKpi && denseMany && fullFew && draftBtnPresent && selGuardActive;
                 } catch (_) {}
                 smartTapTouchOk = smartTapTouchOk && compactConfirmOk && touchDragOk && mobileDockResizerOk;
               } catch (_) {}
