@@ -884,7 +884,7 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261206prop10')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261206smarttap1')
             .then(() => {
                 const ui = window.TradeUIInstance;
                 if (ui && typeof ui._getAllChartGroupEntries === 'function' && typeof ui._patchLineOrderIdCanvasRenderer === 'function') {
@@ -901,7 +901,7 @@ window.onload = function() {
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop7'),
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206insp2'),
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206smarttap1'),
             window.TVLazyLoadFeature('features/bottom_dock.js?v=20261206insp2')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {

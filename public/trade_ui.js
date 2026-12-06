@@ -1741,11 +1741,51 @@
             // Prevent crosshair candle hover from corrupting live market prices
             if (!iframeDoc._hasTradeHoverTracker) {
                 iframeDoc._hasTradeHoverTracker = true;
-                iframeDoc.addEventListener('mouseenter', () => {
+                const isRecentTouch = (ev) => {
+                    if (ev && ev.pointerType === 'touch') return true;
+                    if (ev && ev.sourceCapabilities && ev.sourceCapabilities.firesTouchEvents) return true;
+                    return (Date.now() - (this._lastTouchInteractAt || 0)) < 750;
+                };
+                iframeDoc.addEventListener('touchstart', () => {
+                    this._lastTouchInteractAt = Date.now();
+                }, { passive: true, capture: true });
+                iframeDoc.addEventListener('pointerdown', (e) => {
+                    if (e && e.pointerType === 'touch' && e.isPrimary !== false) {
+                        this._lastTouchInteractAt = Date.now();
+                        this._touchTapCandidate = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+                    }
+                }, true);
+                iframeDoc.addEventListener('pointermove', (e) => {
+                    if (e && e.pointerType === 'touch' && this._touchTapCandidate && this._touchTapCandidate.id === e.pointerId) {
+                        this._lastTouchInteractAt = Date.now();
+                        if (Math.hypot(e.clientX - this._touchTapCandidate.x, e.clientY - this._touchTapCandidate.y) > 10) {
+                            this._touchTapCandidate = null;
+                        }
+                    }
+                }, true);
+                iframeDoc.addEventListener('pointerup', (e) => {
+                    if (e && e.pointerType === 'touch') {
+                        this._lastTouchInteractAt = Date.now();
+                        const cand = this._touchTapCandidate;
+                        this._touchTapCandidate = null;
+                        if (cand && cand.id === e.pointerId && (Date.now() - cand.t) <= 450 && Math.hypot(e.clientX - cand.x, e.clientY - cand.y) <= 10) {
+                            if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.handleChartTouchTap === 'function') {
+                                window.TVHoverPriceScale.handleChartTouchTap(this, e, iframeDoc);
+                            }
+                        }
+                    }
+                }, true);
+                iframeDoc.addEventListener('pointercancel', (e) => {
+                    if (e && e.pointerType === 'touch') this._touchTapCandidate = null;
+                    clearDragGuard();
+                }, true);
+                iframeDoc.addEventListener('mouseenter', (e) => {
+                    if (isRecentTouch(e)) return;
                     this.isMouseOverChart = true;
                     this._clearOrderHoverExit();
                 });
-                iframeDoc.addEventListener('mouseleave', () => {
+                iframeDoc.addEventListener('mouseleave', (e) => {
+                    if (isRecentTouch(e) || this._touchHoverPinned) return;
                     this.isMouseOverChart = false;
                     this._clearOrderHoverDwell();
                     if (this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated) || this._pendingTargetConfirm) return;
@@ -1753,7 +1793,7 @@
                         if (!this._orderHoverExitTimer) {
                             this._orderHoverExitTimer = setTimeout(() => {
                                 this._orderHoverExitTimer = null;
-                                if (this.isMouseOverChart || this._pendingTargetConfirm || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
+                                if (this.isMouseOverChart || this._touchHoverPinned || this._pendingTargetConfirm || this._isDraggingTargetLine || (this._posDragSession && this._posDragSession.activated)) return;
                                 this._hoveredLineTarget = null;
                                 this._hideLineHoverProjection();
                                 this._applyChartHoverState(null, null, iframeDoc);
@@ -1767,6 +1807,12 @@
                     this._applyChartHoverState(null, null, iframeDoc);
                 });
                 iframeDoc.addEventListener('mousemove', (e) => {
+                    if (isRecentTouch(e)) return;
+                    if (this._touchHoverPinned) {
+                        if ((Date.now() - (this._lastTouchInteractAt || 0)) < 1200) return;
+                        this._touchHoverPinned = false;
+                        this._touchPinnedKind = null;
+                    }
                     this.isMouseOverChart = true;
                     this._onChartHoverForGroup(e, iframeDoc);
                 });
@@ -2809,6 +2855,7 @@
 
         _detectOrderLineClickStart(e, iframeDoc) {
             try {
+                if ((Date.now() - (this._lastTouchInteractAt || 0)) < 250) return;
                 if (!e || e.button !== 0 || !this._isMainChartCanvasTarget(e.target)) return;
                 if (!this.nativeLines || this.nativeLines.size <= 1) return;
                 const rect = e.target.getBoundingClientRect();
@@ -13342,6 +13389,8 @@
         clearAllNativeChartLines() {
             this._draftPendingOrder = null;
             this._draftHoverAutoOpened = false;
+            this._touchHoverPinned = false;
+            this._touchPinnedKind = null;
             if (window.TVFleetMirror && typeof window.TVFleetMirror.clearAllGhosts === 'function') {
                 window.TVFleetMirror.clearAllGhosts();
             }

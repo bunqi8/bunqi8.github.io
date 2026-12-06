@@ -2880,17 +2880,29 @@
             slot.querySelectorAll('.tv-bp-pos-row, .tv-bp-ord-row').forEach((row) => {
                 const tAttr = row.getAttribute('data-ticket');
                 const symAttr = row.getAttribute('data-symbol') || '';
+                row.addEventListener('touchstart', () => {
+                    if (ui) ui._lastTouchInteractAt = Date.now();
+                }, { passive: true });
                 row.onmouseenter = () => {
+                    if (ui && (Date.now() - (ui._lastTouchInteractAt || 0)) < 750) return;
                     this.setChartHoverTicket(tAttr, symAttr, snap.isInspectingOther);
                 };
                 row.onmouseleave = () => {
+                    if (ui && (ui._touchHoverPinned || (Date.now() - (ui._lastTouchInteractAt || 0)) < 750)) return;
                     this.setChartHoverTicket(null);
                 };
                 row.onclick = (e) => {
                     if (e.target && e.target.closest('button')) return;
-                    if (tAttr && ui && typeof ui.setFocusedOrderTicket === 'function' && !snap.isInspectingOther) {
+                    if (tAttr && ui && !snap.isInspectingOther) {
                         const num = Number(tAttr);
-                        ui.setFocusedOrderTicket(Number.isFinite(num) && String(num) === tAttr ? num : tAttr);
+                        const parsed = Number.isFinite(num) && String(num) === tAttr ? num : tAttr;
+                        if (typeof ui.setFocusedOrderTicket === 'function') {
+                            ui.setFocusedOrderTicket(parsed);
+                        }
+                        if ((Date.now() - (ui._lastTouchInteractAt || 0)) < 1500) {
+                            ui._touchHoverPinned = true;
+                            this.setChartHoverTicket(tAttr, symAttr, false);
+                        }
                     }
                 };
             });

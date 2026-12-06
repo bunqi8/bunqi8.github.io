@@ -1300,6 +1300,151 @@
         return true;
     }
 
+    function handleChartTouchTap(ui, e, iframeDoc) {
+        try {
+            if (!ui || !e) return null;
+            ui._lastTouchInteractAt = Date.now();
+            if (ui._isDraggingTargetLine || (ui._posDragSession && ui._posDragSession.activated)) return null;
+            if (!e.target || (typeof ui._isMainChartCanvasTarget === 'function' && !ui._isMainChartCanvasTarget(e.target))) {
+                return null;
+            }
+            const rect = e.target.getBoundingClientRect();
+            const localX = e.clientX - rect.left;
+            const localY = e.clientY - rect.top;
+            if (!Number.isFinite(localX) || !Number.isFinite(localY)) return null;
+
+            const activeHoverTicket = ui._hoveredOrderTicket != null ? String(ui._hoveredOrderTicket) : null;
+            const entries = typeof ui._getAllChartGroupEntries === 'function' ? [...ui._getAllChartGroupEntries()] : [];
+            if (activeHoverTicket != null) {
+                entries.sort((a, b) => {
+                    const aAct = String(a[0]) === activeHoverTicket ? 0 : (String(a[0]) === '__DRAFT__' ? 1 : 2);
+                    const bAct = String(b[0]) === activeHoverTicket ? 0 : (String(b[0]) === '__DRAFT__' ? 1 : 2);
+                    return aAct - bAct;
+                });
+            }
+
+            let match = null;
+            for (const [ticket, data] of entries) {
+                if (!data || data.destroyed) continue;
+                const entryAdapter = data.posLine || data.line;
+                const posLike = data.pos || (data.ord ? ui._asPositionLikeForOrd(data.ord) : null);
+                const candidates = [
+                    { adapter: data.tpLine, kind: 'tp', projKind: 'tp', stealthField: 'tp' },
+                    { adapter: data.slLine, kind: 'sl', projKind: 'sl', stealthField: 'sl' },
+                    { adapter: data.dynSlLine, kind: 'dyn_sl', projKind: 'dyn', stealthField: 'sl' },
+                    { adapter: data.tpArmLine, kind: 'tp', projKind: null, stealthField: 'tp' },
+                    { adapter: data.slArmLine, kind: 'sl', projKind: null, stealthField: 'sl' },
+                    { adapter: entryAdapter, kind: 'main', projKind: data.pos ? 'pos' : null, stealthField: null },
+                ];
+
+                for (const item of candidates) {
+                    const ad = item.adapter;
+                    if (!ad) continue;
+                    if (Number.isFinite(ad._tvGroupOpacity) && ad._tvGroupOpacity <= 0.01) continue;
+                    const m = typeof ui._getLineCanvasHitMetrics === 'function' ? ui._getLineCanvasHitMetrics(ad) : null;
+                    if (!m || !m.cache) continue;
+                    const c = m.cache;
+                    if (!Number.isFinite(c.top) || !Number.isFinite(c.bottom) || localY < c.top - 6 || localY > c.bottom + 6) {
+                        continue;
+                    }
+                    if (!Number.isFinite(c.left) || !Number.isFinite(c.right) || localX < c.left - 4 || localX > c.right + 4) {
+                        continue;
+                    }
+                    const isCloseVisible = String(ticket) === '__DRAFT__'
+                        || (ui._hoveredOrderTicket != null && String(ui._hoveredOrderTicket) === String(ticket))
+                        || (ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === String(ticket));
+                    if (isCloseVisible) {
+                        const closeBtnLeft = Number.isFinite(c.reverseButtonRight)
+                            ? c.reverseButtonRight
+                            : (Number.isFinite(c.quantityRight) && typeof ad.getCancellable === 'function' && ad.getCancellable()
+                                ? c.quantityRight
+                                : (c.right - 24));
+                        if (Number.isFinite(closeBtnLeft) && localX >= closeBtnLeft) {
+                            return { action: 'close_button', ticket };
+                        }
+                    }
+                    const stealthTarget = (item.stealthField && posLike && typeof ui._resolveStealthTriggerLineInfo === 'function' && ui._resolveStealthTriggerLineInfo(posLike, item.stealthField))
+                        ? { ticket, field: item.stealthField }
+                        : null;
+                    const projTarget = (item.projKind && posLike)
+                        ? { kind: item.projKind, data, pos: posLike, lineObj: ad }
+                        : null;
+                    match = { ticket, data, kind: item.kind, adapter: ad, stealthTarget, projTarget };
+                    break;
+                }
+                if (match) break;
+            }
+
+            if (!match) {
+                if (!ui._pendingTargetConfirm && (ui._touchHoverPinned || ui._hoveredOrderTicket != null || ui._hoveredStealthTarget != null || ui._hoveredLineTarget != null)) {
+                    ui._touchHoverPinned = false;
+                    ui._touchPinnedKind = null;
+                    ui._hoveredLineTarget = null;
+                    if (typeof ui._hideLineHoverProjection === 'function') ui._hideLineHoverProjection();
+                    if (typeof ui._applyChartHoverState === 'function') ui._applyChartHoverState(null, null, iframeDoc, null);
+                    return { action: 'clear_hover' };
+                }
+                return null;
+            }
+
+            const { ticket, data, kind, adapter, stealthTarget, projTarget } = match;
+            const isDraft = String(ticket) === '__DRAFT__' || Boolean(data.ord && data.ord.isDraft);
+
+            if (isDraft) {
+                ui._touchHoverPinned = true;
+                ui._touchPinnedKind = kind;
+                ui._hoveredLineTarget = null;
+                if (typeof ui._hideLineHoverProjection === 'function') ui._hideLineHoverProjection();
+                const alreadyOpenDraft = Boolean(ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === '__DRAFT__' && ui._pendingTargetConfirm.actionType === 'edit_pending_order');
+                if (!alreadyOpenDraft) ui._draftHoverAutoOpened = false;
+                if (typeof ui._applyChartHoverState === 'function') {
+                    ui._applyChartHoverState(ticket, stealthTarget, iframeDoc, adapter);
+                }
+                return { action: 'draft_open', ticket };
+            }
+
+            const wasSameTicket = ui._hoveredOrderTicket != null && String(ui._hoveredOrderTicket) === String(ticket);
+            const wasSameKind = !ui._touchPinnedKind || ui._touchPinnedKind === kind;
+
+            if (!wasSameTicket || !wasSameKind) {
+                ui._touchHoverPinned = true;
+                ui._touchPinnedKind = kind;
+                if (projTarget && kind !== 'main') {
+                    ui._hoveredLineTarget = projTarget;
+                    if (typeof ui._renderLineHoverProjection === 'function') ui._renderLineHoverProjection(projTarget);
+                } else {
+                    ui._hoveredLineTarget = null;
+                    if (typeof ui._hideLineHoverProjection === 'function') ui._hideLineHoverProjection();
+                }
+                if (typeof ui._applyChartHoverState === 'function') {
+                    ui._applyChartHoverState(ticket, stealthTarget, iframeDoc, adapter);
+                }
+                return { action: 'pin_hover', ticket, kind };
+            }
+
+            // Second tap on the already-pinned pill opens the matching editor directly (replaces mobile dblclick)
+            ui._touchHoverPinned = true;
+            ui._touchPinnedKind = kind;
+            if (typeof ui._hideLineHoverProjection === 'function') ui._hideLineHoverProjection();
+            if (data.pos) {
+                if (kind === 'tp' || kind === 'sl' || kind === 'dyn_sl') {
+                    ui._openTargetPriceEditor(data, data.pos, kind, adapter);
+                } else {
+                    ui._openProtectionModalSafe(data.pos, data, data.posLine);
+                }
+            } else if (data.ord) {
+                if (kind === 'tp' || kind === 'sl' || kind === 'dyn_sl') {
+                    ui._openPendingTargetPriceEditor(data, data.ord, kind, adapter);
+                } else {
+                    ui.openPendingOrderInlineEditor(data.ord, data, data.line, { force: true });
+                }
+            }
+            return { action: 'open_editor', ticket, kind };
+        } catch (_) {
+            return null;
+        }
+    }
+
     window.TVHoverPriceScale = {
         sync,
         cancel,
@@ -1315,5 +1460,6 @@
         patchRoundedCardRenderer,
         isCardHoveredForClose,
         collectOrderScalePrices,
+        handleChartTouchTap,
     };
 })();

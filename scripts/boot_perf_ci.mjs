@@ -1445,6 +1445,76 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 draftHoverOpenOk = openedDraftOnHover && stayedClosedUntilLeave && nonDraftDidNotOpen;
               } catch (_) {}
 
+              // Verify Smart Tap mobile touch flow:
+              // 1) 1st tap on live position pins hover without opening modal
+              // 2) 2nd tap on pinned position opens Protection editor modal
+              // 3) Tap on empty canvas clears pinned hover cleanly
+              // 4) 1st tap on draft opens draft editor immediately
+              let smartTapTouchOk = false;
+              try {
+                const origEntriesFn = ui._getAllChartGroupEntries;
+                const origMetricsFn = ui._getLineCanvasHitMetrics;
+                const origOpenProtFn = ui._openProtectionModalSafe;
+                const origIsMainCanvasFn = ui._isMainChartCanvasTarget;
+                const origPend = ui._pendingTargetConfirm;
+                const origDraft = ui._draftPendingOrder;
+                const origHoverTkt = ui._hoveredOrderTicket;
+                const origPinned = ui._touchHoverPinned;
+                const origPinnedKind = ui._touchPinnedKind;
+                let protOpenedCount = 0;
+                const fakeCanvas = { tagName: 'CANVAS', getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 500 }) };
+                const fakePosAd = { _tvGroupOpacity: 1 };
+                const fakeDraftAd = { _tvGroupOpacity: 1, getCancellable: () => true };
+                const livePos = { ticket: 55501, symbol: 'BTCUSD', type: 'BUY', lots: 0.1, open_price: 89000 };
+                const draftOrd = { ticket: '__DRAFT__', isDraft: true, symbol: 'BTCUSD', type: 'BUY', lots: 0.1, price: 85000 };
+                const mockEntries = new Map([
+                  [55501, { pos: livePos, posLine: fakePosAd, destroyed: false }],
+                  ['__DRAFT__', { ord: draftOrd, line: fakeDraftAd, destroyed: false, isPendingOrderData: true }]
+                ]);
+                ui._isMainChartCanvasTarget = () => true;
+                ui._getAllChartGroupEntries = () => Array.from(mockEntries.entries());
+                ui._getLineCanvasHitMetrics = (ad) => ad === fakePosAd
+                  ? { y: 200, cache: { left: 200, right: 360, top: 188, bottom: 212, reverseButtonRight: 336 } }
+                  : { y: 300, cache: { left: 200, right: 380, top: 288, bottom: 312, quantityRight: 356 } };
+                ui._openProtectionModalSafe = () => { protOpenedCount++; };
+                ui.nativeOrderLines.set('__DRAFT__', mockEntries.get('__DRAFT__'));
+                ui._draftPendingOrder = draftOrd;
+                ui._pendingTargetConfirm = null;
+                ui._hoveredOrderTicket = null;
+                ui._touchHoverPinned = false;
+                ui._touchPinnedKind = null;
+
+                // 1) First tap on position -> pin hover (not open modal)
+                const tap1 = window.TVHoverPriceScale.handleChartTouchTap(ui, { target: fakeCanvas, clientX: 250, clientY: 200 }, iframeDoc);
+                const pinnedFirst = tap1 && tap1.action === 'pin_hover' && ui._hoveredOrderTicket === 55501 && protOpenedCount === 0;
+                // 2) Second tap on same pinned position -> open protection modal
+                const tap2 = window.TVHoverPriceScale.handleChartTouchTap(ui, { target: fakeCanvas, clientX: 250, clientY: 200 }, iframeDoc);
+                const editedSecond = tap2 && tap2.action === 'open_editor' && protOpenedCount === 1;
+                // 3) Tap on empty canvas -> clears hover
+                const tapEmpty = window.TVHoverPriceScale.handleChartTouchTap(ui, { target: fakeCanvas, clientX: 100, clientY: 100 }, iframeDoc);
+                const clearedEmpty = tapEmpty && tapEmpty.action === 'clear_hover' && ui._hoveredOrderTicket === null && !ui._touchHoverPinned;
+                // 4) Tap close X button -> returns close_button without opening editor
+                const tapCloseX = window.TVHoverPriceScale.handleChartTouchTap(ui, { target: fakeCanvas, clientX: 365, clientY: 300 }, iframeDoc);
+                const closeIgnored = tapCloseX && tapCloseX.action === 'close_button' && !ui._pendingTargetConfirm;
+                // 5) First tap on draft pill body -> opens draft editor immediately
+                const tapDraft = window.TVHoverPriceScale.handleChartTouchTap(ui, { target: fakeCanvas, clientX: 250, clientY: 300 }, iframeDoc);
+                const draftImmediate = tapDraft && tapDraft.action === 'draft_open' && Boolean(ui._pendingTargetConfirm && String(ui._pendingTargetConfirm.ticket) === '__DRAFT__');
+
+                ui._dismissTargetConfirmBar({ revert: false });
+                ui.nativeOrderLines.delete('__DRAFT__');
+                ui._getAllChartGroupEntries = origEntriesFn;
+                ui._getLineCanvasHitMetrics = origMetricsFn;
+                ui._openProtectionModalSafe = origOpenProtFn;
+                ui._isMainChartCanvasTarget = origIsMainCanvasFn;
+                ui._pendingTargetConfirm = origPend || null;
+                ui._draftPendingOrder = origDraft || null;
+                ui._hoveredOrderTicket = origHoverTkt ?? null;
+                ui._touchHoverPinned = Boolean(origPinned);
+                ui._touchPinnedKind = origPinnedKind || null;
+
+                smartTapTouchOk = Boolean(pinnedFirst && editedSecond && clearedEmpty && closeIgnored && draftImmediate);
+              } catch (_) {}
+
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }
               if (accRegular) { accRegular.positions = []; accRegular.orders = []; }
               api.positions = [];
@@ -1461,8 +1531,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && draftHoverOpenOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, draftHoverOpenOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, qHasAllIcons, qIconOnlyOk, openedAllAccFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && inspectDualLiveOk && closedStripUiOk && draftHoverOpenOk && smartTapTouchOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, inspectDualLiveOk, closedStripUiOk, draftHoverOpenOk, smartTapTouchOk, mt5ClosedLiveTxt, mt5OpenLiveTxt, qJumpsVisibleClosed, qHasAllIcons, qIconOnlyOk, openedAllAccFromClosed, qJumpsHiddenOpen, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
