@@ -1170,9 +1170,9 @@
                 /* TOOLTIP */
                 .tv-legend-tooltip {
                     display: none;
-                    position: absolute;
+                    position: fixed;
                     top: 38px;
-                    left: 0;
+                    left: 8px;
                     background: #2a2e39;
                     color: #ffffff;
                     border-radius: 6px;
@@ -1182,10 +1182,15 @@
                     font-weight: 500;
                     font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                     align-items: center;
-                    gap: 8px;
-                    z-index: 9999;
+                    flex-wrap: wrap;
+                    gap: 6px 8px;
+                    max-width: min(360px, calc(100vw - 16px));
+                    box-sizing: border-box;
+                    line-height: 1.3;
+                    z-index: 2147483647;
                     pointer-events: none;
-                    white-space: nowrap;
+                    white-space: normal;
+                    word-break: break-word;
                 }
                 /* MINIMAL ACTIONS NEXT TO BUY BUTTON */
                 .tv-legend-actions-wrap {
@@ -2239,12 +2244,16 @@
             const btnLotInc = widget.querySelector('#tv-native-lot-inc');
             const lotInput = widget.querySelector('#tv-native-lot-input');
             const accPill = widget.querySelector('#tv-native-acc-pill');
-            const tooltip = widget.querySelector('#' + this.tooltipId);
+            let tooltip = widget.querySelector('#' + this.tooltipId) || iframeDoc.getElementById(this.tooltipId);
+            if (tooltip && iframeDoc.body && tooltip.parentNode !== iframeDoc.body) {
+                iframeDoc.body.appendChild(tooltip);
+            }
 
             const showTooltip = (targetEl, text, hotkey) => {
-                if (!tooltip) return;
-                const offsetLeft = targetEl.offsetLeft;
-                tooltip.style.left = offsetLeft + 'px';
+                if (!tooltip || !targetEl) return;
+                if (iframeDoc.body && tooltip.parentNode !== iframeDoc.body) {
+                    iframeDoc.body.appendChild(tooltip);
+                }
                 if (hotkey) {
                     tooltip.innerHTML = `
                         <span>${text}</span>
@@ -2254,7 +2263,20 @@
                 } else {
                     tooltip.innerHTML = `<span>${text}</span>`;
                 }
+                tooltip.style.visibility = 'hidden';
                 tooltip.style.display = 'flex';
+                const tr = targetEl.getBoundingClientRect();
+                const tipRect = tooltip.getBoundingClientRect();
+                const vw = iframeDoc.documentElement ? (iframeDoc.documentElement.clientWidth || 360) : 360;
+                const vh = iframeDoc.documentElement ? (iframeDoc.documentElement.clientHeight || 600) : 600;
+                const left = Math.round(Math.min(Math.max(8, tr.left), Math.max(8, vw - tipRect.width - 8)));
+                let top = Math.round(tr.bottom + 5);
+                if (top + tipRect.height > vh - 8) {
+                    top = Math.round(Math.max(8, tr.top - tipRect.height - 5));
+                }
+                tooltip.style.left = left + 'px';
+                tooltip.style.top = top + 'px';
+                tooltip.style.visibility = 'visible';
             };
 
             const hideTooltip = () => {

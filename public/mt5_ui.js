@@ -3808,6 +3808,37 @@
             }
             this._recentToastDedup.set(toastKey, now);
 
+            if (window.TVNotify && typeof window.TVNotify.show === 'function') {
+                const action = notif.action || 'Trade Update';
+                const type = notif.type || 'info';
+                const symbol = notif.symbol || '';
+                const side = notif.side || '';
+                const lots = notif.lots || 0;
+                const price = notif.price || 0;
+                const profit = notif.profit;
+                const accountName = notif.accountName ? ` · ${notif.accountName}` : '';
+                let icon = '🔔';
+                let noticeType = 'info';
+                let summary = `${action} ${symbol}`.trim();
+                if (type === 'opened') {
+                    const isBuy = String(side).toUpperCase() === 'BUY';
+                    icon = isBuy ? '🟢' : '🔴';
+                    noticeType = 'info';
+                    summary = `${action}: ${side} ${lots} ${symbol} @ ${price}${accountName}`;
+                } else if (type === 'closed') {
+                    const profitNum = Number(profit || 0);
+                    icon = profitNum >= 0 ? '✓' : '⚠️';
+                    noticeType = profitNum >= 0 ? 'success' : 'error';
+                    summary = `${action}: ${side} ${lots} ${symbol} (${profitNum >= 0 ? '+' : ''}$${profitNum.toFixed(2)})${accountName}`;
+                } else if (type === 'modified') {
+                    icon = '⚙️';
+                    noticeType = 'warning';
+                    summary = `${action}: ${symbol} · SL ${notif.newSl || 'None'} | TP ${notif.newTp || 'None'}${accountName}`;
+                }
+                window.TVNotify.show({ type: noticeType, icon, durationMs: 5000, message: summary });
+                return;
+            }
+
             let container = document.getElementById('mt5-notifications-container');
             if (!container) {
                 container = document.createElement('div');
@@ -7979,11 +8010,21 @@
         }
 
         showChartConnectingBanner(acc = null) {
-            this.ensureBannerStyles();
             const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
             const login = target ? (target.login || target.id || '') : '';
             const server = target ? (target.server || target.broker_name || 'MT5 Broker') : 'MT5 Broker';
             const nick = target ? (target.nickname || `Account #${login}`) : 'Account';
+            if (window.TVNotify) {
+                window.TVNotify.show({
+                    id: 'mt5-chart-conn',
+                    type: 'warning',
+                    icon: '⏳',
+                    durationMs: 0,
+                    message: `Connecting to ${nick} (#${login} · ${server}) — downloading candles…`
+                });
+                return;
+            }
+            this.ensureBannerStyles();
 
             let banner = document.getElementById('mt5-chart-connecting-banner');
             if (!banner) {
@@ -8042,12 +8083,31 @@
         }
 
         showChartSyncingBanner({ acc = null, symbol = '', resolution = '', attempt = 0 } = {}) {
-            this.ensureBannerStyles();
             const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
             const server = target ? (target.nickname || target.server || target.broker_name || 'MT5 Broker') : 'MT5 Broker';
             const cleanSym = String(symbol || '').split(':').pop() || 'Symbol';
             const tfLabel = String(resolution || '').toUpperCase() || '';
             const attemptTag = attempt > 0 ? ` · Retry #${attempt}` : '';
+            if (window.TVNotify) {
+                window.TVNotify.show({
+                    id: 'mt5-chart-conn',
+                    type: 'info',
+                    icon: '⏳',
+                    durationMs: 0,
+                    message: `Syncing ${cleanSym}${tfLabel ? ` (${tfLabel})` : ''} candles · ${server}${attemptTag}`,
+                    actions: [{
+                        label: '↻ Retry',
+                        primary: true,
+                        onClick: () => {
+                            if (window.MT5API && typeof window.MT5API.recoverEmptyChartSeries === 'function') {
+                                window.MT5API.recoverEmptyChartSeries();
+                            }
+                        }
+                    }]
+                });
+                return;
+            }
+            this.ensureBannerStyles();
 
             let banner = document.getElementById('mt5-chart-connecting-banner');
             if (!banner) {
@@ -8115,11 +8175,21 @@
         }
 
         showChartConnectedBanner(acc = null) {
-            this.ensureBannerStyles();
             const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
             const login = target ? (target.login || target.id || '') : '';
             const server = target ? (target.server || target.broker_name || 'MT5 Broker') : 'MT5 Broker';
             const nick = target ? (target.nickname || `Account #${login}`) : 'Account';
+            if (window.TVNotify) {
+                window.TVNotify.show({
+                    id: 'mt5-chart-conn',
+                    type: 'success',
+                    icon: '✓',
+                    durationMs: 2500,
+                    message: `${nick} connected (#${login} · ${server}) — live candles ready`
+                });
+                return;
+            }
+            this.ensureBannerStyles();
 
             let banner = document.getElementById('mt5-chart-connecting-banner');
             if (!banner) {
@@ -8177,10 +8247,30 @@
         }
 
         showChartConnectionErrorBanner(acc = null, errorMsg = 'Connection timed out') {
-            this.ensureBannerStyles();
             const target = acc || (window.MT5API ? window.MT5API.getActiveAccount() : null);
             const login = target ? (target.login || target.id || '') : '';
             const nick = target ? (target.nickname || `Account #${login}`) : 'Account';
+            if (window.TVNotify) {
+                const existing = document.querySelector('#tv-app-notice-stack [data-notice-id="mt5-chart-conn"]');
+                if (!existing) return;
+                window.TVNotify.show({
+                    id: 'mt5-chart-conn',
+                    type: 'error',
+                    icon: '✕',
+                    durationMs: 6000,
+                    message: `${nick} connection issue: ${errorMsg}`,
+                    actions: [{
+                        label: 'Settings',
+                        primary: true,
+                        onClick: () => {
+                            window.TVNotify.dismiss('mt5-chart-conn');
+                            if (window.MT5UI) window.MT5UI.openModal('fleet');
+                        }
+                    }]
+                });
+                return;
+            }
+            this.ensureBannerStyles();
 
             let banner = document.getElementById('mt5-chart-connecting-banner');
             if (!banner) return;
@@ -8226,6 +8316,7 @@
         }
 
         hideChartConnectingBanner() {
+            if (window.TVNotify) window.TVNotify.dismiss('mt5-chart-conn');
             const banner = document.getElementById('mt5-chart-connecting-banner');
             if (banner) {
                 banner.style.opacity = '0';

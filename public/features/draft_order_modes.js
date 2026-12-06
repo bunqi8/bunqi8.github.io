@@ -1249,6 +1249,214 @@
         };
     }
 
+    function bindFullTooltipHost(doc) {
+        if (!doc || !doc.head || !doc.body || doc.__tvGlobalFullTooltipsBound) return false;
+        doc.__tvGlobalFullTooltipsBound = true;
+
+        if (!doc.getElementById('tv-global-tooltip-styles')) {
+            const st = doc.createElement('style');
+            st.id = 'tv-global-tooltip-styles';
+            st.textContent = `
+                #tv-global-ui-tooltip {
+                    display: none;
+                    position: fixed;
+                    z-index: 2147483647;
+                    background: rgba(30, 34, 45, 0.97);
+                    color: #f8fafc;
+                    border: 1px solid rgba(255, 255, 255, 0.14);
+                    border-radius: 6px;
+                    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+                    padding: 5px 9px;
+                    font-size: 11.5px;
+                    font-weight: 500;
+                    line-height: 1.35;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
+                    max-width: min(360px, calc(100vw - 16px));
+                    white-space: normal;
+                    word-break: break-word;
+                    overflow-wrap: anywhere;
+                    pointer-events: none;
+                    box-sizing: border-box;
+                }
+                [class*="common-tooltip"],
+                [role="tooltip"] {
+                    max-width: min(360px, calc(100vw - 16px)) !important;
+                    white-space: normal !important;
+                    word-break: break-word !important;
+                }
+            `;
+            doc.head.appendChild(st);
+        }
+
+        const ensureTipEl = () => {
+            let tip = doc.getElementById('tv-global-ui-tooltip');
+            if (!tip) {
+                tip = doc.createElement('div');
+                tip.id = 'tv-global-ui-tooltip';
+                tip.setAttribute('role', 'tooltip');
+                doc.body.appendChild(tip);
+            } else if (tip.parentNode !== doc.body) {
+                doc.body.appendChild(tip);
+            }
+            return tip;
+        };
+
+        let activeHost = null;
+        let touchHoldTimer = null;
+        let touchAutoHide = null;
+        let touchStartX = 0;
+        let touchStartY = 0;
+
+        const restoreTitle = (el) => {
+            if (!el || !el.hasAttribute || !el.hasAttribute('data-tv-orig-title')) return;
+            const orig = el.getAttribute('data-tv-orig-title');
+            el.removeAttribute('data-tv-orig-title');
+            if (orig) el.setAttribute('title', orig);
+        };
+
+        const hideTip = () => {
+            if (touchAutoHide) { clearTimeout(touchAutoHide); touchAutoHide = null; }
+            if (activeHost) {
+                restoreTitle(activeHost);
+                activeHost = null;
+            }
+            const tip = doc.getElementById('tv-global-ui-tooltip');
+            if (tip) tip.style.display = 'none';
+        };
+
+        const positionTipNear = (tip, targetEl) => {
+            const vw = doc.documentElement ? (doc.documentElement.clientWidth || 360) : 360;
+            const vh = doc.documentElement ? (doc.documentElement.clientHeight || 600) : 600;
+            const tr = targetEl.getBoundingClientRect();
+            const r = tip.getBoundingClientRect();
+            const left = Math.round(Math.min(Math.max(8, tr.left + tr.width / 2 - r.width / 2), Math.max(8, vw - r.width - 8)));
+            let top = Math.round(tr.bottom + 6);
+            if (top + r.height > vh - 8) {
+                top = Math.round(Math.max(8, tr.top - r.height - 6));
+            }
+            tip.style.left = left + 'px';
+            tip.style.top = top + 'px';
+        };
+
+        const showTipFor = (targetEl, text, { autoHideMs = 0 } = {}) => {
+            const msg = String(text || '').trim();
+            if (!msg || !targetEl || !targetEl.getBoundingClientRect) return;
+            if (activeHost && activeHost !== targetEl) restoreTitle(activeHost);
+            activeHost = targetEl;
+            if (targetEl.hasAttribute('title')) {
+                const orig = targetEl.getAttribute('title');
+                if (orig) targetEl.setAttribute('data-tv-orig-title', orig);
+                targetEl.removeAttribute('title');
+            }
+            const tip = ensureTipEl();
+            tip.textContent = msg;
+            tip.style.visibility = 'hidden';
+            tip.style.display = 'block';
+            positionTipNear(tip, targetEl);
+            tip.style.visibility = 'visible';
+            if (touchAutoHide) clearTimeout(touchAutoHide);
+            if (autoHideMs > 0) {
+                touchAutoHide = setTimeout(hideTip, autoHideMs);
+            }
+        };
+
+        const findTipOwner = (node) => {
+            if (!node || !node.closest) return null;
+            if (node.closest('#tv-native-btn-ask-sell, #tv-native-btn-ask-buy, #tv-native-btn-bid-sell, #tv-native-btn-bid-buy, #tv-native-btn-sell, #tv-native-btn-buy')) {
+                return null;
+            }
+            return node.closest('[title], [data-tv-orig-title], [data-tooltip]');
+        };
+
+        const readTipText = (el) => {
+            if (!el || !el.getAttribute) return '';
+            return el.getAttribute('title') || el.getAttribute('data-tv-orig-title') || el.getAttribute('data-tooltip') || '';
+        };
+
+        doc.addEventListener('pointerover', (e) => {
+            if (!e || e.pointerType === 'touch') return;
+            const el = findTipOwner(e.target);
+            if (!el) return;
+            // Let TradingView's own toolbar buttons use their native common-tooltip (CSS wraps & observer clamps it)
+            if (doc !== document && el.hasAttribute('data-tooltip') && !el.hasAttribute('title') && !el.hasAttribute('data-tv-orig-title')) {
+                return;
+            }
+            const txt = readTipText(el);
+            if (txt) showTipFor(el, txt);
+        }, true);
+
+        doc.addEventListener('pointerout', (e) => {
+            if (!activeHost) return;
+            if (!e || (e.relatedTarget && activeHost.contains(e.relatedTarget))) return;
+            if (e.target === activeHost || activeHost.contains(e.target)) hideTip();
+        }, true);
+
+        doc.addEventListener('pointerdown', (e) => {
+            if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; }
+            if (e && e.pointerType === 'touch') {
+                const el = findTipOwner(e.target);
+                const txt = el ? readTipText(el) : '';
+                if (el && txt && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA' && e.target.tagName !== 'SELECT') {
+                    touchStartX = e.clientX;
+                    touchStartY = e.clientY;
+                    touchHoldTimer = setTimeout(() => {
+                        touchHoldTimer = null;
+                        showTipFor(el, txt, { autoHideMs: 2800 });
+                    }, 460);
+                    return;
+                }
+            }
+            hideTip();
+        }, true);
+
+        doc.addEventListener('pointermove', (e) => {
+            if (!touchHoldTimer || !e) return;
+            if (Math.hypot(e.clientX - touchStartX, e.clientY - touchStartY) > 10) {
+                clearTimeout(touchHoldTimer);
+                touchHoldTimer = null;
+            }
+        }, true);
+
+        const cancelTouchTip = () => {
+            if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; }
+        };
+        doc.addEventListener('pointerup', cancelTouchTip, true);
+        doc.addEventListener('pointercancel', cancelTouchTip, true);
+        doc.addEventListener('scroll', hideTip, true);
+
+        // Also clamp any TradingView common-tooltip overlays inside viewport edges
+        if (typeof MutationObserver === 'function') {
+            const clampTvTooltips = () => {
+                const vw = doc.documentElement ? (doc.documentElement.clientWidth || 360) : 360;
+                const nodes = doc.querySelectorAll('[class*="common-tooltip"]:not(#tv-global-ui-tooltip)');
+                for (const n of nodes) {
+                    const rect = n.getBoundingClientRect ? n.getBoundingClientRect() : null;
+                    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+                    if (rect.right > vw - 8 || rect.left < 8) {
+                        const shift = rect.left < 8 ? (8 - rect.left) : ((vw - 8) - rect.right);
+                        const curLeft = parseFloat(getComputedStyle(n).left);
+                        if (Number.isFinite(curLeft)) n.style.left = `${Math.max(8, curLeft + shift)}px`;
+                    }
+                }
+            };
+            const obs = new MutationObserver(() => clampTvTooltips());
+            obs.observe(doc.body, { childList: true, subtree: true });
+        }
+        return true;
+    }
+
+    function installGlobalFullTooltips(attempt = 0) {
+        bindFullTooltipHost(document);
+        const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
+        const iframeDoc = iframe && iframe.contentDocument;
+        if (iframeDoc && iframeDoc.head && iframeDoc.body) {
+            bindFullTooltipHost(iframeDoc);
+        } else if (attempt < 30) {
+            setTimeout(() => installGlobalFullTooltips(attempt + 1), 250);
+        }
+    }
+
     window.TVDraftOrderModes.isCleanChartMode = () => false;
     installCleanChartMode();
+    installGlobalFullTooltips();
 })();

@@ -1182,28 +1182,9 @@
         }
 
         showToast(msg) {
-            let toast = document.getElementById('dt-toast-notification');
-            if (!toast) {
-                toast = document.createElement('div');
-                toast.id = 'dt-toast-notification';
-                toast.style.cssText = `
-                    position: fixed; bottom: 28px; right: 28px; z-index: 9999999;
-                    background: #1e222d; color: #ffffff; padding: 12px 20px;
-                    border-radius: 8px; font-size: 13px; font-weight: 600;
-                    box-shadow: 0 8px 24px rgba(0,0,0,0.25); border-left: 4px solid #2962FF;
-                    transition: opacity 0.25s, transform 0.25s; opacity: 0; transform: translateY(12px);
-                    pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                `;
-                document.body.appendChild(toast);
+            if (window.TVNotify && typeof window.TVNotify.show === 'function') {
+                window.TVNotify.show({ message: String(msg || ''), type: 'info', durationMs: 3500 });
             }
-            toast.textContent = msg;
-            toast.style.opacity = '1';
-            toast.style.transform = 'translateY(0)';
-            clearTimeout(this._toastTimeout);
-            this._toastTimeout = setTimeout(() => {
-                toast.style.opacity = '0';
-                toast.style.transform = 'translateY(12px)';
-            }, 3500);
         }
     }
 

@@ -1630,25 +1630,9 @@ function setupCustomIndicatorsDialog(widget) {
         
         // --- TOAST NOTIFICATIONS ---
         function showToast(message) {
-            let toast = document.getElementById('tv-custom-toast');
-            if (!toast) {
-                toast = document.createElement('div');
-                toast.id = 'tv-custom-toast';
-                toast.style.cssText = 'position:fixed; top:24px; left:50%; transform:translateX(-50%) translateY(-20px); background:#0f172a; color:#ffffff; padding:10px 20px; border-radius:8px; font-size:13px; font-weight:600; box-shadow:0 10px 25px rgba(0,0,0,0.25); z-index:100005; display:flex; align-items:center; gap:10px; opacity:0; transition:all 0.25s cubic-bezier(0.16, 1, 0.3, 1); pointer-events:none; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border:1px solid rgba(255,255,255,0.12);';
-                document.body.appendChild(toast);
+            if (window.TVNotify && typeof window.TVNotify.show === 'function') {
+                window.TVNotify.show({ message: String(message || ''), type: 'info', durationMs: 3000 });
             }
-            toast.innerHTML = `
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                <span>${message}</span>
-            `;
-            toast.style.opacity = '1';
-            toast.style.transform = 'translateX(-50%) translateY(0)';
-            
-            if (window._tvToastTimeout) clearTimeout(window._tvToastTimeout);
-            window._tvToastTimeout = setTimeout(() => {
-                toast.style.opacity = '0';
-                toast.style.transform = 'translateX(-50%) translateY(-20px)';
-            }, 3000);
         }
 
         let allStudies = [];

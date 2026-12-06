@@ -989,7 +989,9 @@
                     z-index: 10;
                     display: none;
                     line-height: 1.4;
-                    white-space: nowrap;
+                    white-space: normal;
+                    max-width: calc(100% - 16px);
+                    box-sizing: border-box;
                     backdrop-filter: blur(4px);
                     transform: translate(-50%, 0);
                     margin-top: 0;
@@ -2640,7 +2642,9 @@
 
                 const ptX = padLeft + (hoveredIndex / Math.max(1, series.length - 1)) * plotW;
                 tooltip.style.display = 'block';
-                tooltip.style.left = `${Math.min(width - 100, Math.max(100, ptX))}px`;
+                const halfW = Math.ceil((tooltip.offsetWidth || 180) / 2);
+                const clampedLeft = Math.min(Math.max(halfW + 8, ptX), Math.max(halfW + 8, width - halfW - 8));
+                tooltip.style.left = `${clampedLeft}px`;
                 tooltip.style.top = `24px`;
             };
 
