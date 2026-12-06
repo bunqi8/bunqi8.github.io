@@ -82,6 +82,8 @@
             this.symbolFilter = '';
             this.historyCache = new Map();
             this.historyViewMode = 'paired';
+            this.historyTzMode = (typeof localStorage !== 'undefined' && localStorage.getItem('tv_bp_hist_tz')) || 'ist';
+            this._autoHistRequested = new Set();
             this.confirmActionKey = null; // e.g. 'pos:123', 'ord:456', 'exit_acc:acc1'
             this.inlineDraft = null;      // { key, kind, brokerKey, accountId, item, tp, sl, hideTp, hideSl, price, lots, dynEnabled, dynTrigger, dynTf, dynExitMode, dynExitPrice, dynWickTrail, hadExistingDyn, saving, err }
             this._pendingRefreshRaf = null;
@@ -187,7 +189,7 @@
                 .tv-bp-kpis {
                     display: flex;
                     align-items: center;
-                    gap: 16px;
+                    gap: 12px;
                     flex-wrap: wrap;
                 }
                 .tv-bp-kpi {
@@ -865,7 +867,9 @@
                 const hasEq = Number(a.equity != null ? a.equity : (a.balance || 0)) > 0 ? 1 : 0;
                 return `${aid}:${a.connected !== false}:${hasEq}:${pc ? pc.updatedAt : 0}`;
             }).join(',');
-            const histSig = activeSub === 'history' ? `${this.historyViewMode}:${snap.history.length}` : String(snap.history.length ? 1 : 0);
+            const histSig = activeSub === 'history'
+                ? `${this.historyViewMode}:${this.historyTzMode}:${snap.history.length}`
+                : `${snap.history.length > 0 ? 1 : 0}:${snap.history.length}`;
             const propEvalSig = this.getPropEvaluation(brokerKey, snap);
             const propSig = propEvalSig ? `${propEvalSig.cfg.updatedAt}:${propEvalSig.cfg.selectedRuleId || 'daily_loss'}:${propEvalSig.overall}` : '';
             const actLen = (activeSub === 'activity' && window.TradeUIInstance) ? String(window.TradeUIInstance.activityLogs.length) : '';
@@ -893,10 +897,79 @@
             ].join('|');
         }
 
+        getServerOffsetSec(snap, leg = null) {
+            if (leg && leg.broker_offset_sec != null && Number.isFinite(Number(leg.broker_offset_sec))) {
+                return Number(leg.broker_offset_sec);
+            }
+            const firstWithOff = (snap && Array.isArray(snap.history))
+                ? snap.history.find((h) => h && h.broker_offset_sec != null)
+                : null;
+            if (firstWithOff) return Number(firstWithOff.broker_offset_sec);
+            const acc = snap && snap.targetAccount;
+            if (acc && acc.broker_offset_sec != null && Number.isFinite(Number(acc.broker_offset_sec))) {
+                return Number(acc.broker_offset_sec);
+            }
+            const srv = String((acc && acc.server) || '').toLowerCase();
+            if (srv.includes('deriv')) return 0;
+            return 7200;
+        }
+
+        getHistoryTzLabel(snap) {
+            if (this.historyTzMode === 'utc') return 'UTC';
+            if (this.historyTzMode === 'server') {
+                const offSec = this.getServerOffsetSec(snap);
+                const offHrs = Math.round((offSec / 3600) * 10) / 10;
+                return `Server UTC${offHrs >= 0 ? `+${offHrs}` : offHrs}`;
+            }
+            return 'IST';
+        }
+
+        cycleHistoryTzMode(brokerKey) {
+            const order = ['ist', 'server', 'utc'];
+            const idx = order.indexOf(this.historyTzMode);
+            this.historyTzMode = order[(idx + 1) % order.length];
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem('tv_bp_hist_tz', this.historyTzMode);
+                }
+            } catch (_) {}
+            this.renderOrPatch(brokerKey, true);
+        }
+
+        formatHistoryTime(rawTime, snap, leg = null) {
+            if (rawTime == null || rawTime === '' || Number(rawTime) <= 0) return '—';
+            const n = Number(rawTime);
+            if (!Number.isFinite(n)) return String(rawTime);
+            const ms = n < 1e12 ? n * 1000 : n;
+            const opts = {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: true
+            };
+            if (this.historyTzMode === 'ist') {
+                return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'Asia/Kolkata' }).format(new Date(ms));
+            }
+            if (this.historyTzMode === 'server') {
+                const srvMs = (leg && Number(leg.time_server_ms) > 0)
+                    ? Number(leg.time_server_ms)
+                    : (ms + this.getServerOffsetSec(snap, leg) * 1000);
+                return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'UTC' }).format(new Date(srvMs));
+            }
+            return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'UTC' }).format(new Date(ms));
+        }
+
         renderOrPatch(brokerKey, forceRebuild = false) {
             const slot = this.slots.get(brokerKey);
             if (!slot) return;
             const snap = this.getBrokerSnapshot(brokerKey);
+            const targetId = snap.targetAccount ? String(snap.targetAccount.id || '') : '';
+            if (brokerKey === 'mt5' && targetId && window.MT5API && window.MT5API.isConnected && !this.historyCache.has(targetId) && !this._autoHistRequested.has(targetId)) {
+                this._autoHistRequested.add(targetId);
+                setTimeout(() => this.loadMt5History(targetId), 50);
+            }
             let activeSub = this.subTabs[brokerKey] || 'positions';
             const propEval = this.getPropEvaluation(brokerKey, snap);
             if (activeSub === 'prop_rules' && !propEval) {
@@ -1066,7 +1139,15 @@
                         ` : (tAcc && brokerKey === 'mt5' ? `<span class="tv-bp-pill" style="background:rgba(8,153,129,0.12);color:#089981;">Active Chart Account</span>` : '')}
                     </div>
 
-                    ${brokerKey !== 'fyers' ? `
+                    ${brokerKey !== 'fyers' ? (() => {
+                        const ht = (brokerKey === 'mt5' && window.TVPropAudit && typeof window.TVPropAudit.computeAccountHistoryTotals === 'function')
+                            ? window.TVPropAudit.computeAccountHistoryTotals(snap.history)
+                            : null;
+                        const htProfCol = ht && ht.hasHistory ? (ht.netProfit >= 0 ? '#089981' : '#f23645') : theme.muted;
+                        const htSwpCol = ht && ht.hasHistory ? (ht.swap >= 0 ? (ht.swap > 0 ? '#089981' : theme.text) : '#f23645') : theme.muted;
+                        const htComCol = ht && ht.hasHistory ? (ht.commission < 0 ? '#f23645' : theme.text) : theme.muted;
+                        const htTip = ht && ht.hasHistory ? `Gross: ${fmtSignedMoney(ht.grossProfit, snap.currencySym)} | Swap: ${fmtSignedMoney(ht.swap, snap.currencySym)} | Comm: ${fmtSignedMoney(ht.commission, snap.currencySym)}` : 'Sync history to populate';
+                        return `
                         <div class="tv-bp-kpis">
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Balance</span><span class="tv-bp-kpi-val" data-live="balance">${snap.currencySym}${fmtNum(snap.balance)}</span></div>
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Equity</span><span class="tv-bp-kpi-val" data-live="equity">${snap.currencySym}${fmtNum(snap.equity)}</span></div>
@@ -1074,8 +1155,15 @@
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Margin</span><span class="tv-bp-kpi-val" data-live="margin">${snap.currencySym}${fmtNum(snap.margin)}</span></div>
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Free Margin</span><span class="tv-bp-kpi-val" data-live="freemargin">${snap.currencySym}${fmtNum(snap.freeMargin)}</span></div>
                             <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Margin Lvl</span><span class="tv-bp-kpi-val" data-live="marginpct">${snap.margin > 0 ? `${fmtNum(snap.marginPct, 1)}%` : '∞'}</span></div>
+                            ${brokerKey === 'mt5' ? `
+                                <div class="tv-bp-kpi" title="Sum of deposits & balance credits"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Deposit</span><span class="tv-bp-kpi-val" data-live="hist-deposit">${ht && ht.hasHistory ? `${snap.currencySym}${fmtNum(ht.deposit)}` : '—'}</span></div>
+                                <div class="tv-bp-kpi" title="${escHtml(htTip)}"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Total Profit</span><span class="tv-bp-kpi-val" data-live="hist-profit" style="color:${htProfCol};">${ht && ht.hasHistory ? fmtSignedMoney(ht.netProfit, snap.currencySym) : '—'}</span></div>
+                                <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Swap</span><span class="tv-bp-kpi-val" data-live="hist-swap" style="color:${htSwpCol};">${ht && ht.hasHistory ? fmtSignedMoney(ht.swap, snap.currencySym) : '—'}</span></div>
+                                <div class="tv-bp-kpi"><span class="tv-bp-kpi-lbl" style="color:${theme.muted};">Commission</span><span class="tv-bp-kpi-val" data-live="hist-comm" style="color:${htComCol};">${ht && ht.hasHistory ? fmtSignedMoney(ht.commission, snap.currencySym) : '—'}</span></div>
+                            ` : ''}
                         </div>
-                    ` : ''}
+                    `;
+                    })() : ''}
 
                     <div class="tv-bp-acc-group">${controlsRight}</div>
                 </div>
@@ -1585,15 +1673,20 @@
                     ? (symQ ? pairedAll.filter((r) => cleanSymName(r.symbol).includes(symQ)) : pairedAll)
                     : (symQ ? snap.history.filter((h) => cleanSymName(h.symbol).includes(symQ)) : snap.history);
 
+                const tzLabel = this.getHistoryTzLabel(snap);
+                const tzHeaderBtn = `<button type="button" class="tv-bp-btn tv-bp-hist-tz" title="Click to switch timezone: IST → Server → UTC" style="height:20px;padding:0 6px;background:${theme.bg};color:${theme.accent};border-color:${theme.border};font-size:10.5px;">Time (${escHtml(tzLabel)} ↻)</button>`;
+
                 if (usePaired) {
                     return `
                         <table class="tv-bp-table">
                             <thead><tr>
-                                <th style="${thStyle}">Symbol / Position</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Net Profit</th><th style="${thStyle}">Duration · Closed</th>
+                                <th style="${thStyle}">Symbol / Position</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">SL / TP</th><th style="${thStyle}">Swap</th><th style="${thStyle}">Comm</th><th style="${thStyle}">Net Profit</th><th style="${thStyle}">${tzHeaderBtn}</th>
                             </tr></thead>
                             <tbody>
                                 ${rowsList.slice(0, 150).map((r) => {
-                                    if (r.kind === 'ledger') {
+                                    const mainLeg = Array.isArray(r.legs) && r.legs.length ? r.legs[r.legs.length - 1] : null;
+                                    const openLeg = Array.isArray(r.legs) && r.legs.length ? r.legs[0] : null;
+                                    if (r.kind === 'balance' || r.kind === 'ledger') {
                                         const lProf = Number(r.profit || 0);
                                         return `
                                             <tr>
@@ -1602,20 +1695,33 @@
                                                 <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
                                                 <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
                                                 <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
                                                 <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${lProf >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(lProf, snap.currencySym)}</td>
-                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(fmtTimeCell(r.closeTime || r.time))}</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(this.formatHistoryTime(r.closeTime || r.time, snap, mainLeg))}</td>
                                             </tr>
                                         `;
                                     }
                                     const net = Number(r.profit || 0);
+                                    const gross = Number(r.gross_profit != null ? r.gross_profit : net);
+                                    const swp = Number(r.swap || 0);
+                                    const comm = Number(r.commission || 0);
                                     const sideCol = r.type === 'BUY' ? '#089981' : '#f23645';
                                     const tags = [
                                         r.isPartialExit ? `<span class="tv-bp-pill" style="background:rgba(41,98,255,0.10);color:${theme.accent};">Partial${r.stillPartiallyOpen ? ' (Open)' : ''}</span>` : '',
                                         r.isScaledIn ? `<span class="tv-bp-pill" style="background:rgba(139,92,246,0.12);color:#8b5cf6;">Scaled ×${r.inCount || 2}</span>` : '',
                                         r.orphanOut ? `<span class="tv-bp-pill" style="background:${theme.pillBg};color:${theme.muted};">Prior Window</span>` : ''
                                     ].filter(Boolean).join(' ');
-                                    const feeTip = `Gross: ${fmtSignedMoney(r.gross_profit != null ? r.gross_profit : net, snap.currencySym)} | Swap: ${fmtSignedMoney(r.swap || 0, snap.currencySym)} | Comm: ${fmtSignedMoney(r.commission || 0, snap.currencySym)}`;
+                                    const hasSl = Number(r.sl) > 0;
+                                    const hasTp = Number(r.tp) > 0;
+                                    const slTpHtml = (hasSl || hasTp)
+                                        ? `<div style="font-size:10.5px;line-height:1.25;">${hasSl ? `<span style="color:#f23645;">SL ${fmtNum(r.sl, 3)}</span>` : ''}${hasSl && hasTp ? '<br>' : ''}${hasTp ? `<span style="color:#089981;">TP ${fmtNum(r.tp, 3)}</span>` : ''}</div>`
+                                        : `<span style="color:${theme.muted};">—</span>`;
+                                    const feeTip = `Gross: ${fmtSignedMoney(gross, snap.currencySym)} | Swap: ${fmtSignedMoney(swp, snap.currencySym)} | Comm: ${fmtSignedMoney(comm, snap.currencySym)}`;
                                     const durStr = paMod && typeof paMod.fmtDuration === 'function' ? paMod.fmtDuration(r.durationMs) : '';
+                                    const closeStr = this.formatHistoryTime(r.closeTime || r.time, snap, mainLeg);
+                                    const openStr = (r.openTime && Number(r.openTime) !== Number(r.closeTime)) ? this.formatHistoryTime(r.openTime, snap, openLeg) : '';
                                     return `
                                         <tr>
                                             <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(r.symbol || '—')}</strong> <span style="color:${theme.muted};font-size:11px;">Pos #${escHtml(r.positionId || r.ticket || '')}</span> ${tags}</td>
@@ -1623,8 +1729,17 @@
                                             <td style="border-bottom:1px solid ${theme.border};">${fmtNum(r.lots, 2)}${r.isPartialExit && r.totalPosLots && Number(r.totalPosLots) > Number(r.lots) ? `<span style="color:${theme.muted};font-size:10.5px;"> / ${fmtNum(r.totalPosLots, 2)}</span>` : ''}</td>
                                             <td style="border-bottom:1px solid ${theme.border};">${r.open_price ? fmtNum(r.open_price, 3) : '—'}</td>
                                             <td style="border-bottom:1px solid ${theme.border};">${r.close_price ? fmtNum(r.close_price, 3) : '—'}</td>
-                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${net >= 0 ? '#089981' : '#f23645'};" title="${escHtml(feeTip)}">${fmtSignedMoney(net, snap.currencySym)}</td>
-                                            <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${durStr && durStr !== '—' ? `<strong>${escHtml(durStr)}</strong> · ` : ''}${escHtml(fmtTimeCell(r.closeTime || r.time))}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};">${slTpHtml}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:${swp > 0.004 ? '#089981' : (swp < -0.004 ? '#f23645' : theme.muted)};">${swp !== 0 ? fmtSignedMoney(swp, snap.currencySym) : `${snap.currencySym}0.00`}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:${comm < -0.004 ? '#f23645' : (comm > 0.004 ? '#089981' : theme.muted)};">${comm !== 0 ? fmtSignedMoney(comm, snap.currencySym) : `${snap.currencySym}0.00`}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${net >= 0 ? '#089981' : '#f23645'};" title="${escHtml(feeTip)}">
+                                                ${fmtSignedMoney(net, snap.currencySym)}
+                                                ${Math.abs(gross - net) > 0.004 ? `<div style="font-size:10px;font-weight:500;color:${theme.muted};">Gross ${fmtSignedMoney(gross, snap.currencySym)}</div>` : ''}
+                                            </td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};font-size:11px;line-height:1.25;">
+                                                <div>${durStr && durStr !== '—' ? `<strong style="color:${theme.text};">${escHtml(durStr)}</strong> · ` : ''}${escHtml(closeStr)}</div>
+                                                ${openStr ? `<div style="font-size:10px;opacity:0.8;">Open: ${escHtml(openStr)}</div>` : ''}
+                                            </td>
                                         </tr>
                                     `;
                                 }).join('')}
@@ -1636,11 +1751,18 @@
                 return `
                     <table class="tv-bp-table">
                         <thead><tr>
-                            <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Profit</th><th style="${thStyle}">Time</th>
+                            <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">SL / TP</th><th style="${thStyle}">Swap</th><th style="${thStyle}">Comm</th><th style="${thStyle}">Profit</th><th style="${thStyle}">${tzHeaderBtn}</th>
                         </tr></thead>
                         <tbody>
                             ${rowsList.slice(0, 150).map((h) => {
                                 const prof = Number(h.profit || 0);
+                                const swp = Number(h.swap || 0);
+                                const comm = Number(h.commission || 0) + Number(h.fee || 0);
+                                const hasSl = Number(h.sl) > 0;
+                                const hasTp = Number(h.tp) > 0;
+                                const slTpHtml = (hasSl || hasTp)
+                                    ? `<div style="font-size:10.5px;line-height:1.25;">${hasSl ? `<span style="color:#f23645;">SL ${fmtNum(h.sl, 3)}</span>` : ''}${hasSl && hasTp ? '<br>' : ''}${hasTp ? `<span style="color:#089981;">TP ${fmtNum(h.tp, 3)}</span>` : ''}</div>`
+                                    : `<span style="color:${theme.muted};">—</span>`;
                                 return `
                                     <tr>
                                         <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(h.symbol || '—')}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(h.ticket || h.deal || '')}</span></td>
@@ -1648,8 +1770,11 @@
                                         <td style="border-bottom:1px solid ${theme.border};">${escHtml(h.lots || h.volume || '—')}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${h.open_price ? fmtNum(h.open_price, 3) : '—'}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${h.close_price || h.price ? fmtNum(h.close_price || h.price, 3) : '—'}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${slTpHtml}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};color:${swp < -0.004 ? '#f23645' : theme.muted};">${swp !== 0 ? fmtSignedMoney(swp, snap.currencySym) : `${snap.currencySym}0.00`}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};color:${comm < -0.004 ? '#f23645' : theme.muted};">${comm !== 0 ? fmtSignedMoney(comm, snap.currencySym) : `${snap.currencySym}0.00`}</td>
                                         <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${prof >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(prof, snap.currencySym)}</td>
-                                        <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(fmtTimeCell(h.closeTime || h.time))}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(this.formatHistoryTime(h.closeTime || h.time, snap, h))}</td>
                                     </tr>
                                 `;
                             }).join('')}
@@ -2750,6 +2875,10 @@
                 };
             });
 
+            slot.querySelectorAll('.tv-bp-hist-tz').forEach((btn) => {
+                btn.onclick = () => this.cycleHistoryTzMode(brokerKey);
+            });
+
             slot.querySelectorAll('.tv-bp-prop-config').forEach((btn) => {
                 btn.onclick = () => {
                     const accId = btn.getAttribute('data-account') || (snap.targetAccount && String(snap.targetAccount.id));
@@ -2991,11 +3120,11 @@
                 const pa = window.TVPropAudit;
                 if (brokerKey === 'mt5' && pa && typeof pa.buildPairedTradeHistory === 'function' && this.historyViewMode !== 'raw') {
                     const paired = pa.buildPairedTradeHistory(snap.history || [], snap.positions || []);
-                    rows.push('PositionId,Symbol,Side,Lots,OpenPrice,ClosePrice,GrossProfit,Swap,Commission,NetProfit,OpenTime,CloseTime');
-                    paired.forEach((r) => rows.push(`${r.positionId || r.ticket},${r.symbol},${r.type},${r.lots},${r.open_price || ''},${r.close_price || ''},${r.gross_profit ?? r.profit},${r.swap || 0},${r.commission || 0},${r.profit || 0},${r.openTime || ''},${r.closeTime || r.time || ''}`));
+                    rows.push(`PositionId,Symbol,Side,Lots,OpenPrice,ClosePrice,SL,TP,GrossProfit,Swap,Commission,NetProfit,OpenTime(${this.getHistoryTzLabel(snap)}),CloseTime(${this.getHistoryTzLabel(snap)})`);
+                    paired.forEach((r) => rows.push(`${r.positionId || r.ticket},${r.symbol},${r.type},${r.lots},${r.open_price || ''},${r.close_price || ''},${r.sl || ''},${r.tp || ''},${r.gross_profit ?? r.profit},${r.swap || 0},${r.commission || 0},${r.profit || 0},"${this.formatHistoryTime(r.openTime, snap)}","${this.formatHistoryTime(r.closeTime || r.time, snap)}"`));
                 } else {
-                    rows.push('Ticket,Symbol,Side,Lots,OpenPrice,ClosePrice,Profit,Time');
-                    (snap.history || []).forEach((h) => rows.push(`${h.ticket || h.deal || ''},${h.symbol || ''},${h.type || ''},${h.lots || h.volume || ''},${h.open_price || ''},${h.close_price || h.price || ''},${h.profit || 0},${h.closeTime || h.time || ''}`));
+                    rows.push(`Ticket,Symbol,Side,Lots,OpenPrice,ClosePrice,SL,TP,Swap,Commission,Profit,Time(${this.getHistoryTzLabel(snap)})`);
+                    (snap.history || []).forEach((h) => rows.push(`${h.ticket || h.deal || ''},${h.symbol || ''},${h.type || ''},${h.lots || h.volume || ''},${h.open_price || ''},${h.close_price || h.price || ''},${h.sl || ''},${h.tp || ''},${h.swap || 0},${Number(h.commission || 0) + Number(h.fee || 0)},${h.profit || 0},"${this.formatHistoryTime(h.closeTime || h.time, snap, h)}"`));
                 }
             } else {
                 rows.push('Ticket,Symbol,Side,Lots,OpenPrice,TP,SL,Profit');

@@ -117,6 +117,55 @@
         return false;
     }
 
+    function extractDealTpSl(d) {
+        let tp = Number((d && d.tp) || 0);
+        let sl = Number((d && d.sl) || 0);
+        const c = String((d && d.comment) || '');
+        if (!(tp > 0) && c) {
+            const mTp = /\[tp\s+([0-9]+(?:\.[0-9]+)?)\]/i.exec(c);
+            if (mTp) tp = parseFloat(mTp[1]) || 0;
+        }
+        if (!(sl > 0) && c) {
+            const mSl = /\[sl\s+([0-9]+(?:\.[0-9]+)?)\]/i.exec(c);
+            if (mSl) sl = parseFloat(mSl[1]) || 0;
+        }
+        return { tp: tp > 0 ? tp : 0, sl: sl > 0 ? sl : 0 };
+    }
+
+    function computeAccountHistoryTotals(deals) {
+        const list = Array.isArray(deals) ? deals : [];
+        let deposit = 0;
+        let grossProfit = 0;
+        let swap = 0;
+        let commission = 0;
+        let closedTrades = 0;
+        for (const d of list) {
+            if (!d) continue;
+            const prof = Number(d.profit || 0);
+            const swp = Number(d.swap || 0);
+            const com = Number(d.commission || 0) + Number(d.fee || 0);
+            if (isBalanceOrLedgerDeal(d)) {
+                deposit += prof + swp + com;
+            } else {
+                grossProfit += prof;
+                swap += swp;
+                commission += com;
+                const en = String(d.entry || '').toUpperCase();
+                if (en !== 'IN') closedTrades += 1;
+            }
+        }
+        const round2 = (v) => Math.round(v * 100) / 100;
+        return {
+            hasHistory: list.length > 0,
+            deposit: round2(deposit),
+            grossProfit: round2(grossProfit),
+            swap: round2(swap),
+            commission: round2(commission),
+            netProfit: round2(grossProfit + swap + commission),
+            closedTrades,
+        };
+    }
+
     /**
      * Pairs MT5 raw IN/OUT/INOUT deals (including partial entries & partial exits) by position_id,
      * with FIFO symbol fallback for legacy cached deals lacking position_id.
@@ -224,6 +273,8 @@
             let invOrigTotal = 0;
             let invSide = '';
             let invFirstTime = 0;
+            let invTp = 0;
+            let invSl = 0;
             const contributingIns = [];
 
             const totalOutCount = groupDeals.filter((x) => {
@@ -240,6 +291,9 @@
                 const comFee = Number(d.commission || 0) + Number(d.fee || 0);
                 const tMs = Number(d.time || 0);
                 const side = String(d.type || 'TRADE').toUpperCase();
+                const legTargets = extractDealTpSl(d);
+                if (legTargets.tp > 0) invTp = legTargets.tp;
+                if (legTargets.sl > 0) invSl = legTargets.sl;
 
                 if (en === 'IN') {
                     if (invLots <= 1e-8) {
@@ -279,6 +333,8 @@
                             totalExits: totalOutCount,
                             open_price: avgOpen,
                             close_price: px,
+                            tp: invTp || 0,
+                            sl: invSl || 0,
                             gross_profit: Math.round(prof * 100) / 100,
                             swap: Math.round((swp + allocSwp) * 100) / 100,
                             commission: Math.round((comFee + allocCf) * 100) / 100,
@@ -300,6 +356,8 @@
                     invOrigTotal = remOpen;
                     invSide = side;
                     invFirstTime = tMs;
+                    invTp = legTargets.tp;
+                    invSl = legTargets.sl;
                     contributingIns.length = 0;
                     if (remOpen > 1e-8) contributingIns.push(d);
                     continue;
@@ -338,6 +396,8 @@
                         totalExits: totalOutCount,
                         open_price: avgOpen,
                         close_price: px,
+                        tp: invTp || 0,
+                        sl: invSl || 0,
                         gross_profit: Math.round(prof * 100) / 100,
                         swap: Math.round((swp + allocSwp) * 100) / 100,
                         commission: Math.round((comFee + allocCf) * 100) / 100,
@@ -366,6 +426,8 @@
                         orphanOut: true,
                         open_price: 0,
                         close_price: px,
+                        tp: legTargets.tp || 0,
+                        sl: legTargets.sl || 0,
                         gross_profit: Math.round(prof * 100) / 100,
                         swap: Math.round(swp * 100) / 100,
                         commission: Math.round(comFee * 100) / 100,
@@ -440,6 +502,13 @@
 
                 const avgOpen = matchedTotal > 1e-8 ? (weightedOpenSum / matchedTotal) : 0;
                 const net = prof + swp + comFee + allocCf + allocSwp;
+                let fTp = 0;
+                let fSl = 0;
+                for (const lg of [...usedIns, d]) {
+                    const lt = extractDealTpSl(lg);
+                    if (lt.tp > 0) fTp = lt.tp;
+                    if (lt.sl > 0) fSl = lt.sl;
+                }
                 pairedTrades.push({
                     kind: 'trade',
                     ticket: d.ticket,
@@ -453,6 +522,8 @@
                     isScaledIn: scaledCount > 1,
                     open_price: avgOpen,
                     close_price: px,
+                    tp: fTp,
+                    sl: fSl,
                     gross_profit: Math.round(prof * 100) / 100,
                     swap: Math.round((swp + allocSwp) * 100) / 100,
                     commission: Math.round((comFee + allocCf) * 100) / 100,
@@ -1300,6 +1371,8 @@
     global.TVPropAudit = {
         THE5ERS_BASE_CATALOG,
         buildPairedTradeHistory,
+        computeAccountHistoryTotals,
+        extractDealTpSl,
         parseThe5ersProgramText,
         isBalanceOrLedgerDeal,
         fmtDuration,

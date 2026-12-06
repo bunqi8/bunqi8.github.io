@@ -1055,13 +1055,13 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const nowMs = Date.now();
               const dealsSample = [
                 { ticket: 1, symbol: 'BALANCE', type: 'BALANCE', entry: 'IN', volume: 0, price: 0, profit: 5000, swap: 0, commission: 0, fee: 0, time: nowMs - 86400000 * 3, position_id: 0 },
-                // Exact user scenario: IN $0 + OUT -$11.48
-                { ticket: 10, symbol: 'XAUUSD', type: 'SELL', entry: 'IN', volume: 0.01, price: 3870.23, profit: 0, swap: 0, commission: -0.02, fee: 0, time: nowMs - 7200000, position_id: 501 },
-                { ticket: 11, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 3881.71, profit: -11.48, swap: -0.10, commission: -0.02, fee: 0, time: nowMs - 3600000, position_id: 501 },
+                // Exact user scenario: IN $0 + OUT -$11.48 with SL/TP
+                { ticket: 10, symbol: 'XAUUSD', type: 'SELL', entry: 'IN', volume: 0.01, price: 3870.23, sl: 3890, tp: 3840, profit: 0, swap: 0, commission: -0.02, fee: 0, time: nowMs - 7200000, broker_offset_sec: 7200, position_id: 501 },
+                { ticket: 11, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 3881.71, sl: 3890, tp: 3840, profit: -11.48, swap: -0.10, commission: -0.02, fee: 0, time: nowMs - 3600000, broker_offset_sec: 7200, position_id: 501 },
                 // Partial exit (0.03 -> 0.01 + 0.02)
-                { ticket: 12, symbol: 'XAUUSD', type: 'BUY', entry: 'IN', volume: 0.03, price: 4000, profit: 0, swap: 0, commission: -0.30, fee: 0, time: nowMs - 3500000, position_id: 502 },
-                { ticket: 13, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.01, price: 4010, profit: 10, swap: 0, commission: 0, fee: 0, time: nowMs - 3400000, position_id: 502 },
-                { ticket: 14, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.02, price: 4020, profit: 40, swap: 0, commission: 0, fee: 0, time: nowMs - 3300000, position_id: 502 },
+                { ticket: 12, symbol: 'XAUUSD', type: 'BUY', entry: 'IN', volume: 0.03, price: 4000, profit: 0, swap: 0, commission: -0.30, fee: 0, time: nowMs - 3500000, broker_offset_sec: 7200, position_id: 502 },
+                { ticket: 13, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.01, price: 4010, profit: 10, swap: 0, commission: 0, fee: 0, time: nowMs - 3400000, broker_offset_sec: 7200, comment: '[tp 4025]', position_id: 502 },
+                { ticket: 14, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.02, price: 4020, profit: 40, swap: 0, commission: 0, fee: 0, time: nowMs - 3300000, broker_offset_sec: 7200, position_id: 502 },
                 // Scaled entry (0.01 @ 100 + 0.01 @ 102 -> 0.02 @ 105)
                 { ticket: 15, symbol: 'BTCUSD', type: 'BUY', entry: 'IN', volume: 0.01, price: 100, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 2000000, position_id: 503 },
                 { ticket: 16, symbol: 'BTCUSD', type: 'BUY', entry: 'IN', volume: 0.01, price: 102, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 1900000, position_id: 503 },
@@ -1077,11 +1077,13 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const pEur = paired.find((r) => r.symbol === 'EURUSD');
               const pairingOk = Boolean(
                 paired.length === 6 &&
-                p501 && p501.type === 'SELL' && Math.abs(p501.open_price - 3870.23) < 0.01 && Math.abs(p501.close_price - 3881.71) < 0.01 && Math.abs(p501.profit - (-11.62)) < 0.01 &&
-                p502.length === 2 && p502.every((x) => x.isPartialExit) && Math.abs(p502.reduce((s, x) => s + x.profit, 0) - 49.70) < 0.02 &&
+                p501 && p501.type === 'SELL' && p501.sl === 3890 && p501.tp === 3840 && Math.abs(p501.open_price - 3870.23) < 0.01 && Math.abs(p501.close_price - 3881.71) < 0.01 && Math.abs(p501.profit - (-11.62)) < 0.01 &&
+                p502.length === 2 && p502.every((x) => x.isPartialExit) && p502[0].tp === 4025 && Math.abs(p502.reduce((s, x) => s + x.profit, 0) - 49.70) < 0.02 &&
                 p503 && p503.isScaledIn && Math.abs(p503.open_price - 101) < 0.01 &&
                 pEur && Math.abs(pEur.open_price - 1.1) < 0.001 && Math.abs(pEur.close_price - 1.095) < 0.001 && Math.abs(pEur.profit - 100) < 0.01
               );
+              const totalsCalc = pa ? pa.computeAccountHistoryTotals(dealsSample) : null;
+              const kpiCalcOk = Boolean(totalsCalc && totalsCalc.hasHistory && Math.abs(totalsCalc.deposit - 5000) < 0.01 && Math.abs(totalsCalc.swap - (-0.10)) < 0.01 && Math.abs(totalsCalc.commission - (-0.34)) < 0.01 && Math.abs(totalsCalc.netProfit - 218.08) < 0.02);
 
               // Strict per-account Prop Audit checks
               const prevAccList = api.accounts;
@@ -1132,12 +1134,27 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const evalSec = pa.manager.evaluateAccountRules(api.accounts[0], null, secDeals, []);
               const secNormOk = Boolean(evalSec && evalSec.overall === 'safe');
 
-              // Paired vs Raw History UI check (inline in subbar to preserve table height)
+              // Paired vs Raw History UI check (inline in subbar) + Main Screen Totals + Clickable Timezone
+              const mainDep = document.querySelector('[data-live="hist-deposit"]')?.textContent || '';
+              const mainProf = document.querySelector('[data-live="hist-profit"]')?.textContent || '';
+              const mainSwp = document.querySelector('[data-live="hist-swap"]')?.textContent || '';
+              const mainCom = document.querySelector('[data-live="hist-comm"]')?.textContent || '';
+              const mainKpisOk = mainDep.includes('5,000') && mainProf.includes('218.08') && mainSwp.includes('0.10') && mainCom.includes('0.34');
+
               const histTab = document.querySelector('[data-subtab="history"]');
               if (histTab) histTab.click();
               const subbarHasPairedBtn = Boolean(document.querySelector('.tv-bp-subbar .tv-bp-hist-mode[data-mode="paired"]'));
               const pairedBodyText = document.querySelector('.tv-bp-body')?.textContent || '';
-              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+              const histUiPairedOk = subbarHasPairedBtn && pairedBodyText.includes('Pos #501') && pairedBodyText.includes('SL 3,890') && pairedBodyText.includes('TP 3,840') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+
+              const tzLbl1 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
+              document.querySelector('.tv-bp-hist-tz')?.click();
+              const tzLbl2 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
+              document.querySelector('.tv-bp-hist-tz')?.click();
+              const tzLbl3 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
+              document.querySelector('.tv-bp-hist-tz')?.click();
+              const tzLbl4 = document.querySelector('.tv-bp-hist-tz')?.textContent || '';
+              const tzCycleOk = tzLbl1.includes('IST') && tzLbl2.includes('Server UTC+2') && tzLbl3.includes('UTC') && tzLbl4.includes('IST');
 
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
@@ -1150,8 +1167,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && tzCycleOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, tzCycleOk, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
