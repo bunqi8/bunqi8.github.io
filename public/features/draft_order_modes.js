@@ -598,9 +598,14 @@
                     @media (max-width: 720px), (pointer: coarse) {
                         #tv-native-onchart-trade-widget {
                             max-width: calc(100vw - 132px) !important;
-                            transition: opacity 0.28s ease, visibility 0.28s ease !important;
+                            max-height: 220px !important;
+                            overflow: hidden !important;
+                            transition: max-height 0.24s ease, margin 0.24s ease, opacity 0.2s ease, visibility 0.24s ease !important;
                         }
                         body:not(.tv-mob-hud-visible) #tv-native-onchart-trade-widget {
+                            max-height: 0 !important;
+                            margin-top: 0 !important;
+                            margin-bottom: 0 !important;
                             opacity: 0 !important;
                             visibility: hidden !important;
                             pointer-events: none !important;

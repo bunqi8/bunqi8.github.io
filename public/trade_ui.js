@@ -5483,45 +5483,22 @@
         }
 
         _renderStealthGapBanner() {
-            const container = document.getElementById('tv_chart_container') || document.body;
-            const existing = document.getElementById('tv-stealth-gap-banner');
             const allTargets = (window.TradingEngine && typeof window.TradingEngine.getAllStealthTargets === 'function')
                 ? window.TradingEngine.getAllStealthTargets()
                 : ((window.MT5API && typeof window.MT5API.getAllStealthTargets === 'function') ? window.MT5API.getAllStealthTargets() : []);
             const gapped = (allTargets || []).filter(t => t && t.sl_gap_warning);
             if (!gapped.length) {
-                if (existing) existing.remove();
+                if (window.TVNotify) window.TVNotify.dismiss('tv-stealth-gap-banner');
                 return;
             }
-            const banner = existing || document.createElement('div');
-            banner.id = 'tv-stealth-gap-banner';
-            banner.style.cssText = [
-                'position:fixed',
-                'top:48px',
-                'left:50%',
-                'transform:translateX(-50%)',
-                'z-index:100060',
-                'display:flex',
-                'align-items:center',
-                'gap:10px',
-                'padding:8px 14px',
-                'border-radius:6px',
-                'background:#7f1d1d',
-                'border:1px solid #f87171',
-                'color:#ffffff',
-                'font-family:-apple-system,BlinkMacSystemFont,"Trebuchet MS",Roboto,sans-serif',
-                'font-size:12px',
-                'font-weight:700',
-                'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
-                'max-width:calc(100vw - 32px)'
-            ].join(';');
             const summary = gapped.map(g => {
                 const desired = g.sl_gap_desired_sl || g.sl || '—';
                 const live = g.sl_gap_live_sl ? `MT5:${g.sl_gap_live_sl}` : 'Pending MT5 SL';
                 return `#${g.ticket} ${g.symbol}: SL ${desired} gapped (${live} · waiting to restore)`;
             }).join(' | ');
-            banner.innerHTML = `<span style="font-size:14px;">⚠️</span><span>${summary}</span>`;
-            if (!existing) document.body.appendChild(banner);
+            if (window.TVNotify) {
+                window.TVNotify.show({ id: 'tv-stealth-gap-banner', type: 'error', icon: '⚠️', durationMs: 0, message: summary });
+            }
         }
 
         _getTargetStealthMode(pos, field) {

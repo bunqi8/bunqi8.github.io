@@ -434,37 +434,33 @@
         }
 
         showSlowBootToast(report) {
-            if (!document.body || !report) return;
-            const old = document.getElementById('tv-fr-slowboot-toast');
-            if (old) old.remove();
+            if (!document.body || !report || !window.TVNotify) return;
             const ms = report.summary.chartReadyMs !== null ? report.summary.chartReadyMs : report.summary.elapsedMs;
             const sec = (ms / 1000).toFixed(1);
-            const toast = document.createElement('div');
-            toast.id = 'tv-fr-slowboot-toast';
-            toast.style.cssText = 'position:fixed;bottom:48px;right:12px;z-index:999999;background:#1e222d;border:1px solid rgba(245,158,11,0.55);border-radius:8px;padding:10px 12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:12px;color:#f3f4f6;box-shadow:0 8px 24px rgba(0,0,0,0.5);display:flex;align-items:center;gap:8px;max-width:390px;';
-            toast.innerHTML = `
-                <span style="color:#f59e0b;font-weight:700;">Slow boot (${sec}s)</span>
-                <span style="color:#9ca3af;font-size:11px;">Sanitized log saved</span>
-                <button id="tv-fr-sb-copy" type="button" style="background:#2962ff;color:#fff;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;">Copy</button>
-                <button id="tv-fr-sb-dl" type="button" style="background:rgba(255,255,255,0.1);color:#fff;border:none;border-radius:4px;padding:4px 8px;font-size:11px;cursor:pointer;">Download</button>
-                <button id="tv-fr-sb-close" type="button" style="background:none;color:#9ca3af;border:none;font-size:13px;cursor:pointer;padding:0 2px;">✕</button>
-            `;
-            document.body.appendChild(toast);
             const jsonStr = JSON.stringify(report, null, 2);
-            const copyBtn = document.getElementById('tv-fr-sb-copy');
-            if (copyBtn) {
-                copyBtn.onclick = async () => {
-                    try {
-                        await navigator.clipboard.writeText(jsonStr);
-                        copyBtn.textContent = 'Copied';
-                    } catch (_) {}
-                };
-            }
-            const dlBtn = document.getElementById('tv-fr-sb-dl');
-            if (dlBtn) dlBtn.onclick = () => this.downloadSlowBootReport(report);
-            const closeBtn = document.getElementById('tv-fr-sb-close');
-            if (closeBtn) closeBtn.onclick = () => toast.remove();
-            setTimeout(() => { if (toast.parentNode) toast.remove(); }, 10000);
+            window.TVNotify.show({
+                id: 'tv-fr-slowboot-toast',
+                type: 'warning',
+                icon: '⚠️',
+                durationMs: 10000,
+                message: `Slow boot (${sec}s) · Sanitized log saved`,
+                actions: [
+                    {
+                        label: 'Copy',
+                        primary: true,
+                        onClick: async (btn) => {
+                            try {
+                                await navigator.clipboard.writeText(jsonStr);
+                                if (btn) btn.textContent = 'Copied';
+                            } catch (_) {}
+                        }
+                    },
+                    {
+                        label: 'Download',
+                        onClick: () => this.downloadSlowBootReport(report)
+                    }
+                ]
+            });
         }
 
         // ==========================================
@@ -1638,31 +1634,149 @@
         }
 
         showToast(msg) {
-            const toast = document.createElement('div');
-            toast.style.cssText = `
-                position: fixed;
-                bottom: 45px;
-                right: 12px;
-                z-index: 999999;
-                background: #1e222d;
-                border: 1px solid rgba(41, 98, 255, 0.4);
-                border-radius: 6px;
-                padding: 8px 12px;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                font-size: 12px;
-                color: #fff;
-                box-shadow: 0 8px 24px rgba(0,0,0,0.5);
-                animation: tvFrFadeIn 0.2s ease;
-            `;
-            toast.textContent = msg;
-            document.body.appendChild(toast);
-            setTimeout(() => {
-                toast.style.opacity = '0';
-                toast.style.transition = 'opacity 0.3s ease';
-                setTimeout(() => toast.remove(), 300);
-            }, 3500);
+            if (window.TVNotify) {
+                window.TVNotify.show({ message: msg, type: 'info', durationMs: 3500 });
+            }
         }
     }
+
+    (function installUnifiedNoticeBar() {
+        if (typeof window === 'undefined' || window.TVNotify) return;
+        const timers = new Map();
+        const PALETTES = {
+            success: { bg: '#064e3b', border: '#10b981', text: '#ecfdf5', icon: '✓' },
+            error: { bg: '#450a0a', border: '#ef4444', text: '#fee2e2', icon: '⚠️' },
+            warning: { bg: '#451a03', border: '#d97706', text: '#fef3c7', icon: '⚡' },
+            info: { bg: '#1e293b', border: '#3b82f6', text: '#f1f5f9', icon: 'ℹ️' }
+        };
+        const syncDock = () => {
+            try {
+                if (window.TVBottomDock && typeof window.TVBottomDock.syncLayout === 'function') {
+                    window.TVBottomDock.syncLayout();
+                }
+            } catch (_) {}
+        };
+        const ensureStyles = () => {
+            if (!document.head || document.getElementById('tv-unified-notice-styles')) return;
+            const st = document.createElement('style');
+            st.id = 'tv-unified-notice-styles';
+            st.textContent = `
+                #tv-app-notice-stack {
+                    position: fixed; bottom: 0; left: 0; right: 0; z-index: 100010;
+                    display: flex; flex-direction: column; width: 100%; pointer-events: none;
+                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
+                .tv-nb-bar {
+                    pointer-events: auto; display: flex; align-items: center; justify-content: space-between;
+                    gap: 8px; padding: 4px 10px; min-height: 28px; width: 100%; box-sizing: border-box;
+                    font-size: 11.5px; line-height: 1.25; opacity: 0; transition: opacity 0.18s ease;
+                }
+                .tv-nb-msg { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+                .tv-nb-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+                .tv-nb-actions { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+                .tv-nb-btn {
+                    border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.14); color: #fff;
+                    border-radius: 4px; padding: 2px 7px; font-size: 10.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+                }
+                .tv-nb-btn-primary { background: #fff; color: #1e293b; border-color: transparent; }
+                .tv-nb-close { background: none; border: none; color: rgba(255,255,255,0.8); cursor: pointer; font-size: 13px; padding: 0 3px; line-height: 1; }
+                @media (max-width: 720px) { .tv-nb-bar { padding: 4px 8px; gap: 6px; font-size: 11px; } }
+            `;
+            document.head.appendChild(st);
+        };
+        const getStack = () => {
+            let stack = document.getElementById('tv-app-notice-stack');
+            if (!stack && document.body) {
+                ensureStyles();
+                stack = document.createElement('div');
+                stack.id = 'tv-app-notice-stack';
+                const noticeSlot = document.getElementById('tv-dock-notice-slot');
+                if (noticeSlot) noticeSlot.appendChild(stack);
+                else document.body.appendChild(stack);
+            }
+            return stack;
+        };
+        const dismiss = (id) => {
+            if (!id) return;
+            if (timers.has(id)) { clearTimeout(timers.get(id)); timers.delete(id); }
+            const el = document.querySelector(`#tv-app-notice-stack [data-notice-id="${id}"]`);
+            if (el) {
+                el.style.opacity = '0';
+                setTimeout(() => { if (el.parentNode) el.remove(); syncDock(); }, 180);
+            }
+        };
+        const show = ({ id, message, type = 'info', durationMs = 4500, icon, actions } = {}) => {
+            if (typeof document === 'undefined' || !document.body) return null;
+            const stack = getStack();
+            if (!stack) return null;
+            const pal = PALETTES[type] || PALETTES.info;
+            const key = id || `nt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            if (timers.has(key)) { clearTimeout(timers.get(key)); timers.delete(key); }
+
+            let bar = stack.querySelector(`[data-notice-id="${key}"]`);
+            if (!bar) {
+                if (!id) {
+                    const transients = Array.from(stack.querySelectorAll('.tv-nb-bar[data-transient="1"]'));
+                    while (transients.length >= 2) {
+                        const old = transients.shift();
+                        const oid = old.getAttribute('data-notice-id');
+                        if (timers.has(oid)) { clearTimeout(timers.get(oid)); timers.delete(oid); }
+                        old.remove();
+                    }
+                }
+                bar = document.createElement('div');
+                bar.className = 'tv-nb-bar';
+                bar.setAttribute('data-notice-id', key);
+                if (!id) bar.setAttribute('data-transient', '1');
+                stack.appendChild(bar);
+            }
+            bar.style.background = pal.bg;
+            bar.style.borderTop = `1px solid ${pal.border}`;
+            bar.style.color = pal.text;
+
+            bar.innerHTML = '';
+            const msgWrap = document.createElement('div');
+            msgWrap.className = 'tv-nb-msg';
+            const icoSpan = document.createElement('span');
+            icoSpan.style.flexShrink = '0';
+            icoSpan.textContent = icon || pal.icon;
+            const txtSpan = document.createElement('span');
+            txtSpan.className = 'tv-nb-text';
+            txtSpan.textContent = String(message || '').replace(/<[^>]+>/g, '');
+            txtSpan.title = txtSpan.textContent;
+            msgWrap.append(icoSpan, txtSpan);
+
+            const actWrap = document.createElement('div');
+            actWrap.className = 'tv-nb-actions';
+            if (Array.isArray(actions)) {
+                actions.forEach((a) => {
+                    if (!a || !a.label) return;
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = `tv-nb-btn${a.primary ? ' tv-nb-btn-primary' : ''}`;
+                    b.textContent = a.label;
+                    b.onclick = () => { if (typeof a.onClick === 'function') a.onClick(b); };
+                    actWrap.appendChild(b);
+                });
+            }
+            const cls = document.createElement('button');
+            cls.type = 'button';
+            cls.className = 'tv-nb-close';
+            cls.title = 'Dismiss';
+            cls.textContent = '✕';
+            cls.onclick = () => dismiss(key);
+            actWrap.appendChild(cls);
+
+            bar.append(msgWrap, actWrap);
+            requestAnimationFrame(() => { bar.style.opacity = '1'; syncDock(); });
+
+            if (Number(durationMs) > 0) {
+                timers.set(key, setTimeout(() => dismiss(key), Number(durationMs)));
+            }
+            return key;
+        };
+        window.TVNotify = { show, dismiss };
+    })();
 
     // Instantiate and expose globally
     window.FlightRecorder = new FlightRecorder();

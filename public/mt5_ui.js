@@ -7954,68 +7954,16 @@
         }
 
         showFloatingSwitchToast(title, detail, pct, isSuccess = false, isError = false) {
-            let toast = document.getElementById('mt5-floating-switch-toast');
-            if (!toast) {
-                toast = document.createElement('div');
-                toast.id = 'mt5-floating-switch-toast';
-                toast.style.cssText = `
-                    position: fixed;
-                    top: 24px;
-                    left: 50%;
-                    transform: translateX(-50%) translateY(0);
-                    background: rgba(15, 23, 42, 0.94);
-                    color: #ffffff;
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
-                    border: 1px solid rgba(41, 98, 255, 0.4);
-                    border-radius: 10px;
-                    padding: 11px 18px;
-                    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255,255,255,0.06);
-                    z-index: 999999;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 6px;
-                    min-width: 320px;
-                    max-width: 440px;
-                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                    pointer-events: auto;
-                    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-                `;
-                document.body.appendChild(toast);
-            }
-
-            const icon = isSuccess ? '✓' : (isError ? '✕' : '<span style="display:inline-block; width:12px; height:12px; border:2px solid #2962ff; border-top-color:transparent; border-radius:50%; animation:mt5spin 0.8s linear infinite;"></span>');
-            const iconBg = isSuccess ? '#00c853' : (isError ? '#f23645' : '#2962ff');
-
-            toast.style.borderColor = isSuccess ? 'rgba(0, 200, 83, 0.5)' : (isError ? 'rgba(242, 54, 69, 0.5)' : 'rgba(41, 98, 255, 0.4)');
-
-            toast.innerHTML = `
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <span style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:${iconBg}; color:#fff; font-size:11px; font-weight:700;">${icon}</span>
-                        <strong style="font-size:12.5px; color:#ffffff;">${title}</strong>
-                    </div>
-                    <span style="font-size:11px; font-weight:700; color:rgba(255,255,255,0.7);">${pct}%</span>
-                </div>
-                <div style="font-size:11px; color:rgba(255,255,255,0.75); line-height:1.3;">
-                    ${detail}
-                </div>
-                <div style="width:100%; height:3px; background:rgba(255,255,255,0.12); border-radius:2px; overflow:hidden; margin-top:2px;">
-                    <div style="width:${pct}%; height:100%; background:${isSuccess ? '#00c853' : (isError ? '#f23645' : 'linear-gradient(90deg, #2962ff, #00b0ff)')}; border-radius:2px; transition:width 0.25s ease;"></div>
-                </div>
-            `;
-
-            if (isSuccess || isError) {
-                if (window._mt5ToastDismissTimeout) clearTimeout(window._mt5ToastDismissTimeout);
-                window._mt5ToastDismissTimeout = setTimeout(() => {
-                    const t = document.getElementById('mt5-floating-switch-toast');
-                    if (t && t.parentNode) {
-                        t.style.opacity = '0';
-                        t.style.transform = 'translateX(-50%) translateY(-15px)';
-                        setTimeout(() => t.remove(), 300);
-                    }
-                }, 3500);
-            }
+            if (!window.TVNotify) return;
+            const plainDetail = String(detail || '').replace(/<[^>]+>/g, '');
+            const suffix = Number.isFinite(Number(pct)) && pct < 100 ? ` (${pct}%)` : '';
+            window.TVNotify.show({
+                id: 'mt5-switch',
+                type: isError ? 'error' : (isSuccess ? 'success' : 'info'),
+                icon: isSuccess ? '✓' : (isError ? '✕' : '⏳'),
+                durationMs: (isSuccess || isError) ? 3500 : 0,
+                message: `${title}${plainDetail ? ` — ${plainDetail}` : ''}${suffix}`
+            });
         }
 
         ensureBannerStyles() {

@@ -1638,69 +1638,9 @@ class FyersEngine {
 
     showToast(message, type = 'info', durationMs = 4500) {
         if (typeof document === 'undefined') return;
-        let toastContainer = document.getElementById('tv-toast-container');
-        if (!toastContainer) {
-            toastContainer = document.createElement('div');
-            toastContainer.id = 'tv-toast-container';
-            toastContainer.style.cssText = `
-                position: fixed;
-                bottom: 24px;
-                right: 24px;
-                z-index: 999999;
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-                max-width: 420px;
-                pointer-events: none;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            `;
-            document.body.appendChild(toastContainer);
+        if (window.TVNotify && typeof window.TVNotify.show === 'function') {
+            window.TVNotify.show({ message, type, durationMs });
         }
-
-        const toast = document.createElement('div');
-        toast.style.cssText = `
-            pointer-events: auto;
-            padding: 12px 16px;
-            border-radius: 8px;
-            font-size: 13px;
-            line-height: 1.4;
-            color: #ffffff;
-            box-shadow: 0 8px 24px rgba(0,0,0,0.3);
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            opacity: 0;
-            transform: translateY(12px);
-            transition: opacity 0.25s ease, transform 0.25s ease;
-        `;
-
-        let bg = '#1e222d';
-        let icon = 'ℹ️';
-        if (type === 'success') {
-            bg = '#089981';
-            icon = '✓';
-        } else if (type === 'error') {
-            bg = '#f23645';
-            icon = '⚠️';
-        } else if (type === 'warning') {
-            bg = '#ff9800';
-            icon = '⚡';
-        }
-
-        toast.style.background = bg;
-        toast.innerHTML = `<span style="font-weight: bold; font-size: 15px;">${icon}</span><span style="flex:1;">${message}</span>`;
-        toastContainer.appendChild(toast);
-
-        requestAnimationFrame(() => {
-            toast.style.opacity = '1';
-            toast.style.transform = 'translateY(0)';
-        });
-
-        setTimeout(() => {
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateY(12px)';
-            setTimeout(() => toast.remove(), 300);
-        }, durationMs);
     }
     
     async validateAndGetProfile() {

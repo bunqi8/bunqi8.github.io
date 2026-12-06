@@ -309,12 +309,20 @@
                     flex-shrink: 0;
                 }
                 #tv-dock-notice-slot {
+                    position: absolute;
+                    bottom: 100%;
+                    left: 0;
+                    right: 0;
                     width: 100%;
-                    flex: 0 0 auto;
-                    position: relative;
+                    pointer-events: none;
                     z-index: 25;
                 }
-                #tv-dock-notice-slot #tv-commit-alert-banner {
+                #tv-dock-notice-slot #tv-commit-alert-banner,
+                #tv-dock-notice-slot .tv-nb-bar {
+                    pointer-events: auto;
+                }
+                #tv-dock-notice-slot #tv-commit-alert-banner,
+                #tv-dock-notice-slot #tv-app-notice-stack {
                     position: relative !important;
                     top: auto !important;
                     bottom: auto !important;
@@ -1148,9 +1156,7 @@
             const ui = window.TradeUIInstance;
             const isSideDocked = Boolean(ui && ui.isOrderTicketOpen && ui.dockMode === 'docked');
             const sideWidth = isSideDocked ? 315 : 0;
-            const noticeSlot = this.root.querySelector('#tv-dock-notice-slot');
-            const noticeH = (!this.isFullscreen && noticeSlot) ? Math.round(noticeSlot.offsetHeight || 0) : 0;
-            const dockHeight = this.isFullscreen ? window.innerHeight : ((this.isOpen ? Math.round(this.height || 310) : STRIP_HEIGHT) + noticeH);
+            const dockHeight = this.isFullscreen ? window.innerHeight : (this.isOpen ? Math.round(this.height || 310) : STRIP_HEIGHT);
 
             if (!this.isFullscreen) {
                 this.root.style.height = `${dockHeight}px`;
@@ -1275,6 +1281,17 @@
                     banner._dockNoticeObserved = true;
                     try {
                         new MutationObserver(() => this.syncLayout()).observe(banner, { attributes: true, attributeFilter: ['style', 'class'] });
+                    } catch (_) {}
+                }
+                const noticeStack = document.getElementById('tv-app-notice-stack');
+                if (noticeStack && noticeSlot && noticeStack.parentElement !== noticeSlot) {
+                    noticeSlot.appendChild(noticeStack);
+                    this.syncLayout();
+                }
+                if (noticeStack && !noticeStack._dockStackObserved) {
+                    noticeStack._dockStackObserved = true;
+                    try {
+                        new MutationObserver(() => this.syncLayout()).observe(noticeStack, { childList: true });
                     } catch (_) {}
                 }
                 this.syncResponsiveStatusSlot();
