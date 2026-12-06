@@ -76,7 +76,16 @@
         window.TV_APP_REPO = 'bunqi8/tv-app';
     </script>
     <script src="chart_engine/core.standalone.js?v=20261022log3"></script>
-    <script src="https://bunqi8.github.io/tv-app/app_loader.js"></script>
+    <script>
+        (function() {
+            var v = '';
+            try { v = localStorage.getItem('tv_app_ver') || ''; } catch (_) {}
+            var s = document.createElement('script');
+            s.src = window.TV_APP_BASE + 'app_loader.js' + (v ? ('?v=' + encodeURIComponent(v)) : '');
+            s.async = false;
+            document.head.appendChild(s);
+        })();
+    </script>
 </head>
 <body>
     <div id="tv_chart_container"></div>
