@@ -884,7 +884,7 @@ window.onload = function() {
     };
     
     window.TVOnChartReady(() => {
-        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261206mob2')
+        window.TVLazyLoadFeature('features/hover_price_scale.js?v=20261206mobdrag1')
             .then(() => {
                 const ui = window.TradeUIInstance;
                 if (ui && typeof ui._getAllChartGroupEntries === 'function' && typeof ui._patchLineOrderIdCanvasRenderer === 'function') {

@@ -1525,19 +1525,81 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   const bar = document.getElementById('tv-target-confirm-bar');
                   const act = document.getElementById('tv-target-confirm-actions');
                   if (bar && act) {
-                    const fakeBar = { style: bar.style, dataset: bar.dataset, classList: bar.classList, getBoundingClientRect: () => ({ width: 520, height: 56 }) };
-                    const fakeAct = { style: act.style, dataset: act.dataset, classList: act.classList, getBoundingClientRect: () => ({ width: 120, height: 32 }) };
-                    // Force compact check by checking when rawW > vw or calling compact styling
+                    const fakeBar = { style: bar.style, dataset: bar.dataset, classList: bar.classList, scrollWidth: 740, getBoundingClientRect: () => ({ width: 520, height: 56 }) };
+                    const fakeAct = { style: act.style, dataset: act.dataset, classList: act.classList, scrollWidth: 120, getBoundingClientRect: () => ({ width: 120, height: 32 }) };
+                    // Force compact check by checking when rawW > vw or scrollWidth + actW > vw
                     const origW = window.innerWidth;
                     Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => 390 });
                     const handled = window.TVHoverPriceScale.positionCompactConfirmBar(ui, fakeBar, fakeAct, { boxTop: 300, boxBottom: 326, minTop: 46 }, true);
+                    Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => 760 });
+                    const handledWideTablet = window.TVHoverPriceScale.positionCompactConfirmBar(ui, fakeBar, fakeAct, { boxTop: 300, boxBottom: 326, minTop: 46 }, true);
                     Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => origW });
-                    compactConfirmOk = handled && fakeBar.classList.contains('tv-confirm-compact') && fakeAct.classList.contains('tv-confirm-compact') && parseInt(fakeBar.style.left, 10) >= 8 && parseInt(fakeAct.style.top, 10) > parseInt(fakeBar.style.top, 10);
+                    compactConfirmOk = handled && handledWideTablet && fakeBar.classList.contains('tv-confirm-compact') && fakeAct.classList.contains('tv-confirm-compact') && parseInt(fakeBar.style.left, 10) >= 8 && parseInt(fakeAct.style.top, 10) > parseInt(fakeBar.style.top, 10);
                     window.TVHoverPriceScale.positionCompactConfirmBar(ui, bar, act, null, true);
                   }
                   ui.clearDraftOrderLine({ keepConfirmBar: false });
                 } catch (_) {}
-                smartTapTouchOk = smartTapTouchOk && compactConfirmOk;
+
+                // Verify mobile touch vertical drag on live position pill & draft order pill
+                let touchDragOk = false;
+                try {
+                  const origEntries2 = ui._getAllChartGroupEntries;
+                  const origMetrics2 = ui._getLineCanvasHitMetrics;
+                  const origCoord2Px = ui._coordinateToChartPrice;
+                  const origIsMain2 = ui._isMainChartCanvasTarget;
+                  const origQueue2 = ui._queueTargetConfirm;
+                  const origSync2 = ui.syncNativeChartLines;
+                  const origNat = ui.nativeLines;
+                  const origPend2 = ui._pendingTargetConfirm;
+                  let queuedPatch = null;
+                  let draftCommittedPx = 0;
+                  let curDraftPx = 85000;
+                  const dragCanvas = { tagName: 'CANVAS', getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 600 }) };
+                  const dragPosAd = { _tvGroupOpacity: 1 };
+                  const dragDraftAd = { _tvGroupOpacity: 1, getCancellable: () => true, setPrice: (v) => { curDraftPx = v; }, getPrice: () => curDraftPx };
+                  const dragPos = { ticket: 55502, symbol: 'BTCUSD', type: 'BUY', lots: 0.1, open_price: 89000, tp: 0, sl: 0 };
+                  const dragDraftOrd = { ticket: '__DRAFT__', isDraft: true, symbol: 'BTCUSD', type: 'BUY', lots: 0.1, price: 85000 };
+                  const posData = { pos: dragPos, posLine: dragPosAd, destroyed: false };
+                  const draftData = { ord: dragDraftOrd, line: dragDraftAd, destroyed: false, isPendingOrderData: true, _syncEntryDragMove: () => {}, _commitEntryDragMove: (np) => { draftCommittedPx = np; } };
+                  const mEntries2 = new Map([[55502, posData], ['__DRAFT__', draftData]]);
+                  ui.nativeLines = new Map([[55502, posData]]);
+                  ui._isMainChartCanvasTarget = () => true;
+                  ui._getAllChartGroupEntries = () => Array.from(mEntries2.entries());
+                  ui._getLineCanvasHitMetrics = (ad) => ad === dragPosAd
+                    ? { y: 300, cache: { left: 100, right: 320, top: 288, bottom: 312, reverseButtonRight: 296 } }
+                    : { y: 400, cache: { left: 100, right: 320, top: 388, bottom: 412, quantityRight: 296 } };
+                  ui._coordinateToChartPrice = (_ad, ly) => (ly < 300 ? 90500 : 86200);
+                  ui._queueTargetConfirm = (_d, _p, patch) => { queuedPatch = patch; ui._pendingTargetConfirm = { ticket: 55502, status: 'idle' }; };
+                  ui.syncNativeChartLines = () => {};
+
+                  // 1) Touch drag position pill up to pull out TP
+                  const s1 = window.TVHoverPriceScale.handleTouchDragStart(ui, { pointerType: 'touch', isPrimary: true, pointerId: 7, target: dragCanvas, clientX: 200, clientY: 300 }, iframeDoc);
+                  const m1 = window.TVHoverPriceScale.handleTouchDragMove(ui, { pointerType: 'touch', pointerId: 7, target: dragCanvas, clientX: 200, clientY: 240, preventDefault: () => {}, stopPropagation: () => {} }, iframeDoc);
+                  const blockedScroll = window.TVHoverPriceScale.shouldBlockTouchScroll(ui);
+                  const e1 = window.TVHoverPriceScale.handleTouchDragEnd(ui, { pointerType: 'touch', pointerId: 7, target: dragCanvas, clientX: 200, clientY: 240, preventDefault: () => {}, stopPropagation: () => {} }, iframeDoc);
+                  const unblockedAfter = !window.TVHoverPriceScale.shouldBlockTouchScroll(ui);
+
+                  // 2) Touch drag draft pill down/up to change draft entry price
+                  ui._pendingTargetConfirm = null;
+                  const s2 = window.TVHoverPriceScale.handleTouchDragStart(ui, { pointerType: 'touch', isPrimary: true, pointerId: 8, target: dragCanvas, clientX: 200, clientY: 400 }, iframeDoc);
+                  const m2 = window.TVHoverPriceScale.handleTouchDragMove(ui, { pointerType: 'touch', pointerId: 8, target: dragCanvas, clientX: 200, clientY: 350, preventDefault: () => {}, stopPropagation: () => {} }, iframeDoc);
+                  const e2 = window.TVHoverPriceScale.handleTouchDragEnd(ui, { pointerType: 'touch', pointerId: 8, target: dragCanvas, clientX: 200, clientY: 350, preventDefault: () => {}, stopPropagation: () => {} }, iframeDoc);
+
+                  ui._getAllChartGroupEntries = origEntries2;
+                  ui._getLineCanvasHitMetrics = origMetrics2;
+                  ui._coordinateToChartPrice = origCoord2Px;
+                  ui._isMainChartCanvasTarget = origIsMain2;
+                  ui._queueTargetConfirm = origQueue2;
+                  ui.syncNativeChartLines = origSync2;
+                  ui.nativeLines = origNat;
+                  ui._pendingTargetConfirm = origPend2 || null;
+                  ui._touchDragSession = null;
+                  ui._posDragSession = null;
+                  ui._isDraggingTargetLine = false;
+                  ui._draggingTargetTicket = null;
+                  touchDragOk = Boolean(s1 && m1 && blockedScroll && e1 && unblockedAfter && queuedPatch && Number(queuedPatch.tp) === 90500 && s2 && m2 && e2 && draftCommittedPx === 86200);
+                } catch (_) {}
+                smartTapTouchOk = smartTapTouchOk && compactConfirmOk && touchDragOk;
               } catch (_) {}
 
               if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; acc5ers.orders = []; }

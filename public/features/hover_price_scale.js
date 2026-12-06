@@ -1448,32 +1448,44 @@
     function positionCompactConfirmBar(ui, bar, actionsEl, coords, hasActions) {
         try {
             if (!bar) return false;
-            if (!document.getElementById('tv-confirm-mobile-styles') && document.head) {
-                const st = document.createElement('style');
+            const prevStyle = document.getElementById('tv-confirm-mobile-styles');
+            const cssVersion = 'mobdrag1';
+            if ((!prevStyle || prevStyle.dataset.v !== cssVersion) && document.head) {
+                const st = prevStyle || document.createElement('style');
                 st.id = 'tv-confirm-mobile-styles';
+                st.dataset.v = cssVersion;
                 st.textContent = `
                     #tv-target-confirm-bar.tv-confirm-compact {
                         flex-wrap: wrap !important;
                         white-space: normal !important;
                         height: auto !important;
-                        min-height: 30px !important;
+                        min-height: 32px !important;
+                        max-height: calc(100vh - 108px) !important;
                         padding: 6px 8px !important;
                         gap: 6px 5px !important;
-                        overflow: visible !important;
+                        overflow-y: auto !important;
+                        overflow-x: hidden !important;
                         align-content: flex-start !important;
+                        overscroll-behavior: contain;
                     }
                     #tv-target-confirm-bar.tv-confirm-compact input {
-                        height: 25px !important;
+                        height: 26px !important;
                         font-size: 12px !important;
-                        min-width: 62px !important;
+                        min-width: 60px !important;
+                        max-width: 100% !important;
+                    }
+                    #tv-target-confirm-bar.tv-confirm-compact select {
+                        height: 26px !important;
+                        font-size: 11px !important;
+                        max-width: 100% !important;
                     }
                     #tv-target-confirm-bar.tv-confirm-compact button {
-                        height: 25px !important;
+                        height: 26px !important;
                         font-size: 11px !important;
                         touch-action: manipulation;
                     }
                     #tv-target-confirm-actions.tv-confirm-compact {
-                        height: 32px !important;
+                        height: 34px !important;
                         padding: 0 !important;
                         justify-content: space-between !important;
                         overflow: hidden !important;
@@ -1483,16 +1495,18 @@
                         height: 100% !important;
                         font-size: 11.5px !important;
                         padding: 0 12px !important;
+                        touch-action: manipulation;
                     }
                     #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-cancel,
                     #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-edit,
-                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-reject-unlink {
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-reject-unlink,
+                    #tv-target-confirm-actions.tv-confirm-compact #tv-target-confirm-close-last-close {
                         height: 100% !important;
                         padding: 0 12px !important;
                         touch-action: manipulation;
                     }
                 `;
-                document.head.appendChild(st);
+                if (!prevStyle) document.head.appendChild(st);
             }
 
             const vw = window.innerWidth || 1200;
@@ -1503,9 +1517,11 @@
             if (actionsEl) actionsEl.style.width = '';
 
             const rawBarRect = typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect() : null;
-            const rawBarW = (rawBarRect && rawBarRect.width > 0) ? rawBarRect.width : 170;
+            const rawBarW = Math.max((rawBarRect && rawBarRect.width > 0) ? rawBarRect.width : 170, bar.scrollWidth || 0);
             const rawActRect = (hasActions && typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
-            const rawActW = (hasActions && rawActRect && rawActRect.width > 0) ? rawActRect.width : (hasActions ? 60 : 0);
+            const rawActW = hasActions
+                ? Math.max((rawActRect && rawActRect.width > 0) ? rawActRect.width : 60, (actionsEl && actionsEl.scrollWidth) || 0)
+                : 0;
             if (!(vw <= 680 || (rawBarW + rawActW + 20 > vw))) {
                 return false;
             }
@@ -1514,7 +1530,7 @@
             const hairC = isDarkPos ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.10)';
             const borderC = (bar.dataset && bar.dataset.borderColor) ? bar.dataset.borderColor : '#d1d4dc';
             const actBorderC = (actionsEl && actionsEl.dataset && actionsEl.dataset.borderColor) ? actionsEl.dataset.borderColor : borderC;
-            const cardW = Math.max(240, Math.min(vw - 16, 460));
+            const cardW = Math.max(240, Math.min(vw - 16, vw <= 680 ? 440 : 520));
             const startLeft = Math.max(8, Math.round((vw - cardW) / 2));
 
             bar.classList.add('tv-confirm-compact');
@@ -1544,7 +1560,7 @@
             }
 
             const barH = Math.ceil((typeof bar.getBoundingClientRect === 'function' ? bar.getBoundingClientRect().height : 0) || 40);
-            const actH = hasActions ? 32 : 0;
+            const actH = hasActions ? 34 : 0;
             const totalH = barH + actH;
             const dockEl = window.TVBottomDock && window.TVBottomDock.root;
             const dockH = (dockEl && typeof dockEl.getBoundingClientRect === 'function') ? Math.round(dockEl.getBoundingClientRect().height) : 36;
@@ -1552,10 +1568,10 @@
             const maxBottom = Math.max(minTop + totalH, vh - Math.max(36, dockH) - 8);
             let topPos = maxBottom - totalH;
             if (coords && Number.isFinite(coords.boxBottom) && Number.isFinite(coords.boxTop)) {
-                if (coords.boxBottom + 8 + totalH <= maxBottom) {
-                    topPos = Math.round(coords.boxBottom + 8);
-                } else if (coords.boxTop - 8 - totalH >= minTop) {
-                    topPos = Math.round(coords.boxTop - 8 - totalH);
+                if (coords.boxBottom + 10 + totalH <= maxBottom) {
+                    topPos = Math.round(coords.boxBottom + 10);
+                } else if (coords.boxTop - 10 - totalH >= minTop) {
+                    topPos = Math.round(coords.boxTop - 10 - totalH);
                 }
             }
             topPos = Math.max(minTop, Math.min(maxBottom - totalH, Math.round(topPos)));
@@ -1567,6 +1583,349 @@
         } catch (_) {
             return false;
         }
+    }
+
+    function _clearTouchHoldTimer(sess) {
+        if (sess && sess.holdTimer) {
+            clearTimeout(sess.holdTimer);
+            sess.holdTimer = null;
+        }
+    }
+
+    function _hideConfirmBarDuringTouchDrag(ui) {
+        try {
+            if (typeof ui._stopConfirmAnchorTracker === 'function') ui._stopConfirmAnchorTracker();
+            const bar = document.getElementById('tv-target-confirm-bar');
+            const actionsEl = document.getElementById('tv-target-confirm-actions');
+            if (actionsEl && actionsEl.style.display !== 'none') actionsEl.style.display = 'none';
+            if (bar && bar.style.display !== 'none') {
+                if (document.activeElement && bar.contains(document.activeElement)) {
+                    document.activeElement.blur();
+                }
+                bar.style.display = 'none';
+            }
+            if (typeof ui._hideLineHoverProjection === 'function') ui._hideLineHoverProjection();
+        } catch (_) {}
+    }
+
+    function _findTouchDragCandidate(ui, canvas, localX, localY) {
+        const entries = typeof ui._getAllChartGroupEntries === 'function' ? [...ui._getAllChartGroupEntries()] : [];
+        if (entries.length === 0) return null;
+
+        const priTicket = ui._hoveredOrderTicket != null
+            ? String(ui._hoveredOrderTicket)
+            : (ui._pendingTargetConfirm && ui._pendingTargetConfirm.ticket != null
+                ? String(ui._pendingTargetConfirm.ticket)
+                : (ui._focusedOrderTicket != null ? String(ui._focusedOrderTicket) : ''));
+
+        entries.sort((a, b) => {
+            const aPri = (priTicket && String(a[0]) === priTicket) ? 0 : (String(a[0]) === '__DRAFT__' ? 1 : 2);
+            const bPri = (priTicket && String(b[0]) === priTicket) ? 0 : (String(b[0]) === '__DRAFT__' ? 1 : 2);
+            return aPri - bPri;
+        });
+
+        const getPaneState = () => {
+            try {
+                const chart = window.tvWidget
+                    ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
+                    : null;
+                const pws = chart && chart._chartWidget && chart._chartWidget._paneWidgets;
+                if (Array.isArray(pws) && pws.length > 0) {
+                    const matched = pws.find((pw) => (typeof pw.hasCanvas === 'function' && pw.hasCanvas(canvas))
+                        || pw._canvas === canvas || (typeof pw.canvas === 'function' && pw.canvas() === canvas));
+                    return matched ? matched._state : null;
+                }
+            } catch (_) {}
+            return null;
+        };
+        const targetPane = getPaneState();
+
+        const itemList = [];
+        for (const [ticket, data] of entries) {
+            if (!data || data.destroyed) continue;
+            const entryAdapter = data.posLine || data.line;
+            const defs = [
+                { adapter: data.tpLine, kind: 'tp' },
+                { adapter: data.slLine, kind: 'sl' },
+                { adapter: data.dynSlLine, kind: 'dyn_sl' },
+                { adapter: entryAdapter, kind: data.pos ? 'pos' : 'entry' },
+            ];
+            for (const def of defs) {
+                if (!def.adapter) continue;
+                if (Number.isFinite(def.adapter._tvGroupOpacity) && def.adapter._tvGroupOpacity <= 0.01) continue;
+                const m = typeof ui._getLineCanvasHitMetrics === 'function' ? ui._getLineCanvasHitMetrics(def.adapter) : null;
+                if (!m || !m.cache) continue;
+                if (targetPane && m.pane && targetPane !== m.pane) continue;
+                const c = m.cache;
+                if (!Number.isFinite(c.top) || !Number.isFinite(c.bottom) || !Number.isFinite(c.left) || !Number.isFinite(c.right)) continue;
+                const closeBtnLeft = Number.isFinite(c.reverseButtonRight)
+                    ? c.reverseButtonRight
+                    : (Number.isFinite(c.quantityRight) && typeof def.adapter.getCancellable === 'function' && def.adapter.getCancellable()
+                        ? c.quantityRight
+                        : (c.right - 24));
+                // Never hijack taps/drags inside the close (✕) button
+                if (localY >= c.top - 8 && localY <= c.bottom + 8 && Number.isFinite(closeBtnLeft) && localX >= closeBtnLeft && localX <= c.right + 8) {
+                    return null;
+                }
+                itemList.push({ ticket, data, kind: def.kind, adapter: def.adapter, m, c, closeBtnLeft });
+            }
+        }
+
+        // Pass 1: Touch inside/near pill card (immediate vertical drag)
+        for (const it of itemList) {
+            const { c, closeBtnLeft } = it;
+            const maxX = Number.isFinite(closeBtnLeft) ? (closeBtnLeft - 2) : (c.right + 6);
+            if (localY >= c.top - 12 && localY <= c.bottom + 12 && localX >= c.left - 18 && localX <= maxX) {
+                return { ...it, immediate: true };
+            }
+        }
+
+        // Pass 2: Touch anywhere along horizontal line body (long-press 240ms to drag without blocking chart pan)
+        let bestLine = null;
+        let bestDist = 14;
+        for (const it of itemList) {
+            const d = Math.abs(localY - it.m.y);
+            if (d <= bestDist) {
+                bestDist = d;
+                bestLine = it;
+            }
+        }
+        return bestLine ? { ...bestLine, immediate: false } : null;
+    }
+
+    function _activateTouchDragSession(ui, sess, iframeDoc) {
+        if (!sess || sess.activated) return;
+        _clearTouchHoldTimer(sess);
+        sess.activated = true;
+        ui._touchTapCandidate = null;
+        if (ui._pendingLineClick) ui._pendingLineClick = null;
+
+        if (sess.kind === 'pos' && ui._posDragSession) {
+            ui._posDragSession.activated = true;
+        }
+        ui._isDraggingTargetLine = true;
+        ui._draggingTargetTicket = sess.ticket;
+        if (typeof ui._stopConfirmAnchorTracker === 'function') ui._stopConfirmAnchorTracker();
+        if (ui.nativeLines && ui.nativeLines.size > 1 && sess.data && sess.data.pos && String(ui._focusedOrderTicket) !== String(sess.data.pos.ticket)) {
+            ui._focusedOrderTicket = sess.data.pos.ticket;
+            if (typeof ui._syncFocusedOrderVisualsOnly === 'function') ui._syncFocusedOrderVisualsOnly();
+        }
+        _hideConfirmBarDuringTouchDrag(ui);
+        if (typeof ui._refreshOrderGroupHighlight === 'function') ui._refreshOrderGroupHighlight(iframeDoc);
+    }
+
+    function shouldBlockTouchScroll(ui) {
+        return Boolean(ui && ((ui._touchDragSession && ui._touchDragSession.activated) || (ui._posDragSession && ui._posDragSession.activated)));
+    }
+
+    function handleTouchDragStart(ui, e, iframeDoc) {
+        try {
+            if (!ui || !e || e.pointerType !== 'touch' || e.isPrimary === false) return false;
+            if (!e.target || (typeof ui._isMainChartCanvasTarget === 'function' && !ui._isMainChartCanvasTarget(e.target))) return false;
+            if (ui._touchDragSession) {
+                _clearTouchHoldTimer(ui._touchDragSession);
+                ui._touchDragSession = null;
+            }
+
+            const rect = e.target.getBoundingClientRect();
+            const localX = e.clientX - rect.left;
+            const localY = e.clientY - rect.top;
+            if (!Number.isFinite(localX) || !Number.isFinite(localY)) return false;
+
+            const hit = _findTouchDragCandidate(ui, e.target, localX, localY);
+            if (!hit) return false;
+
+            const sess = {
+                pointerId: e.pointerId,
+                canvas: e.target,
+                ticket: hit.ticket,
+                data: hit.data,
+                kind: hit.kind,
+                adapter: hit.adapter,
+                immediate: hit.immediate,
+                armedByHold: hit.immediate,
+                activated: false,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                latestPrice: 0,
+                prevEntryPrice: hit.kind === 'entry' && hit.data && hit.data.ord ? Number(hit.data.ord.price || 0) : 0,
+                hadOpenConfirm: Boolean(ui._pendingTargetConfirm),
+                holdTimer: null,
+            };
+
+            if (hit.kind === 'pos' && hit.data && hit.data.pos && typeof ui._getEffectiveTargetPrice === 'function') {
+                ui._posDragSession = {
+                    data: hit.data,
+                    pos: hit.data.pos,
+                    canvas: e.target,
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startTargetTp: ui._getEffectiveTargetPrice(hit.data.pos, 'tp'),
+                    startTargetSl: ui._getEffectiveTargetPrice(hit.data.pos, 'sl'),
+                    activeTargetType: null,
+                    activated: false,
+                    latestPrice: 0,
+                };
+            }
+
+            if (!hit.immediate) {
+                sess.holdTimer = setTimeout(() => {
+                    if (ui._touchDragSession !== sess) return;
+                    sess.armedByHold = true;
+                    _activateTouchDragSession(ui, sess, iframeDoc);
+                    try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+                }, 240);
+            }
+
+            ui._touchDragSession = sess;
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function handleTouchDragMove(ui, e, iframeDoc) {
+        const sess = ui && ui._touchDragSession;
+        if (!sess || !e || e.pointerId !== sess.pointerId) return false;
+        if (!sess.data || sess.data.destroyed) {
+            _clearTouchHoldTimer(sess);
+            ui._touchDragSession = null;
+            return false;
+        }
+
+        const dx = Math.abs(e.clientX - sess.startClientX);
+        const dy = Math.abs(e.clientY - sess.startClientY);
+
+        if (!sess.armedByHold) {
+            // Finger moved before long-press armed on bare line -> yield to normal TradingView pan/scroll
+            if (Math.hypot(dx, dy) > 8) {
+                _clearTouchHoldTimer(sess);
+                ui._touchDragSession = null;
+                if (sess.kind === 'pos') ui._posDragSession = null;
+            }
+            return false;
+        }
+
+        if (!sess.activated) {
+            if (dy < 6 && dx < 6) return false;
+            if (dx > dy * 1.4 && dy < 10) {
+                // Predominantly horizontal pan when starting on edge
+                ui._touchDragSession = null;
+                if (sess.kind === 'pos') ui._posDragSession = null;
+                return false;
+            }
+            _activateTouchDragSession(ui, sess, iframeDoc);
+        }
+
+        try {
+            e.preventDefault();
+            e.stopPropagation();
+        } catch (_) {}
+
+        if (sess.kind === 'pos' && ui._posDragSession) {
+            if (typeof ui._onPosLineDragMove === 'function') {
+                ui._onPosLineDragMove(e, iframeDoc);
+            }
+            return true;
+        }
+
+        const rect = sess.canvas.getBoundingClientRect();
+        const localY = e.clientY - rect.top;
+        const rawPrice = typeof ui._coordinateToChartPrice === 'function' ? ui._coordinateToChartPrice(sess.adapter, localY) : 0;
+        if (!(rawPrice > 0)) return true;
+
+        const subj = sess.data.pos || sess.data.ord;
+        const sym = (subj && subj.symbol) || ui.currentSymbol;
+        const rounded = typeof ui._roundTargetPrice === 'function' ? ui._roundTargetPrice(rawPrice, sym) : rawPrice;
+        if (!(rounded > 0)) return true;
+
+        sess.latestPrice = rounded;
+        try { sess.adapter.setPrice(rounded); } catch (_) {}
+
+        if (sess.kind === 'entry') {
+            if (typeof sess.data._syncEntryDragMove === 'function') {
+                sess.data._syncEntryDragMove(false);
+            }
+        } else if (sess.data.pos) {
+            if (typeof ui._onTargetLineMoving === 'function') {
+                ui._onTargetLineMoving(sess.data, sess.data.pos, sess.kind, sess.adapter);
+            }
+        } else if (sess.data.ord) {
+            if (sess.kind === 'dyn_sl' && typeof ui._onTargetLineMoving === 'function') {
+                ui._onTargetLineMoving(sess.data, ui._asPositionLikeForOrd(sess.data.ord), 'dyn_sl', sess.adapter);
+            } else if (typeof ui._onPendingTargetLineMoving === 'function') {
+                ui._onPendingTargetLineMoving(sess.data, sess.data.ord, sess.kind === 'tp' ? 'tp' : 'sl', sess.adapter);
+            }
+        }
+        return true;
+    }
+
+    function handleTouchDragEnd(ui, e, iframeDoc, { cancelled = false } = {}) {
+        const sess = ui && ui._touchDragSession;
+        if (!sess || (e && e.pointerId != null && e.pointerId !== sess.pointerId)) return false;
+        _clearTouchHoldTimer(sess);
+        ui._touchDragSession = null;
+
+        if (!sess.activated) {
+            if (sess.kind === 'pos') ui._posDragSession = null;
+            return false;
+        }
+
+        if (e) {
+            try {
+                e.preventDefault();
+                e.stopPropagation();
+            } catch (_) {}
+        }
+
+        if (sess.kind === 'pos' && ui._posDragSession) {
+            if (cancelled) {
+                if (typeof ui._onPosLineDragEnd === 'function') ui._onPosLineDragEnd(null, iframeDoc);
+            } else if (typeof ui._onPosLineDragEnd === 'function') {
+                ui._onPosLineDragEnd(e, iframeDoc);
+            }
+            if (!ui._pendingTargetConfirm && sess.hadOpenConfirm) {
+                // no-op
+            } else if (ui._pendingTargetConfirm) {
+                ui._renderTargetConfirmBar({ skipFocus: true });
+            }
+            return true;
+        }
+
+        ui._isDraggingTargetLine = false;
+        ui._draggingTargetTicket = null;
+
+        if (!cancelled && sess.latestPrice > 0 && sess.data && !sess.data.destroyed) {
+            if (sess.kind === 'entry') {
+                if (typeof sess.data._commitEntryDragMove === 'function') {
+                    sess.data._commitEntryDragMove(sess.latestPrice, sess.prevEntryPrice);
+                }
+            } else if (sess.data.pos) {
+                const curPos = sess.data.pos;
+                if (sess.kind === 'dyn_sl') {
+                    if (typeof ui._queueDynSlConfirm === 'function') ui._queueDynSlConfirm(sess.data, curPos, sess.latestPrice, sess.adapter);
+                } else {
+                    const patch = sess.kind === 'tp' ? { tp: sess.latestPrice } : { sl: sess.latestPrice };
+                    if (typeof ui._queueTargetConfirm === 'function') ui._queueTargetConfirm(sess.data, curPos, patch, sess.adapter);
+                }
+            } else if (sess.data.ord) {
+                const curOrd = sess.data.ord;
+                if (sess.kind === 'dyn_sl') {
+                    if (typeof ui._queueDynSlConfirm === 'function') ui._queueDynSlConfirm(sess.data, ui._asPositionLikeForOrd(curOrd), sess.latestPrice, sess.adapter);
+                } else {
+                    const patch = sess.kind === 'tp' ? { tp: sess.latestPrice } : { sl: sess.latestPrice };
+                    if (typeof ui._queuePendingTargetConfirm === 'function') ui._queuePendingTargetConfirm(sess.data, curOrd, patch, sess.adapter);
+                }
+            }
+            if (typeof ui.syncNativeChartLines === 'function') ui.syncNativeChartLines();
+        } else {
+            if (typeof ui._refreshOrderGroupHighlight === 'function') ui._refreshOrderGroupHighlight(iframeDoc);
+        }
+
+        if (ui._pendingTargetConfirm) {
+            ui._renderTargetConfirmBar({ skipFocus: true });
+        }
+        return true;
     }
 
     window.TVHoverPriceScale = {
@@ -1586,5 +1945,9 @@
         collectOrderScalePrices,
         handleChartTouchTap,
         positionCompactConfirmBar,
+        shouldBlockTouchScroll,
+        handleTouchDragStart,
+        handleTouchDragMove,
+        handleTouchDragEnd,
     };
 })();

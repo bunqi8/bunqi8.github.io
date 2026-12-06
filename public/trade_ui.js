@@ -1746,26 +1746,49 @@
                     if (ev && ev.sourceCapabilities && ev.sourceCapabilities.firesTouchEvents) return true;
                     return (Date.now() - (this._lastTouchInteractAt || 0)) < 750;
                 };
+                const isTouchViewport = () => Boolean(
+                    ((Date.now() - (this._lastTouchInteractAt || 0)) < 3500) ||
+                    ((window.innerWidth || 1200) <= 680 && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+                );
+                this._isTouchConfirmNoFocus = isTouchViewport;
                 iframeDoc.addEventListener('touchstart', () => {
                     this._lastTouchInteractAt = Date.now();
                 }, { passive: true, capture: true });
+                iframeDoc.addEventListener('touchmove', (e) => {
+                    if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.shouldBlockTouchScroll === 'function' && window.TVHoverPriceScale.shouldBlockTouchScroll(this)) {
+                        try { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); } catch (_) {}
+                    }
+                }, { passive: false, capture: true });
                 iframeDoc.addEventListener('pointerdown', (e) => {
                     if (e && e.pointerType === 'touch' && e.isPrimary !== false) {
                         this._lastTouchInteractAt = Date.now();
                         this._touchTapCandidate = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+                        if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.handleTouchDragStart === 'function') {
+                            window.TVHoverPriceScale.handleTouchDragStart(this, e, iframeDoc);
+                        }
                     }
                 }, true);
                 iframeDoc.addEventListener('pointermove', (e) => {
-                    if (e && e.pointerType === 'touch' && this._touchTapCandidate && this._touchTapCandidate.id === e.pointerId) {
+                    if (e && e.pointerType === 'touch') {
                         this._lastTouchInteractAt = Date.now();
-                        if (Math.hypot(e.clientX - this._touchTapCandidate.x, e.clientY - this._touchTapCandidate.y) > 10) {
+                        if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.handleTouchDragMove === 'function' && window.TVHoverPriceScale.handleTouchDragMove(this, e, iframeDoc)) {
                             this._touchTapCandidate = null;
+                            return;
+                        }
+                        if (this._touchTapCandidate && this._touchTapCandidate.id === e.pointerId) {
+                            if (Math.hypot(e.clientX - this._touchTapCandidate.x, e.clientY - this._touchTapCandidate.y) > 10) {
+                                this._touchTapCandidate = null;
+                            }
                         }
                     }
                 }, true);
                 iframeDoc.addEventListener('pointerup', (e) => {
                     if (e && e.pointerType === 'touch') {
                         this._lastTouchInteractAt = Date.now();
+                        if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.handleTouchDragEnd === 'function' && window.TVHoverPriceScale.handleTouchDragEnd(this, e, iframeDoc)) {
+                            this._touchTapCandidate = null;
+                            return;
+                        }
                         const cand = this._touchTapCandidate;
                         this._touchTapCandidate = null;
                         if (cand && cand.id === e.pointerId && (Date.now() - cand.t) <= 450 && Math.hypot(e.clientX - cand.x, e.clientY - cand.y) <= 10) {
@@ -1776,7 +1799,12 @@
                     }
                 }, true);
                 iframeDoc.addEventListener('pointercancel', (e) => {
-                    if (e && e.pointerType === 'touch') this._touchTapCandidate = null;
+                    if (e && e.pointerType === 'touch') {
+                        this._touchTapCandidate = null;
+                        if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.handleTouchDragEnd === 'function') {
+                            window.TVHoverPriceScale.handleTouchDragEnd(this, e, iframeDoc, { cancelled: true });
+                        }
+                    }
                     clearDragGuard();
                 }, true);
                 iframeDoc.addEventListener('mouseenter', (e) => {
@@ -10419,7 +10447,8 @@
                 pending._activeBothField = (focusTarget === slInput) ? 'sl' : 'tp';
                 this._syncRRGuidesForPending(pending);
                 const dockHasFocusBoth = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
-                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusBoth) {
+                const skipTouchFocusBoth = Boolean(this._isTouchConfirmNoFocus && this._isTouchConfirmNoFocus());
+                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !skipTouchFocusBoth && !dockHasFocusBoth) {
                     setTimeout(() => {
                         try {
                             focusTarget.focus();
@@ -10791,7 +10820,8 @@
                 pending._activePendField = focusTarget === tpInput ? 'tp' : (focusTarget === slInput ? 'sl' : (focusTarget === pxInput ? 'price' : 'lots'));
                 this._syncRRGuidesForPending(pending);
                 const dockHasFocusPend = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
-                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusPend) {
+                const skipTouchFocusPend = Boolean(this._isTouchConfirmNoFocus && this._isTouchConfirmNoFocus());
+                if (focusTarget && !(renderOpts && renderOpts.skipFocus) && !skipTouchFocusPend && !dockHasFocusPend) {
                     setTimeout(() => {
                         try {
                             focusTarget.focus();
@@ -11157,7 +11187,8 @@
                 }
                 const initialFocusEl = (pending._editFocusField === 'rr' && rrInput) ? rrInput : (input || rrInput);
                 const dockHasFocusEdit = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('#tv-bottom-dock'));
-                if (initialFocusEl && !(renderOpts && renderOpts.skipFocus) && !dockHasFocusEdit) {
+                const skipTouchFocusEdit = Boolean(this._isTouchConfirmNoFocus && this._isTouchConfirmNoFocus());
+                if (initialFocusEl && !(renderOpts && renderOpts.skipFocus) && !skipTouchFocusEdit && !dockHasFocusEdit) {
                     setTimeout(() => {
                         try {
                             initialFocusEl.focus();
@@ -12786,6 +12817,65 @@
                 }
             };
 
+            const syncPendingEntryMove = () => {
+                const curOrd = data.ord || ord;
+                if (curOrd && curOrd.isDraft) {
+                    syncDraftEntryLine(false);
+                    return;
+                }
+                const np = line.getPrice();
+                if (!(np > 0)) return;
+                const dec = this._getSymbolDecimals(curOrd.symbol || this.currentSymbol);
+                const p = this._roundTargetPrice(np, curOrd.symbol || this.currentSymbol) || Number(np.toFixed(dec));
+                data.lastPrice = p;
+                const activePend = this._pendingTargetConfirm;
+                if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                    activePend.nextPrice = p;
+                    const pxIn = document.getElementById('tv-pend-inline-price');
+                    if (pxIn && document.activeElement !== pxIn) pxIn.value = p.toFixed(dec);
+                    this._syncRRGuidesForPending(activePend);
+                }
+            };
+
+            const commitPendingEntryMove = async (explicitNewPrice = null, explicitPrevPrice = null) => {
+                const curOrd = data.ord || ord;
+                if (curOrd && curOrd.isDraft) {
+                    syncDraftEntryLine(true);
+                    return;
+                }
+                const prevOrdPx = explicitPrevPrice > 0 ? Number(explicitPrevPrice) : Number(curOrd.price || ordPrice);
+                const newPrice = explicitNewPrice > 0 ? explicitNewPrice : line.getPrice();
+                if (newPrice && newPrice > 0) {
+                    const p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol)));
+                    if (window.TradingEngine) {
+                        const res = await window.TradingEngine.modifyOrder({ ticket: curOrd.ticket, price: p, accountId: curOrd.account_id });
+                        if (res && res.success === false) {
+                            if (window.FyersAPI && window.FyersAPI.showToast) {
+                                window.FyersAPI.showToast(`Modify order #${curOrd.ticket} failed: ${res.error || 'Rejected'}`, 'error');
+                            }
+                            data.lastPrice = prevOrdPx;
+                            try { line.setPrice(prevOrdPx); } catch (_) {}
+                        } else {
+                            data.lastPrice = p;
+                            if (data.ord) data.ord = { ...curOrd, price: p };
+                            const activePend = this._pendingTargetConfirm;
+                            if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
+                                activePend.nextPrice = p;
+                                const pxIn = document.getElementById('tv-pend-inline-price');
+                                if (pxIn) pxIn.value = p.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol));
+                            }
+                            this.syncNativeChartLines();
+                        }
+                    } else if (window.PaperTrading) {
+                        window.PaperTrading.modifyOrder({ ticket: curOrd.ticket, price: p });
+                    }
+                    if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
+                }
+            };
+
+            data._syncEntryDragMove = syncPendingEntryMove;
+            data._commitEntryDragMove = commitPendingEntryMove;
+
             if (!data.configured) {
                 data.configured = true;
                 line
@@ -12808,45 +12898,10 @@
                         this.openPendingOrderInlineEditor(curOrd, data, line);
                     })
                     .onMoving(() => {
-                        const curOrd = data.ord || ord;
-                        if (curOrd && curOrd.isDraft) {
-                            syncDraftEntryLine(false);
-                        }
+                        syncPendingEntryMove();
                     })
                     .onMove(async () => {
-                        const curOrd = data.ord || ord;
-                        if (curOrd && curOrd.isDraft) {
-                            syncDraftEntryLine(true);
-                            return;
-                        }
-                        const prevOrdPx = Number(curOrd.price || ordPrice);
-                        const newPrice = line.getPrice();
-                        if (newPrice && newPrice > 0) {
-                            const p = this._roundTargetPrice(newPrice, curOrd.symbol || this.currentSymbol) || Number(newPrice.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol)));
-                            if (window.TradingEngine) {
-                                const res = await window.TradingEngine.modifyOrder({ ticket: curOrd.ticket, price: p, accountId: curOrd.account_id });
-                                if (res && res.success === false) {
-                                    if (window.FyersAPI && window.FyersAPI.showToast) {
-                                        window.FyersAPI.showToast(`Modify order #${curOrd.ticket} failed: ${res.error || 'Rejected'}`, 'error');
-                                    }
-                                    data.lastPrice = prevOrdPx;
-                                    try { line.setPrice(prevOrdPx); } catch (_) {}
-                                } else {
-                                    data.lastPrice = p;
-                                    if (data.ord) data.ord = { ...curOrd, price: p };
-                                    const activePend = this._pendingTargetConfirm;
-                                    if (activePend && activePend.actionType === 'edit_pending_order' && String(activePend.ticket) === String(curOrd.ticket)) {
-                                        activePend.nextPrice = p;
-                                        const pxIn = document.getElementById('tv-pend-inline-price');
-                                        if (pxIn) pxIn.value = p.toFixed(this._getSymbolDecimals(curOrd.symbol || this.currentSymbol));
-                                    }
-                                    this.syncNativeChartLines();
-                                }
-                            } else if (window.PaperTrading) {
-                                window.PaperTrading.modifyOrder({ ticket: curOrd.ticket, price: p });
-                            }
-                            if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-                        }
+                        await commitPendingEntryMove();
                     })
                     .onCancel(() => {
                         this._queueCancelOrderConfirm(data, data.ord || ord, line);
