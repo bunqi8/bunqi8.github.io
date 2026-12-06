@@ -1340,67 +1340,36 @@
                 transition: border-color 0.2s ease, transform 0.15s ease;
             `;
 
-            this.hudPill.title = "Blackbox Diagnostics (Hover to expand, Click to inspect)";
+            this.hudPill.title = "Blackbox Diagnostics (Click for details)";
             this.hudPill.innerHTML = `
                 <span id="tv-fr-hud-dot" style="width:7px; height:7px; border-radius:50%; background:#10b981; display:inline-block; flex-shrink:0;"></span>
                 <span id="tv-fr-hud-mini-label" style="font-size:10.5px; font-weight:600; color:#d1d5db; line-height:1; white-space:nowrap;">--M</span>
-                <span id="tv-fr-hud-details" style="display:none; align-items:center; gap:8px; white-space:nowrap;">
-                    <span id="tv-fr-hud-ram">RAM: -- MB</span>
-                    <span style="color:rgba(255,255,255,0.2);">|</span>
-                    <span id="tv-fr-hud-dom">DOM: --</span>
-                    <span style="color:rgba(255,255,255,0.2);">|</span>
-                    <span id="tv-fr-hud-uptime">00:00:00</span>
-                    <span style="font-size:9.5px; padding:1px 5px; border-radius:8px; background:rgba(41,98,255,0.15); color:#60a5fa; border:1px solid rgba(41,98,255,0.3);">
-                        💾 1h auto-dl
-                    </span>
-                    <button id="tv-fr-hud-pin" type="button" title="Pin/Unpin expanded view" style="background:none;border:none;color:#9ca3af;cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.hudPinned ? '📌' : '−'}</button>
-                </span>
             `;
 
             const syncHudExpanded = () => {
-                const expanded = Boolean(this.hudHovered || this.hudPinned || document.getElementById('tv-fr-inspector-modal'));
-                const det = document.getElementById('tv-fr-hud-details');
-                const mini = document.getElementById('tv-fr-hud-mini-label');
-                const pinBtn = document.getElementById('tv-fr-hud-pin');
-                if (det) det.style.display = expanded ? 'inline-flex' : 'none';
-                if (mini) mini.style.display = expanded ? 'none' : 'inline-block';
-                if (pinBtn) {
-                    pinBtn.textContent = this.hudPinned ? '📌' : '−';
-                    pinBtn.style.color = this.hudPinned ? '#60a5fa' : '#9ca3af';
-                    pinBtn.title = this.hudPinned ? 'Pinned open (Click to minimize)' : 'Hover-only mode (Click to pin open)';
-                }
-                this.hudPill.style.padding = expanded ? '2px 10px' : '2px 8px';
-                this.hudPill.style.height = expanded ? '22px' : '20px';
-                this.hudPill.style.gap = expanded ? '7px' : '5px';
+                this.hudPill.style.padding = '2px 8px';
+                this.hudPill.style.height = '20px';
+                this.hudPill.style.gap = '5px';
+                this.hudPill.style.borderColor = document.getElementById('tv-fr-inspector-modal')
+                    ? 'rgba(41, 98, 255, 0.7)'
+                    : 'rgba(255, 255, 255, 0.14)';
                 try { window.dispatchEvent(new CustomEvent('tv_hud_resize')); } catch (_) {}
             };
             this._syncHudExpanded = syncHudExpanded;
 
             this.hudPill.onmouseenter = () => {
-                if (this._hudCollapseTimer) { clearTimeout(this._hudCollapseTimer); this._hudCollapseTimer = null; }
-                this.hudHovered = true;
-                this.hudPill.style.borderColor = 'rgba(41, 98, 255, 0.5)';
-                this.hudPill.style.transform = 'translateY(-1px)';
-                syncHudExpanded();
+                if (typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover)').matches) {
+                    this.hudPill.style.borderColor = 'rgba(41, 98, 255, 0.5)';
+                }
             };
             this.hudPill.onmouseleave = () => {
-                this.hudPill.style.borderColor = 'rgba(255, 255, 255, 0.14)';
-                this.hudPill.style.transform = 'translateY(0)';
-                if (this._hudCollapseTimer) clearTimeout(this._hudCollapseTimer);
-                this._hudCollapseTimer = setTimeout(() => {
-                    this.hudHovered = false;
-                    syncHudExpanded();
-                }, 220);
+                this.hudPill.style.borderColor = document.getElementById('tv-fr-inspector-modal')
+                    ? 'rgba(41, 98, 255, 0.7)'
+                    : 'rgba(255, 255, 255, 0.14)';
             };
             this.hudPill.onmousedown = (e) => { if (e) e.stopPropagation(); };
             this.hudPill.onclick = (e) => {
                 if (e) e.stopPropagation();
-                if (e && e.target && e.target.id === 'tv-fr-hud-pin') {
-                    this.hudPinned = !this.hudPinned;
-                    try { localStorage.setItem('tv_fr_hud_pinned', this.hudPinned ? '1' : '0'); } catch (_) {}
-                    syncHudExpanded();
-                    return;
-                }
                 this.toggleInspectorModal();
                 syncHudExpanded();
             };
@@ -1527,8 +1496,8 @@
             if (domEl && snapshot.dom) domEl.textContent = `DOM: ${snapshot.dom.total}`;
 
             // Memory & Status Dot color
-            if (snapshot.mem && ramEl) {
-                ramEl.textContent = `RAM: ${snapshot.mem.usedMB} MB`;
+            if (snapshot.mem) {
+                if (ramEl) ramEl.textContent = `RAM: ${snapshot.mem.usedMB} MB`;
                 if (miniLabelEl) miniLabelEl.textContent = `${Math.round(snapshot.mem.usedMB)}M`;
                 if (dotEl) {
                     if (snapshot.mem.pctOfLimit > 85 || snapshot.mem.usedMB > 1800) {

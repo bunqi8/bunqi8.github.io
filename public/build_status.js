@@ -426,12 +426,57 @@
                 styleTag.id = 'tv-commit-anim-style';
                 styleTag.textContent = `
                     @keyframes tvCommitPulseBlue {
-                        0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55), 0 8px 28px rgba(37, 99, 235, 0.45); }
-                        50% { box-shadow: 0 0 0 6px rgba(59, 130, 246, 0), 0 8px 32px rgba(37, 99, 235, 0.7); }
+                        0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55); }
+                        50% { box-shadow: 0 0 0 4px rgba(59, 130, 246, 0); }
                     }
                     @keyframes tvCommitPulseAmber {
-                        0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5), 0 8px 24px rgba(180, 83, 9, 0.4); }
-                        50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0), 0 8px 28px rgba(180, 83, 9, 0.65); }
+                        0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5); }
+                        50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0); }
+                    }
+                    #tv-commit-alert-banner {
+                        display: none;
+                        align-items: center;
+                        justify-content: space-between;
+                        gap: 8px;
+                        padding: 4px 10px;
+                        min-height: 28px;
+                        width: 100%;
+                        box-sizing: border-box;
+                        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                        font-size: 11.5px;
+                        line-height: 1.25;
+                        color: #ffffff;
+                    }
+                    #tv-commit-alert-banner .tv-cb-msg {
+                        display: flex;
+                        align-items: center;
+                        gap: 6px;
+                        min-width: 0;
+                        flex: 1 1 auto;
+                        overflow: hidden;
+                    }
+                    #tv-commit-alert-banner .tv-cb-text {
+                        min-width: 0;
+                        overflow: hidden;
+                        text-overflow: ellipsis;
+                        white-space: nowrap;
+                        font-weight: 600;
+                    }
+                    #tv-commit-alert-banner .tv-cb-actions {
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 5px;
+                        flex-shrink: 0;
+                    }
+                    @media (max-width: 720px) {
+                        #tv-commit-alert-banner {
+                            padding: 4px 8px;
+                            gap: 6px;
+                            font-size: 11px;
+                        }
+                        #tv-commit-alert-banner #tv-commit-banner-details {
+                            display: none;
+                        }
                     }
                 `;
                 document.head.appendChild(styleTag);
@@ -447,7 +492,7 @@
                 'border-radius:14px',
                 'height:20px',
                 'box-sizing:border-box',
-                'padding:2px 7px',
+                'padding:2px 8px',
                 'display:inline-flex',
                 'align-items:center',
                 'gap:5px',
@@ -458,31 +503,12 @@
                 'box-shadow:0 2px 8px rgba(0,0,0,0.28)',
                 'cursor:pointer',
                 'user-select:none',
-                'transition:border-color 0.2s ease, transform 0.15s ease'
+                'flex-shrink:0',
+                'transition:border-color 0.2s ease'
             ].join(';');
-            pill.title = 'Commit & Deploy Status (Hover to expand, Click for details)';
-            pill.addEventListener('mouseenter', () => {
-                if (this._collapseTimer) { clearTimeout(this._collapseTimer); this._collapseTimer = null; }
-                if (!this.isHovered) {
-                    this.isHovered = true;
-                    this.render();
-                }
-            });
-            pill.addEventListener('mouseleave', () => {
-                if (this._collapseTimer) clearTimeout(this._collapseTimer);
-                this._collapseTimer = setTimeout(() => {
-                    this.isHovered = false;
-                    this.render();
-                }, 220);
-            });
+            pill.title = 'Commit & Deploy Status (Click for details)';
             pill.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (e && e.target && e.target.id === 'tv-commit-pin-btn') {
-                    this.isPinned = !this.isPinned;
-                    try { localStorage.setItem('tv_commit_pill_pinned', this.isPinned ? '1' : '0'); } catch (_) {}
-                    this.render();
-                    return;
-                }
                 this.togglePopover();
             });
             let dock = document.getElementById('tv-bottom-status-dock');
@@ -499,11 +525,11 @@
             pop.id = 'tv-commit-popover';
             pop.style.cssText = [
                 'position:fixed',
-                'bottom:36px',
+                'bottom:38px',
                 'left:50%',
                 'transform:translateX(-50%)',
                 'width:400px',
-                'max-width:calc(100vw - 24px)',
+                'max-width:calc(100vw - 16px)',
                 'max-height:calc(100vh - 64px)',
                 'box-sizing:border-box',
                 'overflow-x:hidden',
@@ -525,24 +551,7 @@
 
             const banner = document.createElement('div');
             banner.id = 'tv-commit-alert-banner';
-            banner.style.cssText = [
-                'position:fixed',
-                'top:44px',
-                'left:50%',
-                'transform:translateX(-50%)',
-                'z-index:100055',
-                'display:none',
-                'align-items:center',
-                'gap:10px',
-                'padding:7px 12px',
-                'border-radius:8px',
-                'max-width:calc(100vw - 24px)',
-                'box-sizing:border-box',
-                'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-                'font-size:12px',
-                'color:#ffffff',
-                'backdrop-filter:blur(8px)'
-            ].join(';');
+            banner.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:100010;';
             document.body.appendChild(banner);
             this.alertBanner = banner;
 
@@ -866,41 +875,33 @@
             const wf = this.latestWorkflowRun || {};
             this._maybeScheduleAutoReload(st, live);
             const autoCountdownSec = (st.kind === 'reload_needed' && this._autoReloadTimer && this._autoReloadRemainingSec > 0) ? this._autoReloadRemainingSec : 0;
-            const pillBadgeText = autoCountdownSec > 0
-                ? `Update ${live.short_sha || ''} Live · Reloading ${autoCountdownSec}s`
-                : st.badgeText;
             const beShort = be && be.short_sha && be.short_sha !== 'unknown' ? be.short_sha : '';
-            const beAge = be && be.committed_at ? formatAge(be.committed_at) : '';
-            const isAlertState = Boolean(st.kind === 'reload_needed' || st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer' || st.kind === 'deploy_failed');
-            const expanded = Boolean(this.isHovered || this.isPinned || this.isPopoverOpen || isAlertState);
             const compactSha = (loaded.short_sha || 'dev');
-            const compactAge = formatAge(loaded.committed_at || loaded.deployed_at);
-            const beCompact = beShort ? `<span style="color:rgba(255,255,255,0.25);">|</span><span style="color:#a7f3d0;">${escapeHtml(beShort)}</span>` : '';
-            const beTag = beShort
-                ? `<span style="color:rgba(255,255,255,0.22);">|</span><span title="MT5 Bridge Commit on ${escapeHtml(be.host || 'bridge')}" style="color:#a7f3d0;font-weight:600;">BE ${escapeHtml(beShort)}${beAge ? ` · ${escapeHtml(beAge)}` : ''}</span>`
-                : '';
-
             const isProgressKind = Boolean(st.kind === 'deploying' || st.kind === 'pending_pages' || st.kind === 'deploying_newer' || st.kind === 'pending_newer');
+
+            let pillText = compactSha;
+            if (st.kind === 'reload_needed') {
+                pillText = autoCountdownSec > 0
+                    ? `↻ ${live.short_sha || compactSha} · ${autoCountdownSec}s`
+                    : `↻ ${live.short_sha || compactSha}`;
+            } else if (isProgressKind) {
+                pillText = `⏳ ${remote.short_sha || compactSha}`;
+            } else if (st.kind === 'deploy_failed') {
+                pillText = `⚠ ${remote.short_sha || compactSha}`;
+            }
+
             this.pill.style.borderColor = st.border;
-            this.pill.style.padding = expanded ? '2px 10px' : '2px 8px';
-            this.pill.style.height = expanded ? '22px' : '20px';
-            this.pill.style.gap = expanded ? '7px' : '5px';
+            this.pill.style.padding = '2px 8px';
+            this.pill.style.height = '20px';
+            this.pill.style.gap = '5px';
             this.pill.style.animation = st.kind === 'reload_needed'
                 ? 'tvCommitPulseBlue 1.6s infinite'
                 : (isProgressKind ? 'tvCommitPulseAmber 1.8s infinite' : 'none');
-            this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Hover for full details, Click for history)`;
-            this.pill.innerHTML = expanded
-                ? `
-                    <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-weight:700;letter-spacing:0.1px;white-space:nowrap;">${st.kind === 'reload_needed' ? '↻ ' : (isProgressKind ? '⏳ ' : '')}FE ${escapeHtml(pillBadgeText)}</span>
-                    ${beTag}
-                    ${!isAlertState ? `<button id="tv-commit-pin-btn" type="button" title="${this.isPinned ? 'Pinned open (Click to compact)' : 'Auto mode (Click to pin full)'}" style="background:none;border:none;color:${this.isPinned ? '#60a5fa' : '#9ca3af'};cursor:pointer;font-size:10px;padding:0 2px;line-height:1;">${this.isPinned ? '📌' : '−'}</button>` : ''}
-                  `
-                : `
-                    <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
-                    <span style="font-size:10.5px;font-weight:600;color:#e5e7eb;white-space:nowrap;">${escapeHtml(compactSha)}${compactAge !== '—' ? ` · ${escapeHtml(compactAge)}` : ''}</span>
-                    ${beCompact}
-                  `;
+            this.pill.title = `${st.headline}${beShort ? ` | Bridge: ${beShort}` : ''} (Click for details)`;
+            this.pill.innerHTML = `
+                <span style="width:7px;height:7px;border-radius:50%;background:${st.dot};box-shadow:0 0 6px ${st.dot};display:inline-block;flex-shrink:0;"></span>
+                <span style="font-size:10.5px;font-weight:700;color:#e5e7eb;white-space:nowrap;">${escapeHtml(pillText)}</span>
+            `;
 
             this.renderAlertBanner(st, loaded, live, remote, wf);
             this.syncPosition();
@@ -909,74 +910,102 @@
             }
         }
 
+        _syncDockLayoutAfterBanner() {
+            try {
+                if (window.TVBottomDock && typeof window.TVBottomDock.syncLayout === 'function') {
+                    window.TVBottomDock.syncLayout();
+                }
+            } catch (_) {}
+        }
+
         renderAlertBanner(st, loaded, live, remote, wf) {
             if (!this.alertBanner) return;
             const b = this.alertBanner;
             const alertKey = `${st.kind}:${live.short_sha || remote.short_sha || ''}`;
-            const isGapShowing = Boolean(document.getElementById('tv-stealth-gap-banner'));
-            b.style.top = isGapShowing ? '48px' : '44px';
 
             if (st.kind === 'current' || st.kind === 'fallback' || (this._dismissedAlertKey && this._dismissedAlertKey === alertKey && st.kind !== 'reload_needed')) {
                 b.style.display = 'none';
                 b.style.animation = 'none';
+                this._syncDockLayoutAfterBanner();
                 return;
             }
             if (st.kind === 'reload_needed' && this._dismissedAlertKey === alertKey) {
                 b.style.display = 'none';
                 b.style.animation = 'none';
+                this._syncDockLayoutAfterBanner();
                 return;
             }
 
             b.style.display = 'flex';
+            b.style.animation = 'none';
+            b.style.border = 'none';
             if (st.kind === 'reload_needed') {
-                b.style.background = 'linear-gradient(90deg, rgba(29, 78, 216, 0.96), rgba(37, 99, 235, 0.96))';
-                b.style.border = '1px solid #93c5fd';
-                b.style.animation = 'tvCommitPulseBlue 1.6s infinite';
-                const msgSnippet = live.message ? ` — "${escapeHtml(live.message.slice(0, 56))}${live.message.length > 56 ? '…' : ''}"` : '';
+                b.style.background = '#1e3a8a';
+                b.style.borderTop = '1px solid #3b82f6';
                 const isAutoCounting = Boolean(this._autoReloadTimer && this._autoReloadRemainingSec > 0);
                 b.innerHTML = `
-                    <span style="font-size:14px;flex-shrink:0;">🚀</span>
-                    <span style="font-weight:700;line-height:1.3;">New commit <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(live.short_sha || '')}</code> is LIVE (tab is on <code>${escapeHtml(loaded.short_sha || '')}</code>)${msgSnippet}${isAutoCounting ? ` · <span style="color:#fde68a;">Auto-reloading in ${this._autoReloadRemainingSec}s…</span>` : ''}</span>
-                    <button id="tv-commit-banner-reload" type="button" style="background:#ffffff;color:#1d4ed8;border:none;border-radius:5px;padding:4px 10px;font-weight:800;font-size:11.5px;cursor:pointer;white-space:nowrap;">⚡ Reload Now</button>
-                    ${isAutoCounting ? `<button id="tv-commit-banner-cancel-auto" type="button" title="Cancel auto-reload for this update" style="background:rgba(255,255,255,0.16);color:#fde68a;border:1px solid rgba(253,230,138,0.55);border-radius:5px;padding:4px 8px;font-weight:700;font-size:11px;cursor:pointer;white-space:nowrap;">Cancel Auto</button>` : ''}
-                    <button id="tv-commit-banner-details" type="button" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Details</button>
-                    <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                    <div class="tv-cb-msg">
+                        <span style="flex-shrink:0;">🚀</span>
+                        <span class="tv-cb-text">Update <code style="background:rgba(0,0,0,0.28);padding:1px 4px;border-radius:3px;">${escapeHtml(live.short_sha || '')}</code> live · tab <code>${escapeHtml(loaded.short_sha || '')}</code>${isAutoCounting ? ` · <span style="color:#fde68a;">${this._autoReloadRemainingSec}s</span>` : ''}</span>
+                    </div>
+                    <div class="tv-cb-actions">
+                        <button id="tv-commit-banner-reload" type="button" style="background:#ffffff;color:#1d4ed8;border:none;border-radius:4px;padding:3px 8px;font-weight:800;font-size:11px;cursor:pointer;white-space:nowrap;">⚡ Reload</button>
+                        ${isAutoCounting ? `<button id="tv-commit-banner-cancel-auto" type="button" title="Cancel auto-reload for this update" style="background:rgba(255,255,255,0.16);color:#fde68a;border:1px solid rgba(253,230,138,0.55);border-radius:4px;padding:2px 7px;font-weight:700;font-size:10.5px;cursor:pointer;white-space:nowrap;">Cancel</button>` : ''}
+                        <button id="tv-commit-banner-details" type="button" style="background:rgba(255,255,255,0.14);color:#ffffff;border:1px solid rgba(255,255,255,0.3);border-radius:4px;padding:2px 7px;font-weight:600;font-size:10.5px;cursor:pointer;white-space:nowrap;">Details</button>
+                        <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;line-height:1;">✕</button>
+                    </div>
                 `;
             } else if (st.kind === 'deploying_newer' || st.kind === 'pending_newer') {
-                b.style.background = 'linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(146, 64, 14, 0.95))';
-                b.style.border = '1px solid #fbbf24';
-                b.style.animation = 'tvCommitPulseAmber 1.8s infinite';
-                const runTag = wf.run_number ? `Run #${escapeHtml(wf.run_number)}` : 'Pages CDN';
-                const actionVerb = st.kind === 'deploying_newer' ? 'Building latest' : 'Awaiting CDN for';
+                b.style.background = '#451a03';
+                b.style.borderTop = '1px solid #d97706';
+                const runTag = wf.run_number ? `#${escapeHtml(wf.run_number)}` : 'CDN';
+                const actionVerb = st.kind === 'deploying_newer' ? 'Building' : 'Pending';
                 b.innerHTML = `
-                    <span style="font-size:14px;flex-shrink:0;">⏳</span>
-                    <span style="font-weight:700;line-height:1.3;">${actionVerb} <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · <code>${escapeHtml(live.short_sha || '')}</code> is live, tab on <code>${escapeHtml(loaded.short_sha || '')}</code></span>
-                    <button id="tv-commit-banner-check" type="button" style="background:#fef3c7;color:#78350f;border:none;border-radius:5px;padding:4px 9px;font-weight:800;font-size:11px;cursor:pointer;white-space:nowrap;">⏳ Wait / Check</button>
-                    <button id="tv-commit-banner-reload" type="button" title="Reload intermediate build ${escapeHtml(live.short_sha || '')} now" style="background:rgba(255,255,255,0.16);color:#ffffff;border:1px solid rgba(255,255,255,0.35);border-radius:5px;padding:4px 8px;font-weight:600;font-size:11px;cursor:pointer;white-space:nowrap;">Reload ${escapeHtml(live.short_sha || '')}</button>
-                    <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                    <div class="tv-cb-msg">
+                        <span style="flex-shrink:0;">⏳</span>
+                        <span class="tv-cb-text">${actionVerb} <code style="background:rgba(0,0,0,0.28);padding:1px 4px;border-radius:3px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · live <code>${escapeHtml(live.short_sha || '')}</code></span>
+                    </div>
+                    <div class="tv-cb-actions">
+                        <button id="tv-commit-banner-check" type="button" style="background:#fef3c7;color:#78350f;border:none;border-radius:4px;padding:3px 8px;font-weight:800;font-size:10.5px;cursor:pointer;white-space:nowrap;">↻ Check</button>
+                        <button id="tv-commit-banner-reload" type="button" title="Reload intermediate build ${escapeHtml(live.short_sha || '')} now" style="background:rgba(255,255,255,0.14);color:#ffffff;border:1px solid rgba(255,255,255,0.3);border-radius:4px;padding:2px 7px;font-weight:600;font-size:10.5px;cursor:pointer;white-space:nowrap;">Reload ${escapeHtml(live.short_sha || '')}</button>
+                        <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;line-height:1;">✕</button>
+                    </div>
                 `;
             } else if (st.kind === 'deploying' || st.kind === 'pending_pages') {
-                b.style.background = 'linear-gradient(90deg, rgba(120, 53, 15, 0.95), rgba(146, 64, 14, 0.95))';
-                b.style.border = '1px solid #fbbf24';
-                b.style.animation = 'tvCommitPulseAmber 1.8s infinite';
-                const runTag = wf.run_number ? `Run #${escapeHtml(wf.run_number)}` : 'Pages CDN';
+                b.style.background = '#451a03';
+                b.style.borderTop = '1px solid #d97706';
+                const runTag = wf.run_number ? `#${escapeHtml(wf.run_number)}` : 'CDN';
                 b.innerHTML = `
-                    <span style="font-size:14px;flex-shrink:0;">⏳</span>
-                    <span style="font-weight:700;line-height:1.3;">Updating to <code style="background:rgba(0,0,0,0.28);padding:1px 5px;border-radius:4px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · Currently on <code>${escapeHtml(loaded.short_sha || '')}</code></span>
-                    <button id="tv-commit-banner-check" type="button" style="background:rgba(255,255,255,0.16);color:#fef3c7;border:1px solid rgba(251,191,36,0.6);border-radius:5px;padding:3px 8px;font-weight:700;font-size:11px;cursor:pointer;white-space:nowrap;">↻ Check</button>
-                    <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                    <div class="tv-cb-msg">
+                        <span style="flex-shrink:0;">⏳</span>
+                        <span class="tv-cb-text">Updating → <code style="background:rgba(0,0,0,0.28);padding:1px 4px;border-radius:3px;">${escapeHtml(remote.short_sha || '')}</code> (${runTag}) · on <code>${escapeHtml(loaded.short_sha || '')}</code></span>
+                    </div>
+                    <div class="tv-cb-actions">
+                        <button id="tv-commit-banner-check" type="button" style="background:rgba(255,255,255,0.14);color:#fef3c7;border:1px solid rgba(251,191,36,0.55);border-radius:4px;padding:2px 8px;font-weight:700;font-size:10.5px;cursor:pointer;white-space:nowrap;">↻ Check</button>
+                        <button id="tv-commit-banner-close" type="button" title="Minimize alert" style="background:none;border:none;color:rgba(255,255,255,0.75);cursor:pointer;font-size:13px;padding:0 3px;line-height:1;">✕</button>
+                    </div>
                 `;
             } else if (st.kind === 'deploy_failed') {
-                b.style.background = 'rgba(127, 29, 29, 0.96)';
-                b.style.border = '1px solid #f87171';
-                b.style.animation = 'none';
+                b.style.background = '#450a0a';
+                b.style.borderTop = '1px solid #ef4444';
                 b.innerHTML = `
-                    <span style="font-size:14px;flex-shrink:0;">⚠️</span>
-                    <span style="font-weight:700;line-height:1.3;">Deploy failed for <code>${escapeHtml(remote.short_sha || '')}</code> (${escapeHtml(wf.conclusion || 'error')}) · Live remains <code>${escapeHtml(loaded.short_sha || '')}</code></span>
-                    ${wf.html_url ? `<a href="${escapeHtml(wf.html_url)}" target="_blank" rel="noopener noreferrer" style="background:#ffffff;color:#991b1b;border-radius:5px;padding:3px 8px;font-weight:700;font-size:11px;text-decoration:none;white-space:nowrap;">View Logs</a>` : ''}
-                    <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;">✕</button>
+                    <div class="tv-cb-msg">
+                        <span style="flex-shrink:0;">⚠️</span>
+                        <span class="tv-cb-text">Deploy <code style="background:rgba(0,0,0,0.28);padding:1px 4px;border-radius:3px;">${escapeHtml(remote.short_sha || '')}</code> failed · live <code>${escapeHtml(loaded.short_sha || '')}</code></span>
+                    </div>
+                    <div class="tv-cb-actions">
+                        ${wf.html_url ? `<a href="${escapeHtml(wf.html_url)}" target="_blank" rel="noopener noreferrer" style="background:#ffffff;color:#991b1b;border-radius:4px;padding:2px 8px;font-weight:700;font-size:10.5px;text-decoration:none;white-space:nowrap;">Logs</a>` : ''}
+                        <button id="tv-commit-banner-close" type="button" title="Dismiss" style="background:none;border:none;color:rgba(255,255,255,0.8);cursor:pointer;font-size:13px;padding:0 3px;line-height:1;">✕</button>
+                    </div>
                 `;
             }
+
+            const msgBox = b.querySelector('.tv-cb-msg');
+            if (msgBox) {
+                msgBox.style.cursor = 'pointer';
+                msgBox.onclick = (ev) => { ev.stopPropagation(); if (!this.isPopoverOpen) this.togglePopover(); };
+            }
+            this._syncDockLayoutAfterBanner();
 
             const relBtn = document.getElementById('tv-commit-banner-reload');
             if (relBtn) relBtn.onclick = () => this._triggerReloadNow(live.sha || '');

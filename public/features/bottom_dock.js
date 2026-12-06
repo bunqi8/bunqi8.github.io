@@ -308,10 +308,29 @@
                     gap: 5px;
                     flex-shrink: 0;
                 }
+                #tv-dock-notice-slot {
+                    width: 100%;
+                    flex: 0 0 auto;
+                    position: relative;
+                    z-index: 25;
+                }
+                #tv-dock-notice-slot #tv-commit-alert-banner {
+                    position: relative !important;
+                    top: auto !important;
+                    bottom: auto !important;
+                    left: auto !important;
+                    right: auto !important;
+                    transform: none !important;
+                    width: 100% !important;
+                    max-width: none !important;
+                    border-radius: 0 !important;
+                    z-index: 15 !important;
+                }
                 #tv-dock-status-slot {
                     display: inline-flex;
                     align-items: center;
                     gap: 5px;
+                    flex-shrink: 0;
                 }
                 #tv-dock-status-slot > * {
                     position: relative !important;
@@ -381,7 +400,11 @@
                     display: none !important;
                 }
                 @media (max-width: 720px) {
-                    #tv-dock-status-slot { display: none !important; }
+                    #tv-dock-tabs #tv-dock-status-slot {
+                        align-self: center;
+                        margin-left: auto;
+                        padding: 0 2px 0 4px;
+                    }
                     #tv-dock-strip { padding: 0 4px; gap: 4px; }
                     .tv-dock-tab-btn { padding: 0 7px; gap: 4px; font-size: 11px; }
                     .tv-dock-tab-live { min-width: 0; max-width: 128px; padding-left: 5px; font-size: 10.5px; }
@@ -399,6 +422,7 @@
             root.id = 'tv-bottom-dock';
             root.innerHTML = `
                 <div id="tv-dock-resizer" title="Drag to resize (Double-click to toggle)"></div>
+                <div id="tv-dock-notice-slot"></div>
                 <div id="tv-dock-strip">
                     <div id="tv-dock-tabs"></div>
                     <div id="tv-dock-right">
@@ -899,6 +923,7 @@
                 this._patchTabButton(id);
             }
             this._renderQuickJumps();
+            this.syncResponsiveStatusSlot();
         }
 
         mountTab(id) {
@@ -1123,7 +1148,9 @@
             const ui = window.TradeUIInstance;
             const isSideDocked = Boolean(ui && ui.isOrderTicketOpen && ui.dockMode === 'docked');
             const sideWidth = isSideDocked ? 315 : 0;
-            const dockHeight = this.isFullscreen ? window.innerHeight : (this.isOpen ? Math.round(this.height || 310) : STRIP_HEIGHT);
+            const noticeSlot = this.root.querySelector('#tv-dock-notice-slot');
+            const noticeH = (!this.isFullscreen && noticeSlot) ? Math.round(noticeSlot.offsetHeight || 0) : 0;
+            const dockHeight = this.isFullscreen ? window.innerHeight : ((this.isOpen ? Math.round(this.height || 310) : STRIP_HEIGHT) + noticeH);
 
             if (!this.isFullscreen) {
                 this.root.style.height = `${dockHeight}px`;
@@ -1209,22 +1236,53 @@
             }
         }
 
+        syncResponsiveStatusSlot() {
+            if (!this.root) return;
+            const slot = this.root.querySelector('#tv-dock-status-slot');
+            const rightEl = this.root.querySelector('#tv-dock-right');
+            if (!slot || !rightEl || !this.tabsEl) return;
+            const isMobile = (window.innerWidth || 1200) <= 720;
+            if (isMobile) {
+                if (slot.parentElement !== this.tabsEl || slot !== this.tabsEl.lastElementChild) {
+                    this.tabsEl.appendChild(slot);
+                }
+            } else {
+                if (slot.parentElement !== rightEl) {
+                    rightEl.insertBefore(slot, rightEl.firstChild);
+                }
+            }
+        }
+
         adoptStatusDock() {
             const slot = this.root && this.root.querySelector('#tv-dock-status-slot');
+            const noticeSlot = this.root && this.root.querySelector('#tv-dock-notice-slot');
             if (!slot) return;
 
-            const movePills = () => {
+            const movePillsAndBanner = () => {
                 const oldDock = document.getElementById('tv-bottom-status-dock');
-                if (!oldDock || oldDock === slot) return;
-                while (oldDock.firstChild) {
-                    slot.appendChild(oldDock.firstChild);
+                if (oldDock && oldDock !== slot) {
+                    while (oldDock.firstChild) {
+                        slot.appendChild(oldDock.firstChild);
+                    }
+                    oldDock.style.display = 'none';
                 }
-                oldDock.style.display = 'none';
+                const banner = document.getElementById('tv-commit-alert-banner');
+                if (banner && noticeSlot && banner.parentElement !== noticeSlot) {
+                    noticeSlot.appendChild(banner);
+                    this.syncLayout();
+                }
+                if (banner && !banner._dockNoticeObserved) {
+                    banner._dockNoticeObserved = true;
+                    try {
+                        new MutationObserver(() => this.syncLayout()).observe(banner, { attributes: true, attributeFilter: ['style', 'class'] });
+                    } catch (_) {}
+                }
+                this.syncResponsiveStatusSlot();
             };
-            movePills();
+            movePillsAndBanner();
 
             try {
-                this._statusObserver = new MutationObserver(() => movePills());
+                this._statusObserver = new MutationObserver(() => movePillsAndBanner());
                 this._statusObserver.observe(document.body, { childList: true, subtree: false });
                 const oldDock = document.getElementById('tv-bottom-status-dock');
                 if (oldDock) {
@@ -1251,6 +1309,7 @@
                 });
             });
             window.addEventListener('resize', () => {
+                this.syncResponsiveStatusSlot();
                 if (this.isFullscreen && this.root) {
                     this.root.style.height = `${window.innerHeight}px`;
                 }
