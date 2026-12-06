@@ -6872,7 +6872,7 @@
         _handleChartCanvasDblClick(e, iframeDoc) {
             try {
                 if (!e || !e.target || String(e.target.tagName).toUpperCase() !== 'CANVAS') return;
-                if (this.nativeLines.size === 0 && this.nativeOrderLines.size === 0) return;
+                if (this.nativeLines.size === 0 && this.nativeOrderLines.size === 0 && !this._pendingTargetConfirm) return;
 
                 const chart = window.tvWidget
                     ? (window.tvWidget.activeChart ? window.tvWidget.activeChart() : window.tvWidget.chart())
@@ -6973,6 +6973,11 @@
                         this.openPendingOrderInlineEditor(data.ord, data, data.line);
                         return;
                     }
+                }
+                if (this._pendingTargetConfirm && this._pendingTargetConfirm.status !== 'sending') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    this._dismissTargetConfirmBar({ revert: true });
                 }
             } catch (_) {}
         }
@@ -7531,8 +7536,8 @@
                 const lineScreenY = iframeRect.top + canvasRect.top + liveY;
                 const hasCacheBox = metrics.cache && Number.isFinite(metrics.cache.top) && Number.isFinite(metrics.cache.bottom);
                 const rawCacheH = hasCacheBox ? Math.round(metrics.cache.bottom - metrics.cache.top) : 21;
-                const minBarH = opts.matchCardHeight ? 16 : 20;
-                const lineH = Math.max(minBarH, Math.min(26, rawCacheH || 21));
+                const minBarH = opts.matchCardHeight ? 16 : 25;
+                const lineH = Math.max(minBarH, Math.min(opts.matchCardHeight ? 26 : 28, rawCacheH || (opts.matchCardHeight ? 21 : 26)));
                 const centerScreenY = hasCacheBox
                     ? (iframeRect.top + canvasRect.top + ((metrics.cache.top + metrics.cache.bottom) / 2) + (Number.isFinite(metrics.y) ? (liveY - metrics.y) : 0))
                     : lineScreenY;
@@ -9870,7 +9875,9 @@
             if (actionsEl && actionsEl.style.visibility === 'hidden') actionsEl.style.visibility = 'visible';
 
             if (coords) {
-                const hPx = `${coords.lineH || 21}px`;
+                const hPx = `${Math.max(25, coords.lineH || 26)}px`;
+                const isDarkPos = Boolean(this.getTheme && this.getTheme().isDark);
+                const hairC = isDarkPos ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.10)';
                 const borderC = (bar.dataset && bar.dataset.borderColor) ? bar.dataset.borderColor : '#d1d4dc';
                 const actBorderC = (actionsEl && actionsEl.dataset && actionsEl.dataset.borderColor) ? actionsEl.dataset.borderColor : borderC;
                 const barRect = (typeof bar.getBoundingClientRect === 'function') ? bar.getBoundingClientRect() : null;
@@ -9880,7 +9887,7 @@
                     const actRect = (typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
                     const actW = (actRect && actRect.width > 0) ? actRect.width : 48;
                     const dockedTop = Math.max(coords.minTop || 6, Math.round(coords.boxTop));
-                    // Dock actions cleanly 5px left of ss2 card as a closed rounded-4px capsule ([Info][Apply|Edit|Undo])
+                    // Dock actions cleanly 5px left of ss2 card as a unified rounded capsule ([Info][Apply|Edit|Undo])
                     const actLeft = Math.max(coords.minLeft || 6, Math.round(coords.badgeLeft - actW - 5));
                     const infoLeft = Math.max(coords.minLeft || 6, Math.round(actLeft - barW + 1));
                     const setIf = (el, prop, val) => { if (el.style[prop] !== val) el.style[prop] = val; };
@@ -9889,9 +9896,9 @@
                     setIf(actionsEl, 'height', hPx);
                     setIf(actionsEl, 'bottom', 'auto');
                     setIf(actionsEl, 'transform', 'none');
-                    setIf(actionsEl, 'borderRadius', '0px 4px 4px 0px');
+                    setIf(actionsEl, 'borderRadius', '0px 8px 8px 0px');
                     setIf(actionsEl, 'borderRight', `1px solid ${actBorderC}`);
-                    setIf(actionsEl, 'borderLeft', `1px solid ${actBorderC}`);
+                    setIf(actionsEl, 'borderLeft', `1px solid ${hairC}`);
                     setIf(actionsEl, 'flexDirection', 'row-reverse');
 
                     setIf(bar, 'top', `${dockedTop}px`);
@@ -9899,7 +9906,7 @@
                     setIf(bar, 'height', hPx);
                     setIf(bar, 'bottom', 'auto');
                     setIf(bar, 'transform', 'none');
-                    setIf(bar, 'borderRadius', '4px 0px 0px 4px');
+                    setIf(bar, 'borderRadius', '8px 0px 0px 8px');
                     setIf(bar, 'borderRight', 'none');
                     setIf(bar, 'borderLeft', `1px solid ${borderC}`);
                     setIf(bar, 'flexDirection', 'row');
@@ -9913,25 +9920,66 @@
                 if (bar.style.height !== hPx) bar.style.height = hPx;
                 if (bar.style.bottom !== 'auto') bar.style.bottom = 'auto';
                 if (bar.style.transform !== 'none') bar.style.transform = 'none';
-                if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
-                const flexDir = coords.dockSide === 'right' ? 'row-reverse' : 'row';
-                if (bar.style.flexDirection !== flexDir) bar.style.flexDirection = flexDir;
-                bar.style.borderRight = `1px solid ${borderC}`;
-                bar.style.borderLeft = `1px solid ${borderC}`;
-            } else {
-                if (bar.style.top !== 'auto') bar.style.top = 'auto';
-                if (bar.style.bottom !== '52px') bar.style.bottom = '52px';
-                if (bar.style.left !== '50%') bar.style.left = '50%';
-                if (bar.style.transform !== 'translateX(-50%)') bar.style.transform = 'translateX(-50%)';
-                if (bar.style.height !== '24px') bar.style.height = '24px';
-                if (bar.style.borderRadius !== '4px') bar.style.borderRadius = '4px';
-                if (bar.style.flexDirection !== 'row') bar.style.flexDirection = 'row';
                 if (hasActions) {
+                    const actLeft = Math.round(coords.left + barW - 1);
+                    bar.style.borderRadius = '8px 0px 0px 8px';
+                    bar.style.borderRight = 'none';
+                    bar.style.borderLeft = `1px solid ${borderC}`;
+                    bar.style.flexDirection = 'row';
+                    actionsEl.style.top = topPx;
+                    actionsEl.style.left = `${actLeft}px`;
+                    actionsEl.style.height = hPx;
+                    actionsEl.style.bottom = 'auto';
+                    actionsEl.style.transform = 'none';
+                    actionsEl.style.borderRadius = '0px 8px 8px 0px';
+                    actionsEl.style.borderRight = `1px solid ${actBorderC}`;
+                    actionsEl.style.borderLeft = `1px solid ${hairC}`;
+                    actionsEl.style.flexDirection = 'row-reverse';
+                } else {
+                    if (bar.style.borderRadius !== '8px') bar.style.borderRadius = '8px';
+                    const flexDir = coords.dockSide === 'right' ? 'row-reverse' : 'row';
+                    if (bar.style.flexDirection !== flexDir) bar.style.flexDirection = flexDir;
+                    bar.style.borderRight = `1px solid ${borderC}`;
+                    bar.style.borderLeft = `1px solid ${borderC}`;
+                }
+            } else {
+                const isDarkFb = Boolean(this.getTheme && this.getTheme().isDark);
+                const hairCFb = isDarkFb ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.10)';
+                const borderCFb = (bar.dataset && bar.dataset.borderColor) ? bar.dataset.borderColor : '#d1d4dc';
+                const actBorderCFb = (actionsEl && actionsEl.dataset && actionsEl.dataset.borderColor) ? actionsEl.dataset.borderColor : borderCFb;
+                const barRect = (typeof bar.getBoundingClientRect === 'function') ? bar.getBoundingClientRect() : null;
+                const barW = (barRect && barRect.width > 0) ? barRect.width : 170;
+                if (hasActions) {
+                    const actRect = (typeof actionsEl.getBoundingClientRect === 'function') ? actionsEl.getBoundingClientRect() : null;
+                    const actW = (actRect && actRect.width > 0) ? actRect.width : 80;
+                    const totalW = barW + actW;
+                    const startLeft = Math.max(8, Math.round(((window.innerWidth || 1200) - totalW) / 2));
+                    bar.style.top = 'auto';
+                    bar.style.bottom = '52px';
+                    bar.style.left = `${startLeft}px`;
+                    bar.style.transform = 'none';
+                    bar.style.height = '26px';
+                    bar.style.borderRadius = '8px 0px 0px 8px';
+                    bar.style.borderRight = 'none';
+                    bar.style.borderLeft = `1px solid ${borderCFb}`;
+                    bar.style.flexDirection = 'row';
                     actionsEl.style.top = 'auto';
                     actionsEl.style.bottom = '52px';
-                    actionsEl.style.left = 'calc(50% + 140px)';
-                    actionsEl.style.height = '24px';
-                    actionsEl.style.borderRadius = '4px';
+                    actionsEl.style.left = `${Math.round(startLeft + barW - 1)}px`;
+                    actionsEl.style.transform = 'none';
+                    actionsEl.style.height = '26px';
+                    actionsEl.style.borderRadius = '0px 8px 8px 0px';
+                    actionsEl.style.borderRight = `1px solid ${actBorderCFb}`;
+                    actionsEl.style.borderLeft = `1px solid ${hairCFb}`;
+                    actionsEl.style.flexDirection = 'row-reverse';
+                } else {
+                    if (bar.style.top !== 'auto') bar.style.top = 'auto';
+                    if (bar.style.bottom !== '52px') bar.style.bottom = '52px';
+                    if (bar.style.left !== '50%') bar.style.left = '50%';
+                    if (bar.style.transform !== 'translateX(-50%)') bar.style.transform = 'translateX(-50%)';
+                    if (bar.style.height !== '26px') bar.style.height = '26px';
+                    if (bar.style.borderRadius !== '8px') bar.style.borderRadius = '8px';
+                    if (bar.style.flexDirection !== 'row') bar.style.flexDirection = 'row';
                 }
             }
         }
@@ -10022,12 +10070,13 @@
             }
             if (actionsEl.dataset) actionsEl.dataset.borderColor = activeBorderColor;
             const bgColor = isMktConfirm
-                ? (isDark ? '#2b1e08' : '#fffbeb')
-                : (isDark ? '#1e222d' : '#ffffff');
+                ? (isDark ? 'rgba(43,30,8,0.96)' : 'rgba(255,251,235,0.97)')
+                : (isDark ? 'rgba(30,34,45,0.96)' : 'rgba(255,255,255,0.97)');
             const textColor = isDark ? '#d1d4dc' : '#131722';
             const mutedColor = isDark ? '#787b86' : '#6a6d78';
-            const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.12)';
-            const barHeight = (isDynActive && (pending.mode === 'confirm' || pending.mode === 'edit') && !isSending && !isDone) ? 24 : 21;
+            const dividerColor = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(19,23,34,0.10)';
+            const outerBorderColor = this._hexWithAlpha(activeBorderColor, isMktConfirm ? 0.85 : (isDark ? 0.70 : 0.48));
+            const barHeight = 26;
 
             const baseCss = `
                 position: fixed;
@@ -10040,8 +10089,9 @@
                 height: ${barHeight}px;
                 padding: 0;
                 background: ${bgColor};
-                border: 1px solid ${activeBorderColor};
-                box-shadow: ${isMktConfirm ? `0 0 0 1px ${activeBorderColor}, 0 2px 10px rgba(217,119,6,0.35)` : (isDark ? '0 2px 8px rgba(0,0,0,0.36)' : '0 2px 6px rgba(19,23,34,0.10)')};
+                backdrop-filter: blur(8px);
+                border: 1px solid ${outerBorderColor};
+                box-shadow: ${isMktConfirm ? `0 0 0 1px ${activeBorderColor}, 0 4px 14px rgba(217,119,6,0.28)` : (isDark ? '0 4px 14px rgba(0,0,0,0.42)' : '0 4px 14px rgba(19,23,34,0.10)')};
                 color: ${textColor};
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif;
                 font-size: 11px;
@@ -10051,37 +10101,44 @@
                 box-sizing: border-box;
                 overflow: hidden;
             `;
-            bar.style.cssText = `${baseCss} border-radius: 4px 0 0 4px;`;
+            bar.style.cssText = `${baseCss} border-radius: 8px 0 0 8px; padding: 0 5px 0 6px; gap: 4px;`;
             bar.style.display = 'inline-flex';
-            actionsEl.style.cssText = `${baseCss} border-radius: 0 4px 4px 0;`;
+            actionsEl.style.cssText = `${baseCss} border-radius: 0 8px 8px 0;`;
             actionsEl.style.display = 'inline-flex';
 
-            const iconCheckSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-            const iconTrashSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
-            const iconUndoSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>`;
+            const iconCheckSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+            const iconTrashSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
+            const iconUndoSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>`;
             const iconEditSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
             const iconRetrySvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+            const iconStealthSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+            const pillInStyle = (col, wPx, bg = null) => `width:${wPx}px;height:19px;border:1px solid ${this._hexWithAlpha(col, 0.45)};border-radius:5px;padding:0 5px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${bg || (isDark ? 'rgba(19,23,34,0.78)' : '#f8fafc')};color:${textColor};box-sizing:border-box;`;
+            const seedChipStyle = (hasVal, col) => `height:19px;padding:0 5px;border:1px solid ${hasVal ? 'transparent' : this._hexWithAlpha(col, 0.45)};border-radius:5px;background:${hasVal ? 'transparent' : this._hexWithAlpha(col, 0.12)};color:${col};font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;white-space:nowrap;`;
+            const stealthBtnStyle = (on, extra = '') => `height:19px;padding:0 5px;border:1px solid ${on ? 'rgba(13,148,136,0.55)' : dividerColor};border-radius:5px;background:${on ? 'rgba(13,148,136,0.16)' : (isDark ? 'rgba(255,255,255,0.04)' : 'rgba(19,23,34,0.03)')};color:${on ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:3px;opacity:${on ? '1' : '0.58'};${extra}`;
 
+            const rawTicketStr = String(pending.ticket || '');
+            const shortTicketStr = rawTicketStr.length > 4 ? rawTicketStr.slice(-4) : rawTicketStr;
+            const grpTheme = rawTicketStr && pending.ticket !== '__DRAFT__' ? this._getOrderGroupTheme(pending.ticket) : null;
+            const dotCol = (grpTheme && grpTheme.accent) ? grpTheme.accent : badgeColor;
             const ticketTag = pending.ticket === '__DRAFT__'
                 ? `<span style="color:${badgeColor};font-weight:800;font-size:10px;letter-spacing:0.3px;">DRAFT</span>`
-                : (pending.ticket ? `<span style="color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:600;font-size:10.5px;">#${pending.ticket}</span>` : '');
+                : (shortTicketStr ? `<span title="Order #${rawTicketStr}" style="display:inline-flex;align-items:center;gap:4px;color:${mutedColor};font-variant-numeric:tabular-nums;font-weight:700;font-size:10.5px;"><span style="width:6px;height:6px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>#${shortTicketStr}</span>` : '');
 
             const compactPriceHtml = () => {
                 if (isClosePos || isCancelOrder || isEditBoth) return '';
                 if (pending.nextPrice === 0) {
-                    // Native pill already shows "SL Remove?" / "TP Remove?"; only show Order ID here
-                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;">${ticketTag}</span>`;
+                    return `<span style="padding:0 3px;display:inline-flex;align-items:center;">${ticketTag}</span>`;
                 }
                 const rrInfo = this._computeRRGuideTargets(curPos, pending.data, pending.field, pending.nextPrice);
                 const targetKind = pending.isTpEdit ? 'TP' : 'SL';
-                const rrTintBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(19,23,34,0.05)';
+                const rrTintBg = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.04)';
                 const rrBadge = (rrInfo && Number.isFinite(rrInfo.liveRatio) && rrInfo.liveRatio > 0)
-                    ? `<span style="color:${mutedColor};">&middot;</span><button id="tv-target-confirm-rr" type="button" title="Click to type custom ${targetKind} risk-reward multiple" style="color:${badgeColor};font-weight:700;font-size:10.5px;font-variant-numeric:tabular-nums;cursor:pointer;padding:0 4px;height:15px;display:inline-flex;align-items:center;border:1px solid ${dividerColor};border-radius:2px;background:${rrTintBg};user-select:none;-webkit-user-select:none;line-height:1;outline:none;">${rrInfo.liveRatio.toFixed(1)}x</button>`
+                    ? `<button id="tv-target-confirm-rr" type="button" title="Click to type custom ${targetKind} risk-reward multiple" style="color:${badgeColor};font-weight:800;font-size:10px;font-variant-numeric:tabular-nums;cursor:pointer;padding:0 5px;height:18px;display:inline-flex;align-items:center;border:1px solid ${dividerColor};border-radius:5px;background:${rrTintBg};user-select:none;-webkit-user-select:none;line-height:1;outline:none;">${rrInfo.liveRatio.toFixed(1)}x</button>`
                     : '';
                 if (pending.prevPrice > 0) {
-                    return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> &rarr; <span style="color:${badgeColor};">${nextStr}</span></span>${rrBadge}</span>`;
+                    return `<span style="padding:0 2px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:600;">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span><span style="color:${mutedColor};">${prevStr}</span> <span style="color:${mutedColor};">&rarr;</span> <strong style="color:${badgeColor};">${nextStr}</strong></span>${rrBadge}</span>`;
                 }
-                return `<span style="padding:0 7px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span>${rrBadge}</span>`;
+                return `<span style="padding:0 2px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums;font-weight:700;color:${badgeColor};">${ticketTag}<span style="color:${mutedColor};">&middot;</span><span>${nextStr}</span>${rrBadge}</span>`;
             };
 
             const targetKindLabel = isEditBoth ? 'SL / TP' : (pending.isTpEdit ? 'TP' : 'SL');
@@ -10091,7 +10148,7 @@
                 : '';
             const renderActionPair = ({ confirmBg, confirmSvg, confirmHtml = null, confirmTitle, undoTitle, showEdit = false, editTitle = `Edit exact ${targetKindLabel} price`, extraActionHtml = '' }) => {
                 const editBtnHtml = showEdit
-                    ? `<button id="tv-target-confirm-edit" type="button" title="${editTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>`
+                    ? `<button id="tv-target-confirm-edit" type="button" title="${editTitle}" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 7px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconEditSvg}</button>`
                     : '';
                 const effBg = isErr ? '#f23645' : confirmBg;
                 const effTitle = isErr ? `Retry with current values (${errTitleSafe})` : confirmTitle;
@@ -10100,12 +10157,12 @@
                     : (confirmHtml || confirmSvg);
                 const isSyncLinkBar = Boolean(pending.stagedLinkMeta && (pending.stagedLinkMeta.isSyncUpdate || pending.stagedLinkMeta.isExitPrompt));
                 const rejectLinkBtnHtml = isSyncLinkBar
-                    ? `<button id="tv-target-confirm-reject-unlink" type="button" title="Reject incoming change &amp; unlink this order (stays independent)" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 7px;background:rgba(242,54,69,0.14);color:#f23645;font-size:10px;font-weight:800;display:inline-flex;align-items:center;">Reject &amp; Unlink</button>`
+                    ? `<button id="tv-target-confirm-reject-unlink" type="button" title="Reject incoming change &amp; unlink this order (stays independent)" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 8px;background:rgba(242,54,69,0.14);color:#f23645;font-size:10px;font-weight:800;display:inline-flex;align-items:center;">Reject &amp; Unlink</button>`
                     : '';
                 actionsEl.innerHTML = `
-                    <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 6px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
+                    <button id="tv-target-confirm-cancel" type="button" title="${undoTitle}" style="cursor:pointer;border:none;border-left:1px solid ${dividerColor};height:100%;padding:0 7px;background:transparent;color:${mutedColor};display:inline-flex;align-items:center;justify-content:center;">${iconUndoSvg}</button>
                     ${rejectLinkBtnHtml}${editBtnHtml}${extraActionHtml}
-                    <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 7px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
+                    <button id="tv-target-confirm-apply" type="button" title="${effTitle}" style="cursor:pointer;border:none;height:100%;padding:0 9px;background:${effBg};color:#fff;display:inline-flex;align-items:center;justify-content:center;">${effContent}</button>
                 `;
                 const btnRejectUnlink = actionsEl.querySelector('#tv-target-confirm-reject-unlink');
                 if (btnRejectUnlink) {
@@ -10161,16 +10218,16 @@
                 const hideTpOn = Boolean(pending.hideTp);
                 const hideSlOn = Boolean(pending.hideSl);
                 const errHint = pending.statusText ? `<span style="color:#f23645;font-size:10.5px;font-weight:600;padding-left:4px;">${pending.statusText}</span>` : '';
-                const qtyNoteHtml = pending.stagedQtyNote ? `<span style="padding:0 5px;height:15px;display:inline-flex;align-items:center;border-radius:2px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.16)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;margin-right:4px;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : '';
+                const qtyNoteHtml = pending.stagedQtyNote ? `<span style="padding:0 5px;height:18px;display:inline-flex;align-items:center;border-radius:5px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.18)' : 'rgba(59,130,246,0.14)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : '';
                 bar.innerHTML = `
-                    <span style="padding:0 4px 0 6px;">${ticketTag}</span>
-                    <button id="tv-prot-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="height:15px;padding:0 4px;margin-right:2px;border:1px solid ${tpInit ? 'transparent' : 'rgba(8,153,129,0.55)'};border-radius:2px;background:${tpInit ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${tpInit ? 'TP' : '+TP'}</button>
-                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:66px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-prot-inline-hide-tp" type="button" title="${hideTpOn ? '🥷 Stealth ON: TP hidden from broker until arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideTpOn ? '1' : '0.38'};filter:${hideTpOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <button id="tv-prot-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="height:15px;padding:0 4px;margin:0 2px 0 5px;border:1px solid ${slInit ? 'transparent' : 'rgba(242,54,69,0.55)'};border-radius:2px;background:${slInit ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${slInit ? 'SL' : '+SL'}</button>
-                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:66px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-prot-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden from broker until arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:5px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL (on chart + inline panel)" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
+                    ${ticketTag}
+                    <button id="tv-prot-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL (on chart + inline panel)" style="height:19px;padding:0 6px;border:1px solid rgba(139,92,246,0.45);border-radius:5px;background:${isDark ? 'rgba(139,92,246,0.20)' : 'rgba(139,92,246,0.10)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;">Dyn SL</button>
+                    <button id="tv-prot-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="${seedChipStyle(tpInit, '#089981')}">${tpInit ? 'TP' : '+TP'}</button>
+                    <input id="tv-prot-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="${pillInStyle('#089981', 66)}" />
+                    <button id="tv-prot-inline-hide-tp" type="button" title="${hideTpOn ? 'Stealth ON: TP hidden from broker until arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="${stealthBtnStyle(hideTpOn)}">${iconStealthSvg}</button>
+                    <button id="tv-prot-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="${seedChipStyle(slInit, '#f23645')}">${slInit ? 'SL' : '+SL'}</button>
+                    <input id="tv-prot-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="${pillInStyle('#f23645', 66)}" />
+                    <button id="tv-prot-inline-hide-sl" type="button" title="${hideSlOn ? 'Stealth ON: SL hidden from broker until arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="${stealthBtnStyle(hideSlOn)}">${iconStealthSvg}</button>
                     ${qtyNoteHtml}${errHint}
                 `;
                 renderActionPair({
@@ -10324,34 +10381,31 @@
                     ? window.TVDraftOrderModes.buildDraftModeBarHtml({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor })
                     : '';
                 const draftFlipBtnHtml = isDraftMode
-                    ? `<button id="tv-pend-draft-flip" type="button" title="Click to switch BUY / SELL" style="height:15px;padding:0 5px;margin:0 4px;border:none;border-radius:2px;background:${dv.sideCol};color:#fff;font-size:9.5px;font-weight:800;cursor:pointer;">DRAFT ${isDraftBuy ? 'BUY' : 'SELL'} ⇄</button>${draftModeBadge}`
-                    : `<span style="padding:0 4px 0 6px;">${ticketTag}</span>`;
+                    ? `${draftModeBadge}<button id="tv-pend-draft-flip" type="button" title="Click to switch BUY / SELL" style="height:19px;padding:0 6px;border:none;border-radius:5px;background:${dv.sideCol};color:#fff;font-size:9.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;white-space:nowrap;">${isDraftBuy ? 'BUY' : 'SELL'} ⇄</button>`
+                    : `${ticketTag}`;
                 const pxBorderCol = draftIsMkt ? '#d97706' : (draftIsLastClose ? '#0ea5e9' : '#2962ff');
                 const pxBgCol = dv.pxBgCol;
                 const pxLblTxt = dv.pxLblTxt;
                 const confirmDraftHtml = isDraftMode
                     ? (dv.isDiscount
-                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">🕯 ⚡ ${isDraftBuy ? 'BUY' : 'SELL'} DISC ${iconCheckSvg}</span>`
+                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;letter-spacing:0.2px;white-space:nowrap;">${isDraftBuy ? 'BUY' : 'SELL'} DISC${iconCheckSvg}</span>`
                         : (draftIsMkt
-                            ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${isDraftBuy ? 'BUY' : 'SELL'} MKT ${iconCheckSvg}</span>`
-                            : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">${draftIsLastClose ? '🕯 ' : ''}PLACE ${draftInfo.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`))
+                            ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;letter-spacing:0.2px;white-space:nowrap;">${isDraftBuy ? 'BUY' : 'SELL'} MKT${iconCheckSvg}</span>`
+                            : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">PLACE ${draftInfo.isStop ? 'STOP' : 'LIMIT'}${iconCheckSvg}</span>`))
                     : null;
                 bar.innerHTML = `
                     ${draftFlipBtnHtml}
-                    <span style="padding-right:2px;font-size:10px;font-weight:700;color:${mutedColor};">Qty</span>
-                    <button id="tv-pend-inline-lot-dec" type="button" title="Decrease volume (-${volSpec.lot_step})" style="width:14px;height:15px;border:1px solid ${dividerColor};border-radius:2px 0 0 2px;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">&minus;</button>
-                    <input id="tv-pend-inline-lots" type="number" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" inputmode="decimal" value="${lotsInit}" style="width:44px;height:15px;border-top:1px solid #2962ff;border-bottom:1px solid #2962ff;border-left:none;border-right:none;border-radius:0;padding:0 3px;font-size:11px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-pend-inline-lot-inc" type="button" title="Increase volume (+${volSpec.lot_step})" style="width:14px;height:15px;margin-right:5px;border:1px solid ${dividerColor};border-radius:0 2px 2px 0;background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">+</button>
-                    <span id="tv-pend-inline-px-lbl" style="padding-right:2px;font-size:10px;font-weight:700;color:${pxBorderCol};">${isDraftMode ? pxLblTxt : 'Px'}</span>
-                    <input id="tv-pend-inline-price" type="number" step="any" inputmode="decimal" value="${pxInit}" placeholder="Entry" style="width:64px;height:15px;margin-right:5px;border:1px solid ${pxBorderCol};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${pxBgCol};color:${textColor};" />
-                    <button id="tv-pend-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or re-drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="height:15px;padding:0 4px;margin-right:2px;border:1px solid ${tpInit ? 'transparent' : 'rgba(8,153,129,0.55)'};border-radius:2px;background:${tpInit ? 'transparent' : 'rgba(8,153,129,0.14)'};color:#089981;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${tpInit ? 'TP' : '+TP'}</button>
-                    <input id="tv-pend-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="width:62px;height:15px;border:1px solid #089981;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-pend-inline-hide-tp" type="button" title="${hideTpOn ? '🥷 Stealth ON: TP hidden until fill/arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-left:2px;border:1px solid ${hideTpOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideTpOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideTpOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideTpOn ? '1' : '0.38'};filter:${hideTpOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <button id="tv-pend-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or re-drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="height:15px;padding:0 4px;margin:0 2px 0 5px;border:1px solid ${slInit ? 'transparent' : 'rgba(242,54,69,0.55)'};border-radius:2px;background:${slInit ? 'transparent' : 'rgba(242,54,69,0.14)'};color:#f23645;font-size:10px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;">${slInit ? 'SL' : '+SL'}</button>
-                    <input id="tv-pend-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="width:62px;height:15px;margin-right:2px;border:1px solid #f23645;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
-                    <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? '🥷 Stealth ON: SL hidden until fill/arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="height:15px;padding:0 4px;margin-right:4px;border:1px solid ${hideSlOn ? '#0d9488' : dividerColor};border-radius:2px;background:${hideSlOn ? 'rgba(13,148,136,0.28)' : 'transparent'};color:${hideSlOn ? '#0d9488' : mutedColor};font-size:9.5px;font-weight:700;cursor:pointer;opacity:${hideSlOn ? '1' : '0.38'};filter:${hideSlOn ? 'none' : 'grayscale(1)'};">🥷</button>
-                    <button id="tv-pend-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL for this pending order (arms on fill)" style="height:15px;padding:0 5px;margin-right:5px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? 'rgba(139,92,246,0.22)' : 'rgba(139,92,246,0.12)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;">Dyn SL</button>
-                    ${pending.stagedQtyNote ? `<span style="padding:0 5px;height:15px;display:inline-flex;align-items:center;border-radius:2px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.16)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;margin-right:4px;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : ''}
+                    <button id="tv-pend-inline-dyn" type="button" title="Configure Dynamic Candle-Close SL for this pending order (arms on fill)" style="height:19px;padding:0 6px;border:1px solid rgba(139,92,246,0.45);border-radius:5px;background:${isDark ? 'rgba(139,92,246,0.20)' : 'rgba(139,92,246,0.10)'};color:#8b5cf6;font-size:10px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;">Dyn SL</button>
+                    <span id="tv-pend-inline-px-lbl" style="font-size:10px;font-weight:700;color:${pxBorderCol};">${isDraftMode ? pxLblTxt : 'Px'}</span>
+                    <input id="tv-pend-inline-price" type="number" step="any" inputmode="decimal" value="${pxInit}" placeholder="Entry" style="${pillInStyle(pxBorderCol, 66, pxBgCol)}" />
+                    <button id="tv-pend-inline-sl-seed" type="button" title="${slInit ? 'Focus SL or re-drop line' : 'Click to drop draggable SL line on chart (no typing)'}" style="${seedChipStyle(slInit, '#f23645')}">${slInit ? 'SL' : '+SL'}</button>
+                    <input id="tv-pend-inline-sl" type="number" step="any" inputmode="decimal" value="${slInit}" placeholder="None" style="${pillInStyle('#f23645', 62)}" />
+                    <button id="tv-pend-inline-hide-sl" type="button" title="${hideSlOn ? 'Stealth ON: SL hidden until fill/arm zone' : 'Stealth OFF: SL visible on MT5 broker'}" style="${stealthBtnStyle(hideSlOn)}">${iconStealthSvg}</button>
+                    <button id="tv-pend-inline-tp-seed" type="button" title="${tpInit ? 'Focus TP or re-drop line' : 'Click to drop draggable TP line on chart (no typing)'}" style="${seedChipStyle(tpInit, '#089981')}">${tpInit ? 'TP' : '+TP'}</button>
+                    <input id="tv-pend-inline-tp" type="number" step="any" inputmode="decimal" value="${tpInit}" placeholder="None" style="${pillInStyle('#089981', 62)}" />
+                    <button id="tv-pend-inline-hide-tp" type="button" title="${hideTpOn ? 'Stealth ON: TP hidden until fill/arm zone' : 'Stealth OFF: TP visible on MT5 broker'}" style="${stealthBtnStyle(hideTpOn)}">${iconStealthSvg}</button>
+                    <span id="tv-pend-inline-qty-group" style="display:inline-flex;align-items:center;gap:3px;"><span style="font-size:10px;font-weight:700;color:${mutedColor};">Qty</span><span style="display:inline-flex;align-items:center;height:19px;border:1px solid rgba(41,98,255,0.45);border-radius:5px;overflow:hidden;background:${isDark ? 'rgba(19,23,34,0.78)' : '#f8fafc'};"><button id="tv-pend-inline-lot-dec" type="button" title="Decrease volume (-${volSpec.lot_step})" style="width:16px;height:100%;border:none;border-right:1px solid ${dividerColor};background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">&minus;</button><input id="tv-pend-inline-lots" type="number" min="${volSpec.min_lot}" max="${volSpec.max_lot}" step="${volSpec.lot_step}" inputmode="decimal" value="${lotsInit}" style="width:42px;height:100%;border:none;padding:0 2px;font-size:11px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;outline:none;background:transparent;color:${textColor};" /><button id="tv-pend-inline-lot-inc" type="button" title="Increase volume (+${volSpec.lot_step})" style="width:16px;height:100%;border:none;border-left:1px solid ${dividerColor};background:transparent;color:${mutedColor};font-weight:700;font-size:11px;line-height:1;padding:0;cursor:pointer;">+</button></span></span>
+                    ${pending.stagedQtyNote ? `<span style="padding:0 5px;height:18px;display:inline-flex;align-items:center;border-radius:5px;background:${pending.stagedQtyNote.includes('⚠') ? 'rgba(245,158,11,0.18)' : 'rgba(59,130,246,0.14)'};color:${pending.stagedQtyNote.includes('⚠') ? '#f59e0b' : '#60a5fa'};font-size:9.5px;font-weight:800;white-space:nowrap;">${String(pending.stagedQtyNote).replace(/</g, '&lt;')}</span>` : ''}
                     ${errHint}
                 `;
                 renderActionPair({
@@ -10720,21 +10774,21 @@
                     ['specific_price:initial_entry', `Px: Entry${fmtOptPx(entryPreview)}`],
                     ['specific_price:custom', 'Px: Custom']
                 ].map(([v, lbl]) => `<option value="${v}"${v === exitVal ? ' selected' : ''}>${lbl}</option>`).join('');
-                const wickBtnHtml = `<button id="tv-dyn-wick-toggle" type="button" title="${wickTrailOn ? 'Follow Wick ON: shifts trigger to closed candle low/high if wicked without closing beyond' : 'Follow Wick OFF: trigger stays fixed'}" style="cursor:pointer;height:16px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${wickTrailOn ? '#8b5cf6' : dividerColor};background:${wickTrailOn ? 'rgba(139,92,246,0.22)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${wickTrailOn ? '#8b5cf6' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">Wick</button>`;
-                const selStyle = `height:16px;border:1px solid ${dividerColor};border-radius:2px;background:${isDark ? '#131722' : '#f8fafc'};color:${textColor};font-size:10px;font-weight:600;padding:0 2px;margin-right:4px;outline:none;`;
-                const inStyle = `width:58px;height:16px;border:1px solid #8b5cf6;border-radius:2px;background:${isDark ? '#131722' : '#fff'};color:${textColor};font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;padding:0 3px;margin-right:4px;outline:none;`;
+                const wickBtnHtml = `<button id="tv-dyn-wick-toggle" type="button" title="${wickTrailOn ? 'Follow Wick ON: shifts trigger to closed candle low/high if wicked without closing beyond' : 'Follow Wick OFF: trigger stays fixed'}" style="cursor:pointer;height:19px;padding:0 6px;border-radius:5px;border:1px solid ${wickTrailOn ? 'rgba(139,92,246,0.55)' : dividerColor};background:${wickTrailOn ? 'rgba(139,92,246,0.18)' : (isDark ? 'rgba(255,255,255,0.05)' : 'rgba(19,23,34,0.04)')};color:${wickTrailOn ? '#8b5cf6' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">Wick</button>`;
+                const selStyle = `height:19px;border:1px solid ${dividerColor};border-radius:5px;background:${isDark ? 'rgba(19,23,34,0.78)' : '#f8fafc'};color:${textColor};font-size:10px;font-weight:600;padding:0 3px;outline:none;`;
+                const inStyle = `${pillInStyle('#8b5cf6', 58)}`;
                 const customExitHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'custom')
                     ? `<input id="tv-dyn-exit-input" type="number" step="any" inputmode="decimal" value="${pending.dynExitPrice > 0 ? pending.dynExitPrice.toFixed(pending.decimals) : ''}" placeholder="Exit Px" title="Target exit price after candle closes" style="${inStyle}" />`
                     : '';
                 const dynamicExitHintHtml = (pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'last_candle_close')
-                    ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
+                    ? `<span title="Projected Next TP cannot be plotted until the breach candle closes — it will become that candle's close price" style="color:#0d9488;font-size:10px;font-weight:700;padding:0 5px;height:18px;display:inline-flex;align-items:center;border-radius:5px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Close</span>`
                     : ((pending.dynExitMode === 'specific_price' && pending.dynExitPreset === 'final_trigger' && wickTrailOn)
-                        ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;margin-right:4px;padding:1px 4px;border-radius:2px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
+                        ? `<span title="Final Trigger cannot be known ahead of time while Follow Wick is ON — it becomes the last ratcheted trigger price when a candle closes beyond it" style="color:#0d9488;font-size:10px;font-weight:700;padding:0 5px;height:18px;display:inline-flex;align-items:center;border-radius:5px;background:${isDark ? 'rgba(13,148,136,0.16)' : 'rgba(13,148,136,0.10)'};">TP:@Final</span>`
                         : '');
-                const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;margin-right:2px;">Safe:</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${inStyle}border-color:#f23645;" />`;
+                const hardSlReqHtml = `<span title="Backup Safety Hard MT5 SL active in ALL modes (1x default; drag red line or type to custom-lock)" style="color:#f23645;font-size:10px;font-weight:700;">Safe</span><input id="tv-dyn-hardsl-input" type="number" step="any" inputmode="decimal" value="${pending.dynHardSl > 0 ? Number(pending.dynHardSl).toFixed(pending.decimals) : ''}" placeholder="Safe SL" title="Safety Hard MT5 SL (1x default; custom value locks for this order until SL is cancelled)" style="${pillInStyle('#f23645', 58)}" />`;
                 const dynStealthOn = Boolean(pending.dynStealth);
-                const dynStealthBtnHtml = `<button id="tv-dyn-stealth-toggle" type="button" title="${dynStealthOn ? 'Stealth ON: Hide Safety SL & Exit TP from MT5 until arm zone' : 'Stealth OFF: Visible on MT5 broker'}" style="cursor:pointer;height:16px;padding:0 5px;margin-right:4px;border-radius:2px;border:1px solid ${dynStealthOn ? '#0d9488' : dividerColor};background:${dynStealthOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${dynStealthOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">🥷</button>`;
-                const dynErrHtml = (includeErr && pending.statusText) ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
+                const dynStealthBtnHtml = `<button id="tv-dyn-stealth-toggle" type="button" title="${dynStealthOn ? 'Stealth ON: Hide Safety SL & Exit TP from MT5 until arm zone' : 'Stealth OFF: Visible on MT5 broker'}" style="${stealthBtnStyle(dynStealthOn)}">${iconStealthSvg}</button>`;
+                const dynErrHtml = (includeErr && pending.statusText) ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10px;font-weight:700;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
                 return `<select id="tv-dyn-tf-select" title="Candle close timeframe" style="${selStyle}">${tfOpts}</select>${wickBtnHtml}<select id="tv-dyn-exit-select" title="Action once candle closes beyond SL" style="${selStyle}">${exitOpts}</select>${customExitHtml}${dynamicExitHintHtml}${hardSlReqHtml}${dynStealthBtnHtml}${dynErrHtml}`;
             };
 
@@ -10823,13 +10877,13 @@
             };
 
             const slModeChipHtml = (isSlToggleable && (pending.mode === 'edit' || pending.nextPrice > 0))
-                ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
+                ? `<button id="tv-sl-mode-toggle" type="button" title="${isDynActive ? 'Switch back to Hard MT5 SL' : 'Switch to Dynamic Candle-Close SL'}" style="cursor:pointer;padding:0 6px;height:19px;border-radius:5px;border:1px solid ${isDynActive ? '#8b5cf6' : dividerColor};background:${isDynActive ? '#8b5cf6' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.04)')};color:${isDynActive ? '#fff' : textColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isDynActive ? 'Dyn' : 'Hard'}</button>`
                 : '';
 
             const isStealthEligible = Boolean(!isClosePos && !isCancelOrder && !isEditBoth && !isDynActive && !isDynLineEdit && (pending.mode === 'edit' || pending.nextPrice > 0) && (pending.actionType === 'modify_target' || isPendTargetEdit));
             const isHideLegOn = Boolean(pending.hideTarget);
             const stealthChipHtml = isStealthEligible
-                ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="cursor:pointer;margin-right:5px;padding:0 5px;height:15px;border-radius:2px;border:1px solid ${isHideLegOn ? '#0d9488' : dividerColor};background:${isHideLegOn ? 'rgba(13,148,136,0.22)' : (isDark ? 'rgba(255,255,255,0.07)' : 'rgba(19,23,34,0.05)')};color:${isHideLegOn ? '#0d9488' : mutedColor};font-size:10px;font-weight:700;display:inline-flex;align-items:center;gap:2px;">${isHideLegOn ? '🥷 Hide' : 'MT5'}</button>`
+                ? `<button id="tv-stealth-leg-toggle" type="button" title="${isHideLegOn ? 'Stealth ON: Hidden from MT5 until price enters arm zone' : 'Stealth OFF: Sent directly to MT5 broker'}" style="${stealthBtnStyle(isHideLegOn)}">${iconStealthSvg}<span>${isHideLegOn ? 'Hide' : 'MT5'}</span></button>`
                 : '';
 
             const bindLegModeAndStealth = (editPriceInp = null) => {
@@ -10890,13 +10944,13 @@
                     ? Number(rrInfo.liveRatio.toFixed(2)).toString()
                     : '';
                 const rrInputHtml = rrInfo
-                    ? `<span style="display:inline-flex;align-items:center;gap:2px;margin-right:4px;font-size:10.5px;font-weight:700;color:${badgeColor};"><span style="color:${mutedColor};">x</span><input id="tv-target-rr-input" type="number" step="0.1" min="0.01" inputmode="decimal" value="${initRrVal}" placeholder="R:R" title="Set target by risk-reward multiple (e.g. 1.5, 2, 3)" style="width:44px;height:15px;border:1px solid ${badgeColor};border-radius:2px;padding:0 3px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" /></span>`
+                    ? `<span style="display:inline-flex;align-items:center;gap:2px;font-size:10.5px;font-weight:700;color:${badgeColor};"><span style="color:${mutedColor};">x</span><input id="tv-target-rr-input" type="number" step="0.1" min="0.01" inputmode="decimal" value="${initRrVal}" placeholder="R:R" title="Set target by risk-reward multiple (e.g. 1.5, 2, 3)" style="${pillInStyle(badgeColor, 44)}" /></span>`
                     : '';
                 const dynEditControlsHtml = isDynActive ? buildDynControlsHtml(false) : '';
-                const errHint = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10.5px;font-weight:600;padding-right:5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
+                const errHint = pending.statusText ? `<span title="${errTitleSafe}" style="color:#f23645;font-size:10.5px;font-weight:600;max-width:220px;overflow:hidden;text-overflow:ellipsis;">! ${pending.statusText}</span>` : '';
                 bar.innerHTML = `
-                    <span style="padding-left:6px;">${ticketTag}</span>
-                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="${isDynActive ? 'Trigger px' : '0 = clear'}" style="width:74px;height:15px;margin:0 4px;border:1px solid ${badgeColor};border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;outline:none;background:${isDark ? '#131722' : '#fff'};color:${textColor};" />
+                    ${ticketTag}
+                    <input id="tv-target-price-input" type="number" step="any" inputmode="decimal" value="${initVal}" placeholder="${isDynActive ? 'Trigger px' : '0 = clear'}" style="${pillInStyle(badgeColor, 76)}" />
                     ${rrInputHtml}
                     ${stealthChipHtml}
                     ${!isDynActive ? slModeChipHtml : ''}
@@ -11137,7 +11191,7 @@
             const curDynRuleVal = this._getDynamicSlRuleForPos(curPos);
             const hasCounterpartSl = Boolean((isRemovingDynSl && curHardSlVal > 0) || (isRemovingHardSl && curDynRuleVal));
             const removeBothChipHtml = (hasCounterpartSl && pending.mode === 'confirm' && !isSending && !isDone && !isErr)
-                ? `<button id="tv-remove-both-sl-btn" type="button" title="${isRemovingDynSl ? 'Remove both Dynamic SL and Hard MT5 SL' : 'Remove both Hard MT5 SL and Dynamic SL'}" style="cursor:pointer;margin-right:5px;padding:0 6px;height:15px;border-radius:2px;border:1px solid #f23645;background:${isDark ? 'rgba(242,54,69,0.16)' : 'rgba(242,54,69,0.09)'};color:#f23645;font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isRemovingDynSl ? '+ Hard SL' : '+ Dyn SL'}</button>`
+                ? `<button id="tv-remove-both-sl-btn" type="button" title="${isRemovingDynSl ? 'Remove both Dynamic SL and Hard MT5 SL' : 'Remove both Hard MT5 SL and Dynamic SL'}" style="cursor:pointer;padding:0 6px;height:19px;border-radius:5px;border:1px solid rgba(242,54,69,0.55);background:${isDark ? 'rgba(242,54,69,0.16)' : 'rgba(242,54,69,0.09)'};color:#f23645;font-size:10px;font-weight:700;display:inline-flex;align-items:center;">${isRemovingDynSl ? '+ Hard SL' : '+ Dyn SL'}</button>`
                 : '';
 
             const dynControlsHtml = buildDynControlsHtml(true);

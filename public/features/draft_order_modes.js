@@ -295,6 +295,11 @@
         } catch (_) {}
     }
 
+    const ICON_MKT_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+    const ICON_CANDLE_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><line x1="8" y1="3" x2="8" y2="21"/><rect x="5" y="7" width="6" height="8" rx="1" fill="currentColor" fill-opacity="0.25"/><line x1="17" y1="5" x2="17" y2="20"/><rect x="14" y="9" width="6" height="6" rx="1"/></svg>';
+    const ICON_PIN_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>';
+    const ICON_CHECK_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg>';
+
     function getDraftModeVisuals({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor, isErr }) {
         const isLastClose = Boolean(draftInfo && draftInfo.isLastClose);
         const isDiscount = Boolean(isLastClose && (draftInfo.isMarketNow || draftInfo.isDiscountMarket));
@@ -303,18 +308,18 @@
         const sideCol = isDraftBuy ? '#2962ff' : '#f23645';
         const borderCol = isErr ? '#f23645' : ((pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0ea5e9' : sideCol));
         const barBg = (pureMkt || isDiscount)
-            ? (isDark ? '#2b1e08' : '#fffbeb')
-            : (isLastClose ? (isDark ? '#0b2236' : '#f0f9ff') : (isDark ? '#1e222d' : '#ffffff'));
+            ? (isDark ? 'rgba(43,30,8,0.96)' : 'rgba(255,251,235,0.97)')
+            : (isLastClose ? (isDark ? 'rgba(11,34,54,0.96)' : 'rgba(240,249,255,0.97)') : (isDark ? 'rgba(30,34,45,0.96)' : 'rgba(255,255,255,0.97)'));
         const glowShadow = (pureMkt || isDiscount)
-            ? `0 0 0 1px ${borderCol}, 0 2px 10px rgba(217,119,6,0.35)`
-            : (isLastClose ? `0 0 0 1px ${borderCol}, 0 2px 10px rgba(14,165,233,0.24)` : 'none');
+            ? `0 0 0 1px ${borderCol}, 0 4px 14px rgba(217,119,6,0.28)`
+            : (isLastClose ? `0 0 0 1px ${borderCol}, 0 4px 14px rgba(14,165,233,0.22)` : (isDark ? '0 4px 14px rgba(0,0,0,0.42)' : '0 4px 14px rgba(19,23,34,0.10)'));
         const pxLblTxt = pureMkt ? 'Mkt' : (isLastClose ? 'Close' : 'Px');
         const pxLblCol = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? (isDark ? '#38bdf8' : '#0284c7') : sideCol);
         const pxBgCol = (pureMkt || isDiscount)
-            ? (isDark ? '#3a2607' : '#fef3c7')
-            : (isLastClose ? (isDark ? '#0c2d48' : '#e0f2fe') : (isDark ? '#131722' : '#fff'));
-        const fixedLbl = isFixed ? (draftInfo.isStop ? '📌 STOP' : '📌 LIMIT') : 'Limit';
-        const badgeTxt = isDiscount ? '⚡ DISCOUNT' : (pureMkt ? '⚡ LIVE' : (isLastClose ? 'LIMIT' : 'FIXED'));
+            ? (isDark ? 'rgba(58,38,7,0.85)' : '#fef3c7')
+            : (isLastClose ? (isDark ? 'rgba(12,45,72,0.85)' : '#e0f2fe') : (isDark ? 'rgba(19,23,34,0.78)' : '#f8fafc'));
+        const fixedLbl = isFixed ? (draftInfo.isStop ? 'STOP' : 'LIMIT') : 'Limit';
+        const badgeTxt = isDiscount ? 'DISCOUNT' : (pureMkt ? 'LIVE' : (isLastClose ? 'LIMIT' : 'FIXED'));
         const badgeTitle = isDiscount
             ? `Favored Discount: live ${isDraftBuy ? 'Ask' : 'Bid'} is already better than Last Close — clicking Place executes instant at Market discount!`
             : (pureMkt
@@ -322,8 +327,8 @@
                 : (isLastClose
                     ? 'Tracks last closed candle close until placed (places LIMIT)'
                     : 'Fixed specified price (pinned where clicked/dragged)'));
-        const badgeBg = (pureMkt || isDiscount) ? 'rgba(245,158,11,0.18)' : (isLastClose ? 'rgba(14,165,233,0.16)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.05)'));
-        const badgeBdr = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0ea5e9' : dividerColor);
+        const badgeBg = (pureMkt || isDiscount) ? 'rgba(245,158,11,0.16)' : (isLastClose ? 'rgba(14,165,233,0.14)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(19,23,34,0.05)'));
+        const badgeBdr = (pureMkt || isDiscount) ? 'rgba(217,119,6,0.55)' : (isLastClose ? 'rgba(14,165,233,0.5)' : dividerColor);
         const badgeCol = (pureMkt || isDiscount) ? (isDark ? '#fbbf24' : '#b45309') : (isLastClose ? (isDark ? '#38bdf8' : '#0369a1') : mutedColor);
         const confirmBg = (pureMkt || isDiscount) ? '#d97706' : (isLastClose ? '#0284c7' : sideCol);
         return { mktNow: pureMkt, isLastClose, isDiscount, isFixed, sideCol, borderCol, barBg, glowShadow, pxLblTxt, pxLblCol, pxBgCol, fixedLbl, badgeTxt, badgeTitle, badgeBg, badgeBdr, badgeCol, confirmBg };
@@ -331,7 +336,8 @@
 
     function buildDraftModeBarHtml({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor }) {
         const v = getDraftModeVisuals({ isDark, isDraftBuy, draftInfo, dividerColor, mutedColor, isErr: false });
-        return `<span style="display:inline-flex;align-items:center;height:15px;margin-right:3px;border:1px solid ${dividerColor};border-radius:3px;overflow:hidden;"><button id="tv-pend-draft-snap-mkt" type="button" title="Market Mode: follows live ${isDraftBuy ? 'Ask' : 'Bid'} until placed" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.mktNow ? '#f59e0b' : 'transparent'};color:${v.mktNow ? '#111827' : mutedColor};font-size:9.5px;font-weight:${v.mktNow ? '900' : '700'};cursor:pointer;white-space:nowrap;">⚡ Mkt</button><button id="tv-pend-draft-last-close" type="button" title="Last Close Mode: tracks last closed candle close on active chart style until placed (discount instant if already favored)" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;border-right:1px solid ${dividerColor};background:${v.isLastClose ? '#0284c7' : 'transparent'};color:${v.isLastClose ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isLastClose ? '900' : '700'};cursor:pointer;white-space:nowrap;">🕯 Last Close</button><button id="tv-pend-draft-to-pend" type="button" title="Fixed Price Mode: pinned to your clicked/typed price (Limit or Stop)" style="display:inline-flex;align-items:center;height:100%;padding:0 5px;border:none;background:${v.isFixed ? v.sideCol : 'transparent'};color:${v.isFixed ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isFixed ? '900' : '700'};cursor:pointer;white-space:nowrap;">${v.fixedLbl}</button></span><button id="tv-pend-draft-exec-badge" type="button" title="${v.badgeTitle}" style="display:inline-flex;align-items:center;height:15px;padding:0 4px;margin-right:4px;border-radius:2px;background:${v.badgeBg};border:1px solid ${v.badgeBdr};color:${v.badgeCol};font-size:9px;font-weight:800;letter-spacing:0.2px;cursor:pointer;white-space:nowrap;">${v.badgeTxt}</button>`;
+        const segBg = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(19,23,34,0.04)';
+        return `<span style="display:inline-flex;align-items:center;height:19px;padding:1px;gap:1px;border:1px solid ${dividerColor};border-radius:5px;background:${segBg};"><button id="tv-pend-draft-snap-mkt" type="button" title="Market Mode: follows live ${isDraftBuy ? 'Ask' : 'Bid'} until placed" style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;border:none;border-radius:4px;background:${v.mktNow ? '#f59e0b' : 'transparent'};color:${v.mktNow ? '#111827' : mutedColor};font-size:9.5px;font-weight:${v.mktNow ? '800' : '600'};cursor:pointer;white-space:nowrap;">${ICON_MKT_SVG}Mkt</button><button id="tv-pend-draft-last-close" type="button" title="Last Close Mode: tracks last closed candle close on active chart style until placed (discount instant if already favored)" style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;border:none;border-radius:4px;background:${v.isLastClose ? '#0284c7' : 'transparent'};color:${v.isLastClose ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isLastClose ? '800' : '600'};cursor:pointer;white-space:nowrap;">${ICON_CANDLE_SVG}Last Close</button><button id="tv-pend-draft-to-pend" type="button" title="Fixed Price Mode: pinned to your clicked/typed price (Limit or Stop)" style="display:inline-flex;align-items:center;gap:3px;height:100%;padding:0 6px;border:none;border-radius:4px;background:${v.isFixed ? v.sideCol : 'transparent'};color:${v.isFixed ? '#ffffff' : mutedColor};font-size:9.5px;font-weight:${v.isFixed ? '800' : '600'};cursor:pointer;white-space:nowrap;">${ICON_PIN_SVG}${v.fixedLbl}</button></span><button id="tv-pend-draft-exec-badge" type="button" title="${v.badgeTitle}" style="display:inline-flex;align-items:center;height:19px;padding:0 5px;border-radius:5px;background:${v.badgeBg};border:1px solid ${v.badgeBdr};color:${v.badgeCol};font-size:9px;font-weight:800;letter-spacing:0.25px;cursor:pointer;white-space:nowrap;">${v.badgeTxt}</button>`;
     }
 
     function updateDraftExecIndicator(ui, kindObj) {
@@ -362,7 +368,8 @@
             if (!el) continue;
             el.style.borderTopColor = v.borderCol;
             el.style.borderBottomColor = v.borderCol;
-            el.style.borderLeftColor = v.borderCol;
+            if (el === barEl) el.style.borderLeftColor = v.borderCol;
+            if (el === actEl) el.style.borderRightColor = v.borderCol;
             el.style.background = v.barBg;
             el.style.boxShadow = v.glowShadow;
             if (el.dataset) el.dataset.borderColor = v.borderCol;
@@ -379,20 +386,20 @@
             snapBtnEl.style.display = 'inline-flex';
             snapBtnEl.style.background = v.mktNow ? '#f59e0b' : 'transparent';
             snapBtnEl.style.color = v.mktNow ? '#111827' : mutedC;
-            snapBtnEl.style.fontWeight = v.mktNow ? '900' : '700';
+            snapBtnEl.style.fontWeight = v.mktNow ? '800' : '600';
         }
         if (lastCloseBtnEl) {
             lastCloseBtnEl.style.display = 'inline-flex';
             lastCloseBtnEl.style.background = v.isLastClose ? '#0284c7' : 'transparent';
             lastCloseBtnEl.style.color = v.isLastClose ? '#ffffff' : mutedC;
-            lastCloseBtnEl.style.fontWeight = v.isLastClose ? '900' : '700';
+            lastCloseBtnEl.style.fontWeight = v.isLastClose ? '800' : '600';
         }
         if (toPendBtnEl) {
             toPendBtnEl.style.display = 'inline-flex';
-            toPendBtnEl.textContent = v.fixedLbl;
+            toPendBtnEl.innerHTML = `${ICON_PIN_SVG}${v.fixedLbl}`;
             toPendBtnEl.style.background = v.isFixed ? v.sideCol : 'transparent';
             toPendBtnEl.style.color = v.isFixed ? '#ffffff' : mutedC;
-            toPendBtnEl.style.fontWeight = v.isFixed ? '900' : '700';
+            toPendBtnEl.style.fontWeight = v.isFixed ? '800' : '600';
         }
         if (badgeEl) {
             badgeEl.textContent = v.badgeTxt;
@@ -402,20 +409,19 @@
             badgeEl.style.color = v.badgeCol;
         }
         if (applyBtn && !isErr) {
-            const iconCheckSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
             applyBtn.style.background = v.confirmBg;
             applyBtn.title = v.isDiscount
-                ? `⚡ Favored Discount: executes instant ${kindObj.side} MARKET now (Enter)`
+                ? `Favored Discount: executes instant ${kindObj.side} MARKET now (Enter)`
                 : (v.mktNow
-                    ? '⚡ EXECUTES IMMEDIATELY AT MARKET (Enter)'
+                    ? 'EXECUTES IMMEDIATELY AT MARKET (Enter)'
                     : `Place ${v.isLastClose ? 'Last Close ' : ''}${kindObj.isStop ? 'STOP' : 'LIMIT'} order on MT5 (Enter)`);
             applyBtn.innerHTML = v.isDiscount
-                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">🕯 ⚡ ${kindObj.side} DISC ${iconCheckSvg}</span>`
+                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;letter-spacing:0.2px;white-space:nowrap;">${ICON_CANDLE_SVG}${kindObj.side} DISC${ICON_CHECK_SVG}</span>`
                 : (v.mktNow
-                    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;letter-spacing:0.2px;white-space:nowrap;">⚡ ${kindObj.side} MKT ${iconCheckSvg}</span>`
+                    ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;letter-spacing:0.2px;white-space:nowrap;">${ICON_MKT_SVG}${kindObj.side} MKT${ICON_CHECK_SVG}</span>`
                     : (v.isLastClose
-                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:900;white-space:nowrap;">🕯 PLACE LIMIT ${iconCheckSvg}</span>`
-                        : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">PLACE ${kindObj.isStop ? 'STOP' : 'LIMIT'} ${iconCheckSvg}</span>`));
+                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">${ICON_CANDLE_SVG}PLACE LIMIT${ICON_CHECK_SVG}</span>`
+                        : `<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:800;white-space:nowrap;">PLACE ${kindObj.isStop ? 'STOP' : 'LIMIT'}${ICON_CHECK_SVG}</span>`));
         }
     }
 
@@ -437,11 +443,11 @@
         const dec = ui._getSymbolDecimals(pos.symbol);
         const pxStr = info.lastClosePx.toFixed(dec);
         const bg = info.isFavored ? '#d97706' : '#0284c7';
-        const label = info.isFavored ? '⚡ 🕯 Last' : '🕯 Last Close';
+        const label = info.isFavored ? `${ICON_MKT_SVG}Last` : `${ICON_CANDLE_SVG}Last Close`;
         const title = info.isFavored
             ? `Favored Market (${info.exitRef.toFixed(dec)} vs Last Close ${pxStr}): click to close instantly at discount/favored Market`
             : `Exit via Limit TP at Last Close (${pxStr})`;
-        return `<button id="tv-target-confirm-close-last-close" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 7px;background:${bg};color:#fff;font-size:10px;font-weight:900;display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">${label}</button>`;
+        return `<button id="tv-target-confirm-close-last-close" type="button" title="${title}" style="cursor:pointer;border:none;border-right:1px solid ${dividerColor};height:100%;padding:0 8px;background:${bg};color:#fff;font-size:10px;font-weight:800;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">${label}</button>`;
     }
 
     window.TVDraftOrderModes = {

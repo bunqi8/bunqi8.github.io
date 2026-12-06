@@ -893,6 +893,36 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   && Math.abs(Number(ui._draftPendingOrder.price) - pinnedPx) < 0.01
                   && document.getElementById('tv-pend-draft-exec-badge')?.textContent === 'FIXED'
                 );
+                // Verify modern SS2 order bar layout: capsule height >= 25, SVG icons (no ninja/lightning/candle/pin emojis), and Least Used (left) -> Most Used closest to mouse/Place (right)
+                const barElUi = document.getElementById('tv-target-confirm-bar');
+                const actElUi = document.getElementById('tv-target-confirm-actions');
+                const rMode = document.getElementById('tv-pend-draft-snap-mkt')?.getBoundingClientRect();
+                const rFlip = document.getElementById('tv-pend-draft-flip')?.getBoundingClientRect();
+                const rDyn = document.getElementById('tv-pend-inline-dyn')?.getBoundingClientRect();
+                const rPx = document.getElementById('tv-pend-inline-price')?.getBoundingClientRect();
+                const rSl = document.getElementById('tv-pend-inline-sl')?.getBoundingClientRect();
+                const rTp = document.getElementById('tv-pend-inline-tp')?.getBoundingClientRect();
+                const rQty = document.getElementById('tv-pend-inline-qty-group')?.getBoundingClientRect();
+                const rApply = document.getElementById('tv-target-confirm-apply')?.getBoundingClientRect();
+                const barRawText = `${barElUi?.textContent || ''}${actElUi?.textContent || ''}`;
+                const noEmojiClutterOk = !/[🥷⚡🕯📌]/.test(barRawText);
+                const capsuleHeightOk = Boolean(barElUi && barElUi.getBoundingClientRect().height >= 25);
+                const ss2OrderOk = Boolean(
+                  rMode && rFlip && rDyn && rPx && rSl && rTp && rQty && rApply
+                  && rMode.left < rFlip.left
+                  && rFlip.left < rDyn.left
+                  && rDyn.left < rPx.left
+                  && rPx.left < rSl.left
+                  && rSl.left < rTp.left
+                  && rTp.left < rQty.left
+                  && rQty.right <= (rApply.left + 2)
+                );
+                // Verify double-clicking empty/free chart canvas cancels an active edit cleanly
+                let dblClickFreeCancelOk = false;
+                if (canvas && canvas.dispatchEvent && ui._pendingTargetConfirm) {
+                  canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: rect.left + 12, clientY: rect.top + 12 }));
+                  dblClickFreeCancelOk = ui._pendingTargetConfirm === null && !document.getElementById('tv-target-confirm-bar');
+                }
                 ui._dismissTargetConfirmBar({ revert: false });
                 ui._draftPendingOrder = null;
                 ui.nativeOrderLines.delete('__DRAFT__');
@@ -956,8 +986,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                 }
                 ui.syncPricesWithChart();
 
-                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, hasFixedBtn, clickLastCloseOk, lcNewCandleOk, mktTracksOk, fixedStaysPinnedOk, draftDiscOk, activeCloseLcOk, dLen };
-                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && hasFixedBtn && clickLastCloseOk && lcNewCandleOk && mktTracksOk && fixedStaysPinnedOk && draftDiscOk && activeCloseLcOk;
+                draftDebug = { hasLiveBars, regCloseOk, haCloseOk, futIsFuture: futCtx?.isFutureTime, mktIsNear: mktCtx?.isNearMarket, awayOk: Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket), draftRightOk, realPendLeftOk, hasLastCloseBtn, hasSnapMktBtn, hasFixedBtn, clickLastCloseOk, lcNewCandleOk, mktTracksOk, fixedStaysPinnedOk, noEmojiClutterOk, capsuleHeightOk, ss2OrderOk, dblClickFreeCancelOk, draftDiscOk, activeCloseLcOk, dLen };
+                draftUxOk = regCloseOk && haCloseOk && Boolean(futCtx?.isFutureTime) && Boolean(mktCtx?.isNearMarket) && Boolean(awayCtx && !awayCtx.isFutureTime && !awayCtx.isNearMarket) && draftRightOk && realPendLeftOk && hasLastCloseBtn && hasSnapMktBtn && hasFixedBtn && clickLastCloseOk && lcNewCandleOk && mktTracksOk && fixedStaysPinnedOk && noEmojiClutterOk && capsuleHeightOk && ss2OrderOk && dblClickFreeCancelOk && draftDiscOk && activeCloseLcOk;
               } finally {
                 window.tvWidget = prevWidget;
                 ui.currentBid = prevBid;
