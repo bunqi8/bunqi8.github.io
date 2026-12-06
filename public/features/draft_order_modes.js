@@ -845,7 +845,7 @@
                 iframeDoc._tvMobCtrlTapBound = true;
                 let mobHideTimer = null;
                 let touchDrag = null;
-                const IDLE_HIDE_MS = 5000;
+                const IDLE_HIDE_MS = 3000;
 
                 const isMobileOrTouchEnv = () => {
                     try {
@@ -908,7 +908,7 @@
                 };
                 ensureQuickDraftBar();
 
-                // Tag non-Volume study legend rows so Volume stays visible while other studies auto-hide after 5s
+                // Tag non-Volume study legend rows so Volume stays visible while other studies auto-hide after 3s
                 const tagNonVolumeStudies = () => {
                     try {
                         ensureQuickDraftBar();
@@ -927,7 +927,7 @@
                     if (legRoot) legObs.observe(legRoot, { childList: true, subtree: true });
                 } catch (_) {}
 
-                // Initially show on mobile for 5s so user sees controls cleanly at load, then auto-hide
+                // Initially show on mobile for 3s so user sees controls cleanly at load, then auto-hide
                 if (isMobileOrTouchEnv()) {
                     revealAll(iframeDoc.querySelector('.chart-widget'));
                 }
