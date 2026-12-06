@@ -1231,11 +1231,32 @@ const Datafeed = {
             const proceedWithSymbol = (info) => {
                 const mkt = window.getMarketStatus ? window.getMarketStatus(cleanSym) : null;
 
-                let priceScale = 100000;
-                if (info && info.pricescale) {
-                    priceScale = Number(info.pricescale);
-                } else if (cleanSym.includes('JPY') || cleanSym.includes('XAU') || cleanSym.includes('US30') || cleanSym.includes('USTEC') || cleanSym.includes('US500')) {
-                    priceScale = 100;
+                // Default to 2 decimals unless symbol/price is low (< 20, e.g. non-JPY FX or small-unit assets)
+                const rawSymScale = (info && info.pricescale)
+                    ? Number(info.pricescale)
+                    : ((info && Number.isFinite(Number(info.digits))) ? Math.pow(10, Number(info.digits)) : 0);
+                let livePx = Number((info && (info.bid || info.ask || info.last)) || 0);
+                if (!(livePx > 0) && window.MT5API && window.MT5API.quotes && typeof window.MT5API.quotes.get === 'function') {
+                    const q = window.MT5API.quotes.get(cleanSym);
+                    if (q) livePx = Number(q.bid || q.ask || q.last || 0);
+                }
+                const isHighPxName = /(BTC|ETH|SOL|BNB|XAU|XAG|OIL|WTI|BRENT|US30|US500|USTEC|NAS|SPX|DJ|DE40|UK100|GER40|NIFTY|BANKNIFTY|VIX|JPY)/i.test(cleanSym);
+                const isLowFxPair = !isHighPxName && /^(EUR|GBP|AUD|NZD|USD|CAD|CHF){2}/i.test(cleanSym);
+                let priceScale = 100;
+                if (livePx > 0) {
+                    if (livePx >= 20) {
+                        priceScale = rawSymScale > 0 ? Math.min(rawSymScale, 100) : 100;
+                    } else if (livePx >= 2) {
+                        priceScale = rawSymScale > 0 ? Math.min(rawSymScale, 1000) : 1000;
+                    } else {
+                        priceScale = rawSymScale > 0 ? rawSymScale : 100000;
+                    }
+                } else if (isHighPxName) {
+                    priceScale = rawSymScale > 0 ? Math.min(rawSymScale, 100) : 100;
+                } else if (isLowFxPair) {
+                    priceScale = rawSymScale > 0 ? rawSymScale : 100000;
+                } else if (rawSymScale > 0) {
+                    priceScale = Math.min(rawSymScale, 100);
                 }
 
                 let assetType = 'forex';

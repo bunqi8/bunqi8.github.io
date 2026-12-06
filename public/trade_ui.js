@@ -1985,7 +1985,7 @@
                 align-items: center !important;
                 align-self: flex-start !important;
                 width: fit-content !important;
-                max-width: fit-content !important;
+                max-width: 100%;
                 position: relative !important;
                 user-select: none !important;
                 -webkit-user-select: none !important;

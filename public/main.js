@@ -543,69 +543,6 @@ function bootWidget() {
             const iframe = document.querySelector('iframe[id^="tradingview_"]');
             if (!iframe) return;
             const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-
-            // Keep native chart zoom/scroll/reset control bar visible & tappable on mobile/touch viewports
-            try {
-                if (iframeDoc && iframeDoc.head && !iframeDoc.getElementById('tv-mobile-control-bar-css')) {
-                    const mStyle = iframeDoc.createElement('style');
-                    mStyle.id = 'tv-mobile-control-bar-css';
-                    mStyle.textContent = `
-                        @media (max-width: 720px), (pointer: coarse) {
-                            .chart-widget .control-bar-wrapper {
-                                width: auto !important;
-                                left: 50% !important;
-                                right: auto !important;
-                                transform: translateX(-50%) !important;
-                                bottom: 12px !important;
-                                z-index: 6 !important;
-                                pointer-events: auto !important;
-                            }
-                            .chart-widget .control-bar:not(.control-bar__btn),
-                            .chart-widget .control-bar.control-bar--hidden:not(.control-bar__btn) {
-                                display: flex !important;
-                                align-items: center !important;
-                                gap: 4px !important;
-                                width: auto !important;
-                                height: auto !important;
-                                padding: 2px 4px !important;
-                                visibility: visible !important;
-                                opacity: 0.94 !important;
-                                pointer-events: auto !important;
-                                background: transparent !important;
-                            }
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-zoom.js-hidden,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-scroll.js-hidden,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-zoom,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-scroll,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-reset-scale {
-                                display: inline-flex !important;
-                                align-items: center !important;
-                                gap: 3px !important;
-                                visibility: visible !important;
-                                opacity: 1 !important;
-                            }
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-zoom .control-bar__btn,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-scroll .control-bar__btn,
-                            .chart-widget .control-bar .control-bar__group.js-btn-group-reset-scale .control-bar__btn {
-                                display: inline-flex !important;
-                                align-items: center !important;
-                                justify-content: center !important;
-                                visibility: visible !important;
-                                opacity: 1 !important;
-                                pointer-events: auto !important;
-                                width: 26px !important;
-                                height: 26px !important;
-                                min-width: 26px !important;
-                                min-height: 26px !important;
-                                margin: 0 !important;
-                                border-radius: 6px !important;
-                                box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16) !important;
-                            }
-                        }
-                    `;
-                    iframeDoc.head.appendChild(mStyle);
-                }
-            } catch (_) {}
             
             let attempts = 0;
             const checkReady = setInterval(() => {
@@ -960,7 +897,7 @@ window.onload = function() {
                 }
             })
             .catch((err) => console.error('[HoverPriceScale] Lazy load failed:', err));
-        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261206mob4')
+        window.TVLazyLoadFeature('features/draft_order_modes.js?v=20261206mob8')
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop7'),

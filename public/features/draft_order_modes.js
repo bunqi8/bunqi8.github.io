@@ -573,6 +573,210 @@
         }
     }
 
+    function installMobileChartUiFixes(attempt = 0) {
+        try {
+            const iframe = document.querySelector('iframe[id^="tradingview_"]');
+            const iframeDoc = iframe && (iframe.contentDocument || (iframe.contentWindow && iframe.contentWindow.document));
+            if (!iframeDoc || !iframeDoc.head) {
+                if (attempt < 20) setTimeout(() => installMobileChartUiFixes(attempt + 1), 250);
+                return;
+            }
+            if (!iframeDoc.getElementById('tv-mobile-ui-polish-css')) {
+                const st = iframeDoc.createElement('style');
+                st.id = 'tv-mobile-ui-polish-css';
+                st.textContent = `
+                    .tv-legend-acc-pill {
+                        min-width: 0 !important;
+                        overflow: hidden !important;
+                    }
+                    .tv-legend-acc-pill > span:nth-child(2) {
+                        min-width: 0 !important;
+                        overflow: hidden !important;
+                        text-overflow: ellipsis !important;
+                        white-space: nowrap !important;
+                    }
+                    @media (max-width: 720px), (pointer: coarse) {
+                        #tv-native-onchart-trade-widget {
+                            max-width: calc(100vw - 132px) !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-card {
+                            flex-direction: column !important;
+                            align-items: stretch !important;
+                            width: 244px !important;
+                            max-width: calc(100vw - 132px) !important;
+                            padding: 4px !important;
+                            gap: 4px !important;
+                            opacity: 0.96 !important;
+                            background: rgba(255, 255, 255, 0.88) !important;
+                            backdrop-filter: blur(6px) !important;
+                            -webkit-backdrop-filter: blur(6px) !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-card.tv-dock-dark {
+                            background: rgba(30, 34, 45, 0.90) !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-card.tv-dock-card-instant {
+                            flex-direction: row !important;
+                            flex-wrap: wrap !important;
+                            align-items: center !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-card-instant .tv-legend-btn {
+                            width: 78px !important;
+                            flex: 1 1 74px !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dom-matrix {
+                            min-width: 0 !important;
+                            width: 100% !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dom-row {
+                            grid-template-columns: 44px minmax(78px, 1fr) 44px !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dom-action-btn {
+                            width: 44px !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-divider {
+                            width: 100% !important;
+                            height: 1px !important;
+                            margin: 1px 0 !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-controls {
+                            width: 100% !important;
+                            min-width: 0 !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-ctrl-row {
+                            width: 100% !important;
+                            height: auto !important;
+                            flex-wrap: wrap !important;
+                            gap: 4px !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-controls .tv-legend-acc-pill {
+                            flex: 1 1 90px !important;
+                            min-width: 0 !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-controls .tv-dock-mini-btn {
+                            flex: 1 1 auto !important;
+                            height: 25px !important;
+                            padding: 0 6px !important;
+                        }
+                        #tv-native-onchart-trade-widget .tv-dock-card-instant .tv-legend-acc-pill {
+                            flex: 1 1 110px !important;
+                            min-width: 0 !important;
+                            height: 26px !important;
+                        }
+                        .chart-widget .control-bar-wrapper {
+                            width: auto !important;
+                            left: 50% !important;
+                            right: auto !important;
+                            transform: translateX(-50%) !important;
+                            z-index: 6 !important;
+                        }
+                        .chart-widget .control-bar:not(.control-bar__btn) {
+                            display: flex !important;
+                            align-items: center !important;
+                            gap: 4px !important;
+                            width: auto !important;
+                            height: auto !important;
+                            padding: 2px 4px !important;
+                            background: transparent !important;
+                            transition: opacity 0.16s ease, visibility 0.16s ease !important;
+                        }
+                        .chart-widget:not(.tv-mob-ctrl-visible) .control-bar:not(.control-bar__btn) {
+                            opacity: 0 !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
+                        }
+                        .chart-widget.tv-mob-ctrl-visible .control-bar:not(.control-bar__btn),
+                        .chart-widget.tv-mob-ctrl-visible .control-bar.control-bar--hidden:not(.control-bar__btn) {
+                            visibility: visible !important;
+                            opacity: 0.94 !important;
+                            pointer-events: auto !important;
+                        }
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-zoom.js-hidden,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-scroll.js-hidden,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-zoom,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-scroll,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-reset-scale {
+                            display: inline-flex !important;
+                            align-items: center !important;
+                            gap: 3px !important;
+                            visibility: visible !important;
+                            opacity: 1 !important;
+                        }
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-zoom .control-bar__btn,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-scroll .control-bar__btn,
+                        .chart-widget.tv-mob-ctrl-visible .control-bar .control-bar__group.js-btn-group-reset-scale .control-bar__btn {
+                            display: inline-flex !important;
+                            align-items: center !important;
+                            justify-content: center !important;
+                            visibility: visible !important;
+                            opacity: 1 !important;
+                            pointer-events: auto !important;
+                            width: 26px !important;
+                            height: 26px !important;
+                            min-width: 26px !important;
+                            min-height: 26px !important;
+                            margin: 0 !important;
+                            border-radius: 6px !important;
+                            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16) !important;
+                        }
+                    }
+                `;
+                iframeDoc.head.appendChild(st);
+            }
+            if (!iframeDoc._tvMobCtrlTapBound) {
+                iframeDoc._tvMobCtrlTapBound = true;
+                let mobTap = null;
+                let mobHideTimer = null;
+                const hideCtrlBars = () => {
+                    iframeDoc.querySelectorAll('.chart-widget.tv-mob-ctrl-visible').forEach((cw) => {
+                        cw.classList.remove('tv-mob-ctrl-visible');
+                    });
+                };
+                const showCtrlBar = (cw) => {
+                    if (!cw) return;
+                    cw.classList.add('tv-mob-ctrl-visible');
+                    if (mobHideTimer) clearTimeout(mobHideTimer);
+                    mobHideTimer = setTimeout(hideCtrlBars, 3600);
+                };
+                iframeDoc.addEventListener('pointerdown', (e) => {
+                    if (!e || e.pointerType !== 'touch' || e.isPrimary === false) return;
+                    mobTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+                    if (e.target && e.target.closest && e.target.closest('.control-bar-wrapper')) {
+                        const cw = e.target.closest('.chart-widget');
+                        if (cw && cw.classList.contains('tv-mob-ctrl-visible')) showCtrlBar(cw);
+                    }
+                }, true);
+                iframeDoc.addEventListener('pointermove', (e) => {
+                    if (!mobTap || !e || e.pointerId !== mobTap.id) return;
+                    if (Math.hypot(e.clientX - mobTap.x, e.clientY - mobTap.y) > 12) mobTap = null;
+                }, true);
+                iframeDoc.addEventListener('pointerup', (e) => {
+                    if (!mobTap || !e || e.pointerType !== 'touch' || e.pointerId !== mobTap.id) return;
+                    const dt = Date.now() - mobTap.t;
+                    mobTap = null;
+                    if (dt > 420) return;
+                    const target = e.target;
+                    if (target && target.closest && target.closest('#tv-native-onchart-trade-widget, .tv-dock-card, .tv-order-inline-hud, .tv-confirm-pill')) return;
+                    const cw = target && target.closest ? target.closest('.chart-widget') : null;
+                    if (!cw) return;
+                    if (target.closest('.control-bar-wrapper')) {
+                        showCtrlBar(cw);
+                        return;
+                    }
+                    const r = cw.getBoundingClientRect();
+                    const inLowerChart = (e.clientY >= r.top + r.height * 0.48) && (e.clientY <= r.bottom - 26) && (e.clientX <= r.right - 48);
+                    if (inLowerChart) {
+                        showCtrlBar(cw);
+                    } else if (cw.classList.contains('tv-mob-ctrl-visible')) {
+                        if (mobHideTimer) { clearTimeout(mobHideTimer); mobHideTimer = null; }
+                        hideCtrlBars();
+                    }
+                }, true);
+            }
+        } catch (_) {}
+    }
+
+    installMobileChartUiFixes();
+
     window.TVDraftOrderModes = {
         getActiveBarsCollection,
         getLastClosedClose,
