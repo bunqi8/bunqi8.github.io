@@ -600,10 +600,24 @@
                             display: none !important;
                         }
                     }
+                    @media (max-width: 560px) {
+                        #header-toolbar-broker-manager,
+                        #header-toolbar-mt5-manager,
+                        #header-toolbar-option-chain,
+                        #header-toolbar-watchlist,
+                        #header-toolbar-trade-manager,
+                        #header-toolbar-dataset-timing {
+                            margin: 0 1px !important;
+                        }
+                    }
                     @media (max-width: 720px), (pointer: coarse) {
+                        [data-qa-id="legend-sources-wrapper"] {
+                            max-width: 100% !important;
+                        }
                         #tv-native-onchart-trade-widget {
-                            max-width: calc(100vw - 132px) !important;
+                            max-width: calc(100vw - 148px) !important;
                             max-height: 220px !important;
+                            box-sizing: border-box !important;
                             overflow: hidden !important;
                             transition: max-height 0.24s ease, margin 0.24s ease, opacity 0.2s ease, visibility 0.24s ease !important;
                         }
@@ -636,6 +650,7 @@
                             bottom: 48px !important;
                             left: 50% !important;
                             transform: translateX(-50%) !important;
+                            max-width: calc(100% - 12px) !important;
                             z-index: 6 !important;
                             display: inline-flex !important;
                             align-items: center !important;
@@ -722,7 +737,8 @@
                             flex-direction: column !important;
                             align-items: stretch !important;
                             width: 244px !important;
-                            max-width: calc(100vw - 132px) !important;
+                            max-width: calc(100vw - 148px) !important;
+                            box-sizing: border-box !important;
                             padding: 4px !important;
                             gap: 4px !important;
                             opacity: 0.96 !important;
@@ -780,6 +796,42 @@
                             flex: 1 1 110px !important;
                             min-width: 0 !important;
                             height: 26px !important;
+                        }
+                        @media (max-width: 440px) {
+                            #tv-native-onchart-trade-widget .tv-dock-card {
+                                padding: 3px !important;
+                                gap: 3px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dom-row {
+                                grid-template-columns: 38px minmax(62px, 1fr) 38px !important;
+                                gap: 3px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dom-action-btn {
+                                width: 38px !important;
+                                font-size: 9.5px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dom-price {
+                                font-size: 10.5px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dom-quote-cell {
+                                padding: 0 3px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dock-controls .tv-legend-lot-step {
+                                width: 16px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dock-controls .tv-legend-lot-input {
+                                width: 32px !important;
+                                font-size: 10.5px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dock-controls .tv-legend-acc-pill {
+                                flex: 1 1 68px !important;
+                                padding: 0 5px !important;
+                                font-size: 10px !important;
+                            }
+                            #tv-native-onchart-trade-widget .tv-dock-controls .tv-dock-mini-btn {
+                                padding: 0 4px !important;
+                                font-size: 9.5px !important;
+                            }
                         }
                         .chart-widget .control-bar-wrapper {
                             width: auto !important;

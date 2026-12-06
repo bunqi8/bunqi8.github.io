@@ -413,10 +413,23 @@
                         margin-left: auto;
                         padding: 0 2px 0 4px;
                     }
-                    #tv-dock-strip { padding: 0 4px; gap: 4px; }
-                    .tv-dock-tab-btn { padding: 0 7px; gap: 4px; font-size: 11px; }
-                    .tv-dock-tab-live { min-width: 0; max-width: 128px; padding-left: 5px; font-size: 10.5px; }
-                    .tv-dock-win-btn { width: 26px; height: 26px; }
+                    #tv-dock-strip { padding: 0 4px; gap: 3px; }
+                    .tv-dock-tab-btn { padding: 0 6px; gap: 4px; font-size: 11px; }
+                    .tv-dock-tab-live { min-width: 0; max-width: 114px; padding-left: 4px; margin-left: 1px; font-size: 10px; }
+                    .tv-dock-quick-jumps { padding: 0 4px; margin: 0 1px; gap: 2px; }
+                    .tv-dock-qjump-btn { min-width: 22px; padding: 0 5px; font-size: 10px; height: 22px; }
+                    .tv-dock-win-btn { width: 24px; height: 24px; }
+                }
+                @media (max-width: 480px) {
+                    #tv-dock-strip { padding: 0 3px; gap: 2px; }
+                    #tv-dock-right { gap: 2px; }
+                    .tv-dock-tab-btn { padding: 0 5px; gap: 3px; font-size: 10.5px; }
+                    .tv-dock-tab-live { max-width: 102px; padding-left: 3px; margin-left: 1px; font-size: 9.5px; }
+                    .tv-dock-tab-badge { min-width: 15px; padding: 1px 4px; font-size: 9.5px; }
+                    .tv-dock-quick-jumps { padding: 0 2px; margin: 0 1px; gap: 2px; }
+                    .tv-dock-qjump-btn { min-width: 19px; padding: 0 4px; gap: 2px; font-size: 9.5px; height: 21px; }
+                    .tv-dock-qjump-cnt { font-size: 9px; }
+                    .tv-dock-win-btn { width: 22px; height: 22px; }
                 }
             `;
             document.head.appendChild(style);
