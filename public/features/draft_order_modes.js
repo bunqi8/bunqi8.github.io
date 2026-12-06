@@ -1009,4 +1009,246 @@
         syncEntryDragMove,
         commitEntryDragMove,
     };
+
+    const PASSIVE_LINE_TOOLS = new Set(['', 'cursor', 'cross', 'arrow', 'dot']);
+
+    function isDrawingToolNameActive(tool) {
+        if (!tool) return false;
+        return !PASSIVE_LINE_TOOLS.has(String(tool).trim().toLowerCase());
+    }
+
+    function installCleanChartMode(attempt = 0) {
+        const iframe = document.querySelector('#tv_chart_container iframe') || document.querySelector('iframe');
+        const iframeDoc = iframe && iframe.contentDocument;
+        if (!iframeDoc || !iframeDoc.head || !iframeDoc.body || !window.tvWidget) {
+            if (attempt < 30) setTimeout(() => installCleanChartMode(attempt + 1), 250);
+            return;
+        }
+        if (iframeDoc.__tvCleanChartModeInstalled) return;
+        iframeDoc.__tvCleanChartModeInstalled = true;
+
+        if (!iframeDoc.getElementById('tv-mobile-clean-lock-styles')) {
+            const st = iframeDoc.createElement('style');
+            st.id = 'tv-mobile-clean-lock-styles';
+            st.textContent = `
+                @media (max-width: 720px), (pointer: coarse) {
+                    body.tv-mob-clean-lock #tv-native-onchart-trade-widget,
+                    body.tv-mob-clean-lock.tv-mob-hud-visible #tv-native-onchart-trade-widget,
+                    body.tv-mob-clean-lock #tv-mob-quick-draft-bar,
+                    body.tv-mob-clean-lock:not(.tv-mob-hud-visible) #tv-mob-quick-draft-bar,
+                    body.tv-mob-clean-lock [data-tv-nonvol="1"],
+                    body.tv-mob-clean-lock.tv-mob-hud-visible [data-tv-nonvol="1"],
+                    body.tv-mob-clean-lock .tv-mob-nonvol-study,
+                    body.tv-mob-clean-lock.tv-mob-hud-visible .tv-mob-nonvol-study,
+                    body.tv-mob-clean-lock .chart-widget .control-bar,
+                    body.tv-mob-clean-lock .chart-widget.tv-mob-ctrl-visible .control-bar {
+                        opacity: 0 !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                    body.tv-mob-clean-lock [data-tv-nonvol="1"],
+                    body.tv-mob-clean-lock.tv-mob-hud-visible [data-tv-nonvol="1"],
+                    body.tv-mob-clean-lock .tv-mob-nonvol-study,
+                    body.tv-mob-clean-lock.tv-mob-hud-visible .tv-mob-nonvol-study {
+                        height: 0 !important;
+                        min-height: 0 !important;
+                        max-height: 0 !important;
+                        margin: 0 !important;
+                        padding-top: 0 !important;
+                        padding-bottom: 0 !important;
+                        border: none !important;
+                        overflow: hidden !important;
+                    }
+                    body.tv-mob-clean-lock #tv-mob-quick-draft-bar,
+                    body.tv-mob-clean-lock:not(.tv-mob-hud-visible) #tv-mob-quick-draft-bar {
+                        transform: translateY(4px) scale(0.96) !important;
+                    }
+                }
+            `;
+            iframeDoc.head.appendChild(st);
+        }
+
+        const state = {
+            crosshairHold: false,
+            toolActive: false,
+            active: false,
+            holdTimer: null,
+            holdPointerId: null,
+            holdTouchActive: false,
+            startX: 0,
+            startY: 0,
+            syncingDom: false,
+        };
+
+        const stripRevealedClasses = () => {
+            if (!state.active || state.syncingDom) return;
+            state.syncingDom = true;
+            try {
+                if (iframeDoc.body && iframeDoc.body.classList.contains('tv-mob-hud-visible')) {
+                    iframeDoc.body.classList.remove('tv-mob-hud-visible');
+                }
+                const cws = iframeDoc.querySelectorAll('.chart-widget.tv-mob-ctrl-visible');
+                for (const cw of cws) cw.classList.remove('tv-mob-ctrl-visible');
+            } finally {
+                state.syncingDom = false;
+            }
+        };
+
+        const syncCleanLock = () => {
+            const nextActive = Boolean(state.crosshairHold || state.toolActive);
+            state.active = nextActive;
+            if (!iframeDoc.body) return;
+            if (nextActive) {
+                iframeDoc.body.classList.add('tv-mob-clean-lock');
+                stripRevealedClasses();
+            } else {
+                iframeDoc.body.classList.remove('tv-mob-clean-lock');
+            }
+        };
+
+        const syncSelectedTool = () => {
+            try {
+                const w = window.tvWidget;
+                const ch = w && (typeof w.selectedLineTool === 'function' ? w : (w.activeChart ? w.activeChart() : null));
+                const tool = ch && typeof ch.selectedLineTool === 'function'
+                    ? ch.selectedLineTool()
+                    : (w && typeof w.selectedLineTool === 'function' ? w.selectedLineTool() : 'cursor');
+                const nextToolActive = isDrawingToolNameActive(tool);
+                if (nextToolActive !== state.toolActive) {
+                    state.toolActive = nextToolActive;
+                    syncCleanLock();
+                }
+            } catch (_) {}
+        };
+
+        const isChartPaneTouchTarget = (target) => {
+            if (!target || !target.closest) return false;
+            if (target.closest('#tv-native-onchart-trade-widget, #tv-mob-quick-draft-bar, .control-bar, .layout__area--left, .layout__area--top, .layout__area--right, .chart-controls-bar, [data-name="legend"]')) {
+                return false;
+            }
+            if (target.closest('.price-axis, .time-axis')) return false;
+            return target.tagName === 'CANVAS' || Boolean(target.closest('.chart-gui-wrapper'));
+        };
+
+        const isDraggingOrderLine = () => {
+            const ui = window.TradeUI;
+            return Boolean(ui && (ui._isDraggingTargetLine || (ui._posDragSession && ui._posDragSession.activated)));
+        };
+
+        const clearHoldTimer = () => {
+            if (state.holdTimer) {
+                clearTimeout(state.holdTimer);
+                state.holdTimer = null;
+            }
+        };
+
+        const endCrosshairHold = () => {
+            clearHoldTimer();
+            state.holdPointerId = null;
+            state.holdTouchActive = false;
+            if (state.crosshairHold) {
+                state.crosshairHold = false;
+                syncCleanLock();
+            }
+        };
+
+        const beginHoldCandidate = (clientX, clientY, target, pointerId = null, viaTouch = false) => {
+            if (!isChartPaneTouchTarget(target) || isDraggingOrderLine()) return;
+            clearHoldTimer();
+            state.holdPointerId = pointerId;
+            state.holdTouchActive = viaTouch;
+            state.startX = clientX;
+            state.startY = clientY;
+            state.holdTimer = setTimeout(() => {
+                state.holdTimer = null;
+                if (isDraggingOrderLine()) return;
+                state.crosshairHold = true;
+                syncCleanLock();
+            }, 250);
+        };
+
+        const checkHoldMove = (clientX, clientY) => {
+            if (!state.holdTimer || state.crosshairHold) return;
+            if (Math.hypot(clientX - state.startX, clientY - state.startY) > 10) {
+                clearHoldTimer();
+            }
+        };
+
+        iframeDoc.addEventListener('pointerdown', (e) => {
+            setTimeout(syncSelectedTool, 40);
+            if (!e || (e.pointerType !== 'touch' && e.pointerType !== 'pen')) return;
+            beginHoldCandidate(e.clientX, e.clientY, e.target, e.pointerId, false);
+        }, true);
+
+        iframeDoc.addEventListener('pointermove', (e) => {
+            if (!e) return;
+            if (state.crosshairHold) {
+                stripRevealedClasses();
+                return;
+            }
+            if (state.holdPointerId != null && e.pointerId === state.holdPointerId) {
+                checkHoldMove(e.clientX, e.clientY);
+            }
+        }, true);
+
+        iframeDoc.addEventListener('touchstart', (e) => {
+            if (!e || !e.touches) return;
+            if (e.touches.length > 1) {
+                endCrosshairHold();
+                return;
+            }
+            if (e.touches.length !== 1 || state.holdTimer || state.crosshairHold) return;
+            const t = e.touches[0];
+            beginHoldCandidate(t.clientX, t.clientY, e.target, null, true);
+        }, { passive: true, capture: true });
+
+        iframeDoc.addEventListener('touchmove', (e) => {
+            if (state.crosshairHold) {
+                stripRevealedClasses();
+                return;
+            }
+            if (state.holdTouchActive && e && e.touches && e.touches[0]) {
+                checkHoldMove(e.touches[0].clientX, e.touches[0].clientY);
+            }
+        }, { passive: true, capture: true });
+
+        iframeDoc.addEventListener('pointerup', (e) => {
+            endCrosshairHold();
+            setTimeout(syncSelectedTool, 60);
+        }, true);
+        iframeDoc.addEventListener('pointercancel', endCrosshairHold, true);
+        iframeDoc.addEventListener('touchend', () => {
+            endCrosshairHold();
+            setTimeout(syncSelectedTool, 60);
+        }, { passive: true, capture: true });
+        iframeDoc.addEventListener('touchcancel', endCrosshairHold, true);
+        iframeDoc.addEventListener('click', () => setTimeout(syncSelectedTool, 50), true);
+        window.addEventListener('blur', endCrosshairHold);
+
+        if (typeof MutationObserver === 'function' && iframeDoc.body) {
+            const obs = new MutationObserver(() => {
+                if (state.active) stripRevealedClasses();
+            });
+            obs.observe(iframeDoc.body, { attributes: true, subtree: true, attributeFilter: ['class'] });
+        }
+
+        try {
+            if (window.tvWidget && typeof window.tvWidget.subscribe === 'function') {
+                window.tvWidget.subscribe('drawing_event', () => setTimeout(syncSelectedTool, 30));
+            }
+        } catch (_) {}
+
+        setInterval(syncSelectedTool, 250);
+        syncSelectedTool();
+
+        window.TVDraftOrderModes.isCleanChartMode = () => Boolean(state.active);
+        window.TVDraftOrderModes.syncCleanChartMode = () => {
+            syncSelectedTool();
+            syncCleanLock();
+            return Boolean(state.active);
+        };
+    }
+
+    window.TVDraftOrderModes.isCleanChartMode = () => false;
+    installCleanChartMode();
 })();

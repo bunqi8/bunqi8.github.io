@@ -969,8 +969,13 @@
     }
 
     function isCardHoveredForClose(r) {
-        const mgr = r && r._tvGroupMgr;
+        const mgr = (r && r._tvGroupMgr) || window.TradeUI;
         const la = r && r._tvLineAdapter;
+        if (la && String(la._tvGroupTicket) === '__DRAFT__') return true;
+        if (r && r._adapter && mgr && mgr.nativeOrderLines) {
+            const d = mgr.nativeOrderLines.get('__DRAFT__');
+            if (d && d.line && (d.line._line === r._adapter || d.line === la)) return true;
+        }
         if (!mgr || !la) return false;
         const t = la._tvGroupTicket;
         if (String(t) === '__DRAFT__') return true;

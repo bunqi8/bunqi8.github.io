@@ -6766,6 +6766,9 @@
                             if (typeof data.line.setBodyBackgroundColor === 'function') data.line.setBodyBackgroundColor(pendPillBg);
                             this._patchLineOrderIdCanvasRenderer(data.line, ticket, opacity, 'main');
                             this._forceLineRedraw(data.line);
+                        } else if (data.line && isDraft && (!data.line._tvOrderRendererPatched || String(data.line._tvGroupTicket || '') !== String(ticket))) {
+                            this._patchLineOrderIdCanvasRenderer(data.line, ticket, 1, 'main');
+                            this._forceLineRedraw(data.line);
                         }
                         const tpOp = hiddenByHover ? 0 : (tpNear ? 1 : (tpNext ? 0.95 : opacity));
                         const slOp = hiddenByHover ? 0 : (slNear ? 1 : (slNext ? 0.95 : opacity));
@@ -12851,6 +12854,10 @@
                     .onCancel(() => {
                         this._queueCancelOrderConfirm(data, data.ord || ord, line);
                     });
+            }
+
+            if (!line._tvOrderRendererPatched || String(line._tvGroupTicket || '') !== String(ord.ticket || '')) {
+                this._patchLineOrderIdCanvasRenderer(line, ord.ticket, null, 'main');
             }
 
             if (draftKind) {
