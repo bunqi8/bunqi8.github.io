@@ -81,6 +81,7 @@
             this.inspectedMt5AccountId = null;
             this.symbolFilter = '';
             this.historyCache = new Map();
+            this.historyViewMode = 'paired';
             this.confirmActionKey = null; // e.g. 'pos:123', 'ord:456', 'exit_acc:acc1'
             this.inlineDraft = null;      // { key, kind, brokerKey, accountId, item, tp, sl, hideTp, hideSl, price, lots, dynEnabled, dynTrigger, dynTf, dynExitMode, dynExitPrice, dynWickTrail, hadExistingDyn, saving, err }
             this._pendingRefreshRaf = null;
@@ -831,6 +832,15 @@
             });
         }
 
+        getPropEvaluation(brokerKey, snap) {
+            if (brokerKey !== 'mt5' || !snap || !snap.targetAccount) return null;
+            const pa = window.TVPropAudit && window.TVPropAudit.manager;
+            if (!pa || typeof pa.getAccountRules !== 'function') return null;
+            const cfg = pa.getAccountRules(String(snap.targetAccount.id));
+            if (!cfg) return null;
+            return pa.evaluateAccountRules(snap.targetAccount, snap, snap.history || [], snap.positions || []);
+        }
+
         computeStructureSignature(brokerKey, snap, activeSub) {
             const targetId = snap.targetAccount ? String(snap.targetAccount.id || snap.targetAccount.fy_id || '') : '';
             const symQ = this.symbolFilter.trim().toUpperCase();
@@ -848,8 +858,15 @@
                 const dyn = this.getDynRule(o, accId);
                 return `${o.ticket || o.id}:${o.price || ''}:${tpEff.price}:${tpEff.stealth ? 1 : 0}:${slEff.price}:${slEff.stealth ? 1 : 0}:${dyn ? dyn.trigger_price : ''}`;
             }).join(',');
-            const accSig = snap.accounts.map((a) => `${a.id || a.fy_id}:${a.connected !== false}`).join(',');
-            const histSig = activeSub === 'history' ? String(snap.history.length) : '';
+            const pa = window.TVPropAudit && window.TVPropAudit.manager;
+            const accSig = snap.accounts.map((a) => {
+                const aid = a.id || a.fy_id;
+                const pc = (brokerKey === 'mt5' && pa) ? pa.getAccountRules(aid) : null;
+                return `${aid}:${a.connected !== false}:${pc ? pc.updatedAt : 0}`;
+            }).join(',');
+            const histSig = activeSub === 'history' ? `${this.historyViewMode}:${snap.history.length}` : String(snap.history.length ? 1 : 0);
+            const propCfg = (brokerKey === 'mt5' && pa && targetId) ? pa.getAccountRules(targetId) : null;
+            const propSig = propCfg ? `${propCfg.updatedAt}:${propCfg.selectedRuleId || 'daily_loss'}` : '';
             const actLen = (activeSub === 'activity' && window.TradeUIInstance) ? String(window.TradeUIInstance.activityLogs.length) : '';
             const editSig = this.inlineDraft ? `${this.inlineDraft.key}:${this.inlineDraft.dynEnabled}:${this.inlineDraft.dynExitMode}:${this.inlineDraft.hideTp}:${this.inlineDraft.hideSl}:${this.inlineDraft.saving}:${this.inlineDraft.err}` : '';
             let fltSig = '';
@@ -870,7 +887,7 @@
             }
             return [
                 brokerKey, targetId, snap.activeAccountId, snap.isInspectingOther,
-                activeSub, symQ, accSig, posSig, ordSig, histSig, actLen, fltSig,
+                activeSub, symQ, accSig, posSig, ordSig, histSig, propSig, actLen, fltSig,
                 this.confirmActionKey || '', editSig, this.getTheme().isDark
             ].join('|');
         }
@@ -879,7 +896,12 @@
             const slot = this.slots.get(brokerKey);
             if (!slot) return;
             const snap = this.getBrokerSnapshot(brokerKey);
-            const activeSub = this.subTabs[brokerKey] || 'positions';
+            let activeSub = this.subTabs[brokerKey] || 'positions';
+            const propEval = this.getPropEvaluation(brokerKey, snap);
+            if (activeSub === 'prop_rules' && !propEval) {
+                activeSub = 'positions';
+                this.subTabs[brokerKey] = 'positions';
+            }
             const nextSig = this.computeStructureSignature(brokerKey, snap, activeSub);
 
             if (!forceRebuild && this.structSigByBroker.get(brokerKey) === nextSig && slot.firstElementChild) {
@@ -951,6 +973,17 @@
                     setText(`[data-live="acc-eq-${a.id}"]`, `${m.currencySym}${fmtNum(m.equity)}`);
                     setText(`[data-live="acc-pnl-${a.id}"]`, fmtSignedMoney(m.unrealizedPnl, m.currencySym), m.unrealizedPnl >= 0 ? '#089981' : '#f23645');
                 }
+            }
+            const propEval = this.getPropEvaluation(brokerKey, snap);
+            if (propEval) {
+                const sc = { safe: '#089981', pass: '#089981', caution: '#d97706', critical: '#f23645', breached: '#f23645', info: '#2962ff' };
+                const dailyR = propEval.rules.find((r) => r.id === 'daily_loss');
+                const maxR = propEval.rules.find((r) => r.id === 'max_loss');
+                setText('[data-live="prop-daily-rem"]', propEval.dailyLimitUsd > 0 ? `${propEval.currencySym}${fmtNum(Math.max(0, propEval.dailyHeadroom))}` : 'None', dailyR ? (sc[dailyR.status] || theme.text) : theme.text);
+                setText('[data-live="prop-max-rem"]', propEval.maxLimitUsd > 0 ? `${propEval.currencySym}${fmtNum(Math.max(0, propEval.maxHeadroom))}` : 'None', maxR ? (sc[maxR.status] || theme.text) : theme.text);
+                setText('[data-live="prop-safe-risk"]', `${propEval.currencySym}${fmtNum(propEval.safeRiskUsd)}`);
+                setText('[data-live="prop-sel-headline"]', propEval.selectedRule.headline, sc[propEval.selectedRule.status] || theme.text);
+                setText('[data-live="prop-sel-guide"]', propEval.selectedRule.guide);
             }
         }
 
@@ -1044,6 +1077,67 @@
 
                     <div class="tv-bp-acc-group">${controlsRight}</div>
                 </div>
+                ${this.renderPropGuardStripHtml(brokerKey, snap, theme)}
+            `;
+        }
+
+        renderPropGuardStripHtml(brokerKey, snap, theme) {
+            const evalRes = this.getPropEvaluation(brokerKey, snap);
+            if (!evalRes) return '';
+            const cfg = evalRes.cfg;
+            const targetId = String(snap.targetAccount.id);
+            const statusStyle = (st) => {
+                if (st === 'breached' || st === 'critical') return { fg: '#f23645', bg: 'rgba(242,54,69,0.12)', br: 'rgba(242,54,69,0.4)' };
+                if (st === 'caution') return { fg: '#d97706', bg: 'rgba(245,158,11,0.12)', br: 'rgba(245,158,11,0.45)' };
+                if (st === 'info') return { fg: theme.accent, bg: 'rgba(41,98,255,0.10)', br: 'rgba(41,98,255,0.35)' };
+                return { fg: '#089981', bg: 'rgba(8,153,129,0.12)', br: 'rgba(8,153,129,0.38)' };
+            };
+            const ov = statusStyle(evalRes.overall);
+            const sel = evalRes.selectedRule;
+            const selSt = statusStyle(sel.status);
+            const dailyR = evalRes.rules.find((r) => r.id === 'daily_loss');
+            const maxR = evalRes.rules.find((r) => r.id === 'max_loss');
+            const dailyCol = dailyR ? statusStyle(dailyR.status).fg : theme.text;
+            const maxCol = maxR ? statusStyle(maxR.status).fg : theme.text;
+
+            const pills = evalRes.rules.map((r) => {
+                const isSel = r.id === sel.id;
+                const rs = statusStyle(r.status);
+                const activeCss = isSel
+                    ? `background:${rs.fg};color:#ffffff;border-color:${rs.fg};`
+                    : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`;
+                return `
+                    <button type="button" class="tv-bp-btn tv-bp-prop-select-rule" data-rule-id="${escHtml(r.id)}" style="${activeCss}display:inline-flex;align-items:center;gap:5px;padding:2px 8px;font-size:11px;">
+                        <span style="width:6px;height:6px;border-radius:50%;background:${isSel ? '#ffffff' : rs.fg};"></span>
+                        <span>${escHtml(r.title)}</span>
+                        <span style="opacity:${isSel ? '0.92' : '0.75'};font-weight:700;">${escHtml(r.badge)}</span>
+                    </button>
+                `;
+            }).join('');
+
+            return `
+                <div class="tv-bp-prop-guard" style="background:${theme.subBg};border-bottom:1px solid ${theme.border};padding:6px 12px;display:flex;flex-direction:column;gap:5px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span class="tv-bp-pill" style="background:${ov.bg};color:${ov.fg};border:1px solid ${ov.br};">🛡 ${escHtml(cfg.firmName || 'The5ers')} · ${escHtml(cfg.programName)} · ${escHtml(cfg.phaseLabel)} ($${Math.round(Number(cfg.initialBalance || cfg.accountSize || 0) / 1000)}K)</span>
+                            <span style="font-size:11px;color:${theme.muted};">Daily Left: <strong data-live="prop-daily-rem" style="color:${dailyCol};">${evalRes.dailyLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.dailyHeadroom))}` : 'None'}</strong></span>
+                            <span style="font-size:11px;color:${theme.muted};">Max Cushion: <strong data-live="prop-max-rem" style="color:${maxCol};">${evalRes.maxLimitUsd > 0 ? `${evalRes.currencySym}${fmtNum(Math.max(0, evalRes.maxHeadroom))}` : 'None'}</strong></span>
+                            <span style="font-size:11px;color:${theme.muted};">Safe Risk Budget: <strong data-live="prop-safe-risk" style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.safeRiskUsd)}</strong></span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            ${!evalRes.historyLoaded ? `<button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.accent};border-color:${theme.border};padding:2px 8px;font-size:11px;">↻ Sync Deals for Exact Day Ref</button>` : ''}
+                            <button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(targetId)}" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};padding:2px 8px;font-size:11px;">⚙ Prop Rules</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${pills}</div>
+                    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:5px 9px;border-radius:5px;background:${theme.bg};border:1px solid ${theme.border};border-left:3px solid ${selSt.fg};font-size:11.5px;line-height:1.4;">
+                        <div>
+                            <strong data-live="prop-sel-headline" style="color:${selSt.fg};">${escHtml(sel.headline)}</strong>
+                            <span style="color:${theme.muted};margin:0 6px;">·</span>
+                            <span data-live="prop-sel-guide" style="color:${theme.text};">${escHtml(sel.guide)}</span>
+                        </div>
+                    </div>
+                </div>
             `;
         }
 
@@ -1056,12 +1150,14 @@
             const fltLabel = fltDiff > 0
                 ? `Fleet (⚠ ${fltDiff})`
                 : (fltPending > 0 ? `Fleet (${fltPending})` : 'Fleet');
+            const propEval = this.getPropEvaluation(brokerKey, snap);
             const tabs = brokerKey === 'mt5'
                 ? [
                     { id: 'positions', label: `Positions${snap.positions.length ? ` (${snap.positions.length})` : ''}` },
                     { id: 'orders', label: `Orders${snap.orders.length ? ` (${snap.orders.length})` : ''}` },
                     { id: 'fleet', label: fltLabel, hasAlert: fltDiff > 0 },
                     { id: 'all_accounts', label: `All Accounts (${snap.accounts.length})` },
+                    ...(propEval ? [{ id: 'prop_rules', label: '🛡 Rules Audit', hasAlert: propEval.overall === 'critical' || propEval.overall === 'breached' }] : []),
                     { id: 'history', label: `History${snap.history.length ? ` (${snap.history.length})` : ''}` },
                     { id: 'activity', label: 'Activity' }
                 ]
@@ -1375,10 +1471,11 @@
             }
 
             if (activeSub === 'all_accounts' && brokerKey === 'mt5') {
+                const pa = window.TVPropAudit && window.TVPropAudit.manager;
                 return `
                     <table class="tv-bp-table">
                         <thead><tr>
-                            <th style="${thStyle}">Account</th><th style="${thStyle}">Server / Login</th><th style="${thStyle}">Status</th><th style="${thStyle}">Balance</th><th style="${thStyle}">Equity</th><th style="${thStyle}">Floating PnL</th><th style="${thStyle}">Open / Ord</th><th style="${thStyle}text-align:right;">Manage</th>
+                            <th style="${thStyle}">Account</th><th style="${thStyle}">Server / Login</th><th style="${thStyle}">Status</th><th style="${thStyle}">Balance</th><th style="${thStyle}">Equity</th><th style="${thStyle}">Floating PnL</th><th style="${thStyle}">Open / Ord</th><th style="${thStyle}">Prop Rules</th><th style="${thStyle}text-align:right;">Manage</th>
                         </tr></thead>
                         <tbody>
                             ${snap.accounts.map((a) => {
@@ -1390,6 +1487,10 @@
                                 const exKey = `exit_acc:mt5:${a.id}`;
                                 const isConfEx = this.confirmActionKey === exKey;
                                 const hasOpen = m.positions.length > 0 || m.orders.length > 0;
+                                const pCfg = pa ? pa.getAccountRules(a.id) : null;
+                                const propBtnHtml = pCfg
+                                    ? `<button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(a.id)}" style="background:rgba(8,153,129,0.12);color:#089981;border-color:rgba(8,153,129,0.4);">🛡 ${escHtml(pCfg.firmName || '5ers')} · ${escHtml(pCfg.programName)} ${escHtml(pCfg.phaseLabel)}</button>`
+                                    : `<button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(a.id)}" style="background:${theme.pillBg};color:${theme.muted};border-color:${theme.border};">+ Set Prop Rules</button>`;
                                 return `
                                     <tr style="background:${isInsp ? (theme.isDark ? 'rgba(41,98,255,0.08)' : 'rgba(41,98,255,0.04)') : 'transparent'};">
                                         <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(a.nickname || a.broker || `Account ${a.id}`)}</strong> ${isAct ? `<span class="tv-bp-pill" style="background:rgba(8,153,129,0.12);color:#089981;">Active</span>` : ''}</td>
@@ -1399,6 +1500,7 @@
                                         <td style="border-bottom:1px solid ${theme.border};" data-live="acc-eq-${escHtml(a.id)}"><strong>${m.currencySym}${fmtNum(m.equity)}</strong></td>
                                         <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${pnlCol};" data-live="acc-pnl-${escHtml(a.id)}">${fmtSignedMoney(m.unrealizedPnl, m.currencySym)}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${m.positions.length} pos / ${m.orders.length} ord</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${propBtnHtml}</td>
                                         <td style="border-bottom:1px solid ${theme.border};text-align:right;">
                                             <button type="button" class="tv-bp-btn tv-bp-inspect-acc" data-account="${escHtml(a.id)}" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">Inspect</button>
                                             ${!isAct ? `<button type="button" class="tv-bp-btn tv-bp-activate-acc" data-account="${escHtml(a.id)}" style="background:${theme.accent};color:#fff;">Set Active</button>` : ''}
@@ -1415,6 +1517,59 @@
                 `;
             }
 
+            if (activeSub === 'prop_rules' && brokerKey === 'mt5') {
+                const evalRes = this.getPropEvaluation(brokerKey, snap);
+                if (!evalRes) {
+                    return `<div style="padding:28px;text-align:center;color:${theme.muted};">No prop rules active for this account.</div>`;
+                }
+                const cfg = evalRes.cfg;
+                const statusStyle = (st) => {
+                    if (st === 'breached' || st === 'critical') return { fg: '#f23645', bg: 'rgba(242,54,69,0.12)', lbl: st.toUpperCase() };
+                    if (st === 'caution') return { fg: '#d97706', bg: 'rgba(245,158,11,0.14)', lbl: 'CAUTION' };
+                    if (st === 'pass') return { fg: '#089981', bg: 'rgba(8,153,129,0.14)', lbl: 'MET' };
+                    if (st === 'info') return { fg: theme.accent, bg: 'rgba(41,98,255,0.10)', lbl: 'RULE' };
+                    return { fg: '#089981', bg: 'rgba(8,153,129,0.12)', lbl: 'SAFE' };
+                };
+                return `
+                    <div style="padding:12px 14px;display:flex;flex-direction:column;gap:12px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                            <div style="font-size:12px;color:${theme.muted};display:flex;gap:14px;flex-wrap:wrap;">
+                                <span>Server Day (UTC+${cfg.serverUtcOffsetHours ?? 3}): <strong style="color:${theme.text};">${escHtml(evalRes.dayKey)}</strong></span>
+                                <span>Day Start Bal: <strong style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dayStartBalance)}</strong></span>
+                                <span>Day Eq Ref: <strong style="color:${theme.text};">${evalRes.currencySym}${fmtNum(evalRes.dailyRef)}</strong></span>
+                                <span>Today Closed PnL: <strong style="color:${evalRes.todaysClosedPnl >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(evalRes.todaysClosedPnl, evalRes.currencySym)}</strong></span>
+                                <span>Max Floor: <strong style="color:${theme.text};">${evalRes.maxFloor > 0 ? `${evalRes.currencySym}${fmtNum(evalRes.maxFloor)}` : '—'}</strong></span>
+                            </div>
+                            <div style="display:flex;gap:6px;">
+                                <button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.pillBg};color:${theme.text};border-color:${theme.border};">↻ Sync History</button>
+                                <button type="button" class="tv-bp-btn tv-bp-prop-config" data-account="${escHtml(snap.targetAccount.id)}" style="background:${theme.accent};color:#fff;">⚙ Edit / Refetch Live Rules</button>
+                            </div>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:10px;">
+                            ${evalRes.rules.map((r) => {
+                                const st = statusStyle(r.status);
+                                const isSel = r.id === evalRes.selectedRule.id;
+                                const pct = Math.max(0, Math.min(100, Number(r.usedPct || 0)));
+                                return `
+                                    <div class="tv-bp-prop-select-rule" data-rule-id="${escHtml(r.id)}" style="cursor:pointer;padding:10px 12px;border-radius:7px;border:1px solid ${isSel ? st.fg : theme.border};background:${theme.subBg};box-shadow:${isSel ? `0 0 0 1px ${st.fg}` : 'none'};display:flex;flex-direction:column;gap:6px;">
+                                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                                            <strong style="font-size:12px;">${escHtml(r.title)} <span style="color:${theme.muted};font-weight:600;">(${escHtml(r.badge)})</span></strong>
+                                            <span class="tv-bp-pill" style="background:${st.bg};color:${st.fg};">${st.lbl}</span>
+                                        </div>
+                                        <div style="font-size:12.5px;font-weight:700;color:${st.fg};">${escHtml(r.headline)}</div>
+                                        <div style="height:5px;border-radius:3px;background:${theme.border};overflow:hidden;">
+                                            <div style="height:100%;width:${pct.toFixed(1)}%;background:${st.fg};"></div>
+                                        </div>
+                                        <div style="font-size:11px;color:${theme.muted};">${escHtml(r.subline)}</div>
+                                        <div style="font-size:11px;color:${theme.text};line-height:1.4;border-top:1px dashed ${theme.border};padding-top:5px;">${escHtml(r.guide)}</div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
             if (activeSub === 'history') {
                 if (!snap.history.length) {
                     return `
@@ -1424,18 +1579,94 @@
                         </div>
                     `;
                 }
+                const symQ = this.symbolFilter.trim().toUpperCase();
+                const paMod = window.TVPropAudit;
+                const pairedAll = (brokerKey === 'mt5' && paMod && typeof paMod.buildPairedTradeHistory === 'function')
+                    ? paMod.buildPairedTradeHistory(snap.history, snap.positions)
+                    : null;
+                const usePaired = Boolean(pairedAll && this.historyViewMode !== 'raw');
+                const rowsList = usePaired
+                    ? (symQ ? pairedAll.filter((r) => cleanSymName(r.symbol).includes(symQ)) : pairedAll)
+                    : (symQ ? snap.history.filter((h) => cleanSymName(h.symbol).includes(symQ)) : snap.history);
+                const tradeOnlyCount = pairedAll ? pairedAll.filter((r) => r.kind === 'trade').length : rowsList.length;
+
+                const toolbarHtml = `
+                    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:${theme.subBg};border-bottom:1px solid ${theme.border};gap:8px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            ${pairedAll ? `
+                                <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="paired" style="${usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Paired Trades (${tradeOnlyCount})</button>
+                                <button type="button" class="tv-bp-btn tv-bp-hist-mode" data-mode="raw" style="${!usePaired ? `background:${theme.isDark ? theme.accent : '#131722'};color:#fff;border-color:transparent;` : `background:${theme.bg};color:${theme.text};border-color:${theme.border};`}">Raw Deals (${snap.history.length})</button>
+                            ` : `<span style="font-size:11px;color:${theme.muted};">${rowsList.length} closed trades</span>`}
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <span style="font-size:11px;color:${theme.muted};">${usePaired ? 'Entry & exit paired per execution (incl. partials & scaling)' : 'Raw broker deal ledger'}</span>
+                            ${brokerKey === 'mt5' ? `<button type="button" class="tv-bp-btn tv-bp-load-history" style="background:${theme.bg};color:${theme.text};border-color:${theme.border};">↻ Sync History</button>` : ''}
+                        </div>
+                    </div>
+                `;
+
+                if (usePaired) {
+                    return `
+                        ${toolbarHtml}
+                        <table class="tv-bp-table">
+                            <thead><tr>
+                                <th style="${thStyle}">Symbol / Position</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Net Profit</th><th style="${thStyle}">Duration · Closed</th>
+                            </tr></thead>
+                            <tbody>
+                                ${rowsList.slice(0, 150).map((r) => {
+                                    if (r.kind === 'ledger') {
+                                        const lProf = Number(r.profit || 0);
+                                        return `
+                                            <tr>
+                                                <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(r.symbol || 'BALANCE')}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(r.ticket || '')}</span></td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(r.type || 'BALANCE')}</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">—</td>
+                                                <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${lProf >= 0 ? '#089981' : '#f23645'};">${fmtSignedMoney(lProf, snap.currencySym)}</td>
+                                                <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${escHtml(fmtTimeCell(r.closeTime || r.time))}</td>
+                                            </tr>
+                                        `;
+                                    }
+                                    const net = Number(r.profit || 0);
+                                    const sideCol = r.type === 'BUY' ? '#089981' : '#f23645';
+                                    const tags = [
+                                        r.isPartialExit ? `<span class="tv-bp-pill" style="background:rgba(41,98,255,0.10);color:${theme.accent};">Partial${r.stillPartiallyOpen ? ' (Open)' : ''}</span>` : '',
+                                        r.isScaledIn ? `<span class="tv-bp-pill" style="background:rgba(139,92,246,0.12);color:#8b5cf6;">Scaled ×${r.inCount || 2}</span>` : '',
+                                        r.orphanOut ? `<span class="tv-bp-pill" style="background:${theme.pillBg};color:${theme.muted};">Prior Window</span>` : ''
+                                    ].filter(Boolean).join(' ');
+                                    const feeTip = `Gross: ${fmtSignedMoney(r.gross_profit != null ? r.gross_profit : net, snap.currencySym)} | Swap: ${fmtSignedMoney(r.swap || 0, snap.currencySym)} | Comm: ${fmtSignedMoney(r.commission || 0, snap.currencySym)}`;
+                                    const durStr = paMod && typeof paMod.fmtDuration === 'function' ? paMod.fmtDuration(r.durationMs) : '';
+                                    return `
+                                        <tr>
+                                            <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(r.symbol || '—')}</strong> <span style="color:${theme.muted};font-size:11px;">Pos #${escHtml(r.positionId || r.ticket || '')}</span> ${tags}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${sideCol};">${escHtml(r.type || 'TRADE')}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};">${fmtNum(r.lots, 2)}${r.isPartialExit && r.totalPosLots && Number(r.totalPosLots) > Number(r.lots) ? `<span style="color:${theme.muted};font-size:10.5px;"> / ${fmtNum(r.totalPosLots, 2)}</span>` : ''}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};">${r.open_price ? fmtNum(r.open_price, 3) : '—'}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};">${r.close_price ? fmtNum(r.close_price, 3) : '—'}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};font-weight:700;color:${net >= 0 ? '#089981' : '#f23645'};" title="${escHtml(feeTip)}">${fmtSignedMoney(net, snap.currencySym)}</td>
+                                            <td style="border-bottom:1px solid ${theme.border};color:${theme.muted};">${durStr && durStr !== '—' ? `<strong>${escHtml(durStr)}</strong> · ` : ''}${escHtml(fmtTimeCell(r.closeTime || r.time))}</td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    `;
+                }
+
                 return `
+                    ${toolbarHtml}
                     <table class="tv-bp-table">
                         <thead><tr>
                             <th style="${thStyle}">Symbol / Ticket</th><th style="${thStyle}">Side</th><th style="${thStyle}">Lots</th><th style="${thStyle}">Open</th><th style="${thStyle}">Close</th><th style="${thStyle}">Profit</th><th style="${thStyle}">Time</th>
                         </tr></thead>
                         <tbody>
-                            ${snap.history.slice(0, 150).map((h) => {
+                            ${rowsList.slice(0, 150).map((h) => {
                                 const prof = Number(h.profit || 0);
                                 return `
                                     <tr>
                                         <td style="border-bottom:1px solid ${theme.border};"><strong>${escHtml(h.symbol || '—')}</strong> <span style="color:${theme.muted};font-size:11px;">#${escHtml(h.ticket || h.deal || '')}</span></td>
-                                        <td style="border-bottom:1px solid ${theme.border};">${escHtml(h.type || 'TRADE')}</td>
+                                        <td style="border-bottom:1px solid ${theme.border};">${escHtml(h.type || 'TRADE')}${h.entry ? ` <span style="color:${theme.muted};font-size:10.5px;">(${escHtml(h.entry)})</span>` : ''}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${escHtml(h.lots || h.volume || '—')}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${h.open_price ? fmtNum(h.open_price, 3) : '—'}</td>
                                         <td style="border-bottom:1px solid ${theme.border};">${h.close_price || h.price ? fmtNum(h.close_price || h.price, 3) : '—'}</td>
@@ -2148,7 +2379,7 @@
                     const nextSub = btn.getAttribute('data-subtab');
                     this.subTabs[brokerKey] = nextSub;
                     this.confirmActionKey = null;
-                    if (nextSub === 'history' && brokerKey === 'mt5' && snap.targetAccount && !snap.history.length) {
+                    if ((nextSub === 'history' || nextSub === 'prop_rules') && brokerKey === 'mt5' && snap.targetAccount && !this.historyCache.has(String(snap.targetAccount.id))) {
                         this.loadMt5History(String(snap.targetAccount.id));
                     }
                     this.renderOrPatch(brokerKey, true);
@@ -2528,10 +2759,39 @@
                 };
             });
 
-            const loadHistBtn = slot.querySelector('.tv-bp-load-history');
-            if (loadHistBtn && snap.targetAccount) {
-                loadHistBtn.onclick = () => this.loadMt5History(String(snap.targetAccount.id));
-            }
+            slot.querySelectorAll('.tv-bp-load-history').forEach((btn) => {
+                if (snap.targetAccount) {
+                    btn.onclick = () => this.loadMt5History(String(snap.targetAccount.id));
+                }
+            });
+
+            slot.querySelectorAll('.tv-bp-hist-mode').forEach((btn) => {
+                btn.onclick = () => {
+                    this.historyViewMode = btn.getAttribute('data-mode') || 'paired';
+                    this.renderOrPatch(brokerKey, true);
+                };
+            });
+
+            slot.querySelectorAll('.tv-bp-prop-config').forEach((btn) => {
+                btn.onclick = () => {
+                    const accId = btn.getAttribute('data-account') || (snap.targetAccount && String(snap.targetAccount.id));
+                    const acc = snap.accounts.find((a) => String(a.id) === String(accId)) || snap.targetAccount;
+                    if (acc && window.TVPropAudit && window.TVPropAudit.manager) {
+                        window.TVPropAudit.manager.openRulesModal(acc, this.getTheme());
+                    }
+                };
+            });
+
+            slot.querySelectorAll('.tv-bp-prop-select-rule').forEach((btn) => {
+                btn.onclick = () => {
+                    const ruleId = btn.getAttribute('data-rule-id');
+                    const pa = window.TVPropAudit && window.TVPropAudit.manager;
+                    if (pa && snap.targetAccount && ruleId) {
+                        pa.setSelectedRule(String(snap.targetAccount.id), ruleId);
+                        this.renderOrPatch(brokerKey, true);
+                    }
+                };
+            });
 
             if (brokerKey === 'mt5' && window.TVFleetMirror) {
                 const fm = window.TVFleetMirror;
@@ -2727,6 +2987,16 @@
             if (this.subTabs[brokerKey] === 'orders') {
                 rows.push('Ticket,Symbol,Type,Lots,Price,TP,SL,Status');
                 snap.orders.forEach((o) => rows.push(`${o.ticket || o.id},${o.symbol},${o.type},${o.lots},${o.price || o.open_price},${o.tp || ''},${o.sl || ''},${o.status || 'Working'}`));
+            } else if (this.subTabs[brokerKey] === 'history') {
+                const pa = window.TVPropAudit;
+                if (brokerKey === 'mt5' && pa && typeof pa.buildPairedTradeHistory === 'function' && this.historyViewMode !== 'raw') {
+                    const paired = pa.buildPairedTradeHistory(snap.history || [], snap.positions || []);
+                    rows.push('PositionId,Symbol,Side,Lots,OpenPrice,ClosePrice,GrossProfit,Swap,Commission,NetProfit,OpenTime,CloseTime');
+                    paired.forEach((r) => rows.push(`${r.positionId || r.ticket},${r.symbol},${r.type},${r.lots},${r.open_price || ''},${r.close_price || ''},${r.gross_profit ?? r.profit},${r.swap || 0},${r.commission || 0},${r.profit || 0},${r.openTime || ''},${r.closeTime || r.time || ''}`));
+                } else {
+                    rows.push('Ticket,Symbol,Side,Lots,OpenPrice,ClosePrice,Profit,Time');
+                    (snap.history || []).forEach((h) => rows.push(`${h.ticket || h.deal || ''},${h.symbol || ''},${h.type || ''},${h.lots || h.volume || ''},${h.open_price || ''},${h.close_price || h.price || ''},${h.profit || 0},${h.closeTime || h.time || ''}`));
+                }
             } else {
                 rows.push('Ticket,Symbol,Side,Lots,OpenPrice,TP,SL,Profit');
                 snap.positions.forEach((p) => rows.push(`${p.ticket},${p.symbol},${p.type},${p.lots},${p.open_price},${p.tp || ''},${p.sl || ''},${p.profit || 0}`));

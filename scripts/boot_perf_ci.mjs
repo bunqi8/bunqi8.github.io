@@ -1046,6 +1046,96 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
             const unlinkedOk = unlinkCalled && (fm.getDiscoveryState()?.counts?.diff || 0) === 0;
             fleetUiWorks = noLegacyFleetDom && ordHasLinkAndWarn && mt5SubBadgeWarn && fleetHasDiffBtn && fleetHas202 && fleetNoExecuted203 && fleetNoOtherTicker204 && fleetPreviewOk && draftOk && chartHasReviewReject && unlinkedOk;
             fleetDebug = { noLegacyFleetDom, ordHasLinkAndWarn, mt5SubBadgeWarn, fleetHasDiffBtn, fleetHas202, fleetNoExecuted203, fleetNoOtherTicker204, fleetPreviewOk, fleetPreviewDbg, draftOk, chartHasReviewReject, unlinkedOk };
+
+            // --- Paired History + Account-Scoped Prop Rules Audit CI Test ---
+            let propAuditWorks = false;
+            let propAuditDbg = null;
+            try {
+              const pa = window.TVPropAudit;
+              const nowMs = Date.now();
+              const dealsSample = [
+                { ticket: 1, symbol: 'BALANCE', type: 'BALANCE', entry: 'IN', volume: 0, price: 0, profit: 5000, swap: 0, commission: 0, fee: 0, time: nowMs - 86400000 * 3, position_id: 0 },
+                // Exact user scenario: IN $0 + OUT -$11.48
+                { ticket: 10, symbol: 'XAUUSD', type: 'SELL', entry: 'IN', volume: 0.01, price: 3870.23, profit: 0, swap: 0, commission: -0.02, fee: 0, time: nowMs - 7200000, position_id: 501 },
+                { ticket: 11, symbol: 'XAUUSD', type: 'BUY', entry: 'OUT', volume: 0.01, price: 3881.71, profit: -11.48, swap: -0.10, commission: -0.02, fee: 0, time: nowMs - 3600000, position_id: 501 },
+                // Partial exit (0.03 -> 0.01 + 0.02)
+                { ticket: 12, symbol: 'XAUUSD', type: 'BUY', entry: 'IN', volume: 0.03, price: 4000, profit: 0, swap: 0, commission: -0.30, fee: 0, time: nowMs - 3500000, position_id: 502 },
+                { ticket: 13, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.01, price: 4010, profit: 10, swap: 0, commission: 0, fee: 0, time: nowMs - 3400000, position_id: 502 },
+                { ticket: 14, symbol: 'XAUUSD', type: 'SELL', entry: 'OUT', volume: 0.02, price: 4020, profit: 40, swap: 0, commission: 0, fee: 0, time: nowMs - 3300000, position_id: 502 },
+                // Scaled entry (0.01 @ 100 + 0.01 @ 102 -> 0.02 @ 105)
+                { ticket: 15, symbol: 'BTCUSD', type: 'BUY', entry: 'IN', volume: 0.01, price: 100, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 2000000, position_id: 503 },
+                { ticket: 16, symbol: 'BTCUSD', type: 'BUY', entry: 'IN', volume: 0.01, price: 102, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 1900000, position_id: 503 },
+                { ticket: 17, symbol: 'BTCUSD', type: 'SELL', entry: 'OUT', volume: 0.02, price: 105, profit: 80, swap: 0, commission: 0, fee: 0, time: nowMs - 1800000, position_id: 503 },
+                // Legacy FIFO without position_id
+                { ticket: 18, symbol: 'EURUSD', type: 'SELL', entry: 'IN', volume: 0.02, price: 1.1000, profit: 0, swap: 0, commission: 0, fee: 0, time: nowMs - 1000000, position_id: 0 },
+                { ticket: 19, symbol: 'EURUSD', type: 'BUY', entry: 'OUT', volume: 0.02, price: 1.0950, profit: 100, swap: 0, commission: 0, fee: 0, time: nowMs - 900000, position_id: 0 },
+              ];
+              const paired = pa ? pa.buildPairedTradeHistory(dealsSample, []) : [];
+              const p501 = paired.find((r) => Number(r.positionId) === 501);
+              const p502 = paired.filter((r) => Number(r.positionId) === 502);
+              const p503 = paired.find((r) => Number(r.positionId) === 503);
+              const pEur = paired.find((r) => r.symbol === 'EURUSD');
+              const pairingOk = Boolean(
+                paired.length === 6 &&
+                p501 && p501.type === 'SELL' && Math.abs(p501.open_price - 3870.23) < 0.01 && Math.abs(p501.close_price - 3881.71) < 0.01 && Math.abs(p501.profit - (-11.62)) < 0.01 &&
+                p502.length === 2 && p502.every((x) => x.isPartialExit) && Math.abs(p502.reduce((s, x) => s + x.profit, 0) - 49.70) < 0.02 &&
+                p503 && p503.isScaledIn && Math.abs(p503.open_price - 101) < 0.01 &&
+                pEur && Math.abs(pEur.open_price - 1.1) < 0.001 && Math.abs(pEur.close_price - 1.095) < 0.001 && Math.abs(pEur.profit - 100) < 0.01
+              );
+
+              // Strict per-account Prop Audit checks
+              const prevAccList = api.accounts;
+              const prevActAcc = api.activeAccountId;
+              const prevInsp = bp.inspectedMt5AccountId;
+              api.accounts = [
+                { id: 'acc_5ers', broker: 'The5ers', nickname: '5ers 5K', login: 55001, server: 'FivePercent-Demo', connected: true, balance: 5118.38, equity: 5098.38, margin: 0, currency: 'USD', positions: [], orders: [] },
+                { id: 'acc_regular', broker: 'Regular', nickname: 'Regular Demo', login: 99001, server: 'Demo', connected: true, balance: 10000, equity: 10000, margin: 0, currency: 'USD', positions: [], orders: [] },
+              ];
+              api.activeAccountId = 'acc_regular';
+              bp.inspectedMt5AccountId = null;
+              bp.historyCache.set('acc_5ers', dealsSample);
+              bp.historyCache.set('acc_regular', dealsSample);
+              pa.manager.setAccountRules('acc_regular', null);
+              pa.manager.setAccountRules('acc_5ers', pa.manager.buildPresetConfig('high_stakes', 'step1', 5000));
+              const bcPreset = pa.manager.buildPresetConfig('bootcamp', 'step1', 100000);
+              const hgPreset = pa.manager.buildPresetConfig('hyper_growth', 'step1', 10000);
+              const presetsOk = bcPreset.dailyLossMode === 'none' && bcPreset.profitTargetPct === 6 && bcPreset.maxLossPct === 5 && hgPreset.dailyLossMode === 'daily_pause' && hgPreset.profitTargetPct === 10 && hgPreset.maxLossPct === 6;
+
+              bp.renderOrPatch('mt5', true);
+              const hiddenOnRegular = !document.querySelector('.tv-bp-prop-guard') && !document.querySelector('[data-subtab="prop_rules"]');
+
+              api.activeAccountId = 'acc_5ers';
+              bp.renderOrPatch('mt5', true);
+              const shownOn5ers = Boolean(document.querySelector('.tv-bp-prop-guard')) && Boolean(document.querySelector('[data-subtab="prop_rules"]'));
+
+              const maxLossPill = document.querySelector('.tv-bp-prop-select-rule[data-rule-id="max_loss"]');
+              if (maxLossPill) maxLossPill.click();
+              const selGuideText = document.querySelector('[data-live="prop-sel-guide"]')?.textContent || '';
+              const ruleSelectGuideOk = selGuideText.includes('Static stop-out floor') && selGuideText.includes('4,500');
+
+              // Paired vs Raw History UI check
+              const histTab = document.querySelector('[data-subtab="history"]');
+              if (histTab) histTab.click();
+              const pairedBodyText = document.querySelector('.tv-bp-body')?.textContent || '';
+              const histUiPairedOk = pairedBodyText.includes('Pos #501') && pairedBodyText.includes('Partial') && pairedBodyText.includes('Scaled');
+
+              api.activeAccountId = 'acc_regular';
+              bp.renderOrPatch('mt5', true);
+              const hiddenAgainOnRegular = !document.querySelector('.tv-bp-prop-guard');
+
+              pa.manager.setAccountRules('acc_5ers', null);
+              bp.historyCache.delete('acc_5ers');
+              bp.historyCache.delete('acc_regular');
+              api.accounts = prevAccList;
+              api.activeAccountId = prevActAcc;
+              bp.inspectedMt5AccountId = prevInsp;
+
+              propAuditWorks = pairingOk && presetsOk && hiddenOnRegular && shownOn5ers && ruleSelectGuideOk && histUiPairedOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, presetsOk, hiddenOnRegular, shownOn5ers, ruleSelectGuideOk, histUiPairedOk, hiddenAgainOnRegular, selGuideText };
+            } catch (pe) {
+              propAuditDbg = { err: String(pe && pe.message || pe) };
+            }
+            if (!propAuditWorks) throw new Error('PropAudit/PairedHistory CI check failed: ' + JSON.stringify(propAuditDbg));
           } finally {
             fm.clearAllGhosts();
             api.accounts = prevAccs;

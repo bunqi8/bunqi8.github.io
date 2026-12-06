@@ -3199,12 +3199,14 @@
 
         async fetchOrderHistory(accountId = null) {
             const targetId = accountId || (this.getActiveAccount() ? this.getActiveAccount().id : null);
-            let remoteHistory = [];
+            let cachedHistory = [];
+            let liveHistory = [];
 
             try {
                 const cached = localStorage.getItem(`mt5_history_cache_${targetId}`);
                 if (cached) {
-                    remoteHistory = JSON.parse(cached);
+                    const parsed = JSON.parse(cached);
+                    if (Array.isArray(parsed)) cachedHistory = parsed;
                 }
             } catch (_) {}
 
@@ -3221,16 +3223,16 @@
                                 limit: 1000
                             }, 4000);
                             if (wsRes && wsRes.history && Array.isArray(wsRes.history) && wsRes.history.length > 0) {
-                                remoteHistory = wsRes.history;
+                                liveHistory = wsRes.history;
                                 this._historyEndpointSupported = true;
                                 try {
-                                    localStorage.setItem(`mt5_history_cache_${targetId}`, JSON.stringify(remoteHistory));
+                                    localStorage.setItem(`mt5_history_cache_${targetId}`, JSON.stringify(liveHistory));
                                 } catch (_) {}
                             }
                         } catch (_) {}
 
-                        // 2. HTTP REST fallback
-                        if (remoteHistory.length === 0 && ep.url) {
+                        // 2. HTTP REST fallback (when WS failed or returned empty, regardless of offline cache)
+                        if (liveHistory.length === 0 && ep.url) {
                             const accParam = targetId ? `?account_id=${encodeURIComponent(targetId)}&days=3650&limit=1000` : '?days=3650&limit=1000';
                             const res = await fetch(`${ep.url}/api/history${accParam}`, {
                                 headers: this.getReqHeaders(ep)
@@ -3238,10 +3240,10 @@
                             if (res.ok) {
                                 const data = await res.json();
                                 if (data.history && data.history.length > 0) {
-                                    remoteHistory = data.history;
+                                    liveHistory = data.history;
                                     this._historyEndpointSupported = true;
                                     try {
-                                        localStorage.setItem(`mt5_history_cache_${targetId}`, JSON.stringify(remoteHistory));
+                                        localStorage.setItem(`mt5_history_cache_${targetId}`, JSON.stringify(liveHistory));
                                     } catch (_) {}
                                 }
                             } else if (res.status === 404) {
@@ -3251,6 +3253,8 @@
                     }
                 } catch (e) {}
             }
+
+            const remoteHistory = liveHistory.length > 0 ? liveHistory : cachedHistory;
 
             const localHistory = this.getStoredTradeHistory(targetId);
             const combinedMap = new Map();
