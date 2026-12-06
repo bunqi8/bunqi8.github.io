@@ -468,14 +468,9 @@ async function fetchExpiries() {
             if (!currentExpiry) { const f = expiries.filter(e => e.baseTicker === window.ACTIVE_BASE_TICKER); if (f.length > 0) selectExpiry(f[f.length - 1]); }
         }
         
-        // Ensure HuggingFace root sync completes (triggered on-demand since deferred from initial chart boot)
-        if (window.SyncManager && typeof window.SyncManager.ensureRootSynced === 'function') {
-            await window.SyncManager.ensureRootSynced();
-        } else if (window.SyncManager._syncPromise) {
+        // Wait for the sync that was already started by cache.js on page load
+        if (window.SyncManager._syncPromise) {
             await window.SyncManager._syncPromise;
-        }
-        if (!window.db && typeof window.__ensureDuckDB === 'function') {
-            window.__ensureDuckDB();
         }
         
         const fresh = await window.SyncManager.getAllExpiries();

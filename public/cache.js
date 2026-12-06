@@ -434,22 +434,12 @@ const SyncManager = {
             // Kick off CSV sync in background for all base tickers
             this.syncCsvExpiries(baseTickers).catch(e => console.error("CSV sync failed", e));
             
-            // Query trackers across all HF datasets with bounded concurrency so background sync never saturates browser pipe
-            const trackerTickers = baseTickers.slice();
-            const runConcurrent = async (items, workerCount, fn) => {
-                let idx = 0;
-                const workers = Array.from({ length: Math.min(workerCount, items.length) }, async () => {
-                    while (idx < items.length) {
-                        const cur = items[idx++];
-                        await fn(cur);
-                    }
-                });
-                await Promise.all(workers);
-            };
-            await runConcurrent(trackerTickers, 4, async (baseTicker) => {
+            // Query trackers across all HF datasets (including MCX commodities, which provide _tracker.csv)
+            const trackerTickers = baseTickers;
+            await Promise.all(trackerTickers.map(async (baseTicker) => {
                 try {
                     const trackerUrl = `https://huggingface.co/datasets/deep776/FYERS_${baseTicker}/resolve/main/${baseTicker}/${baseTicker}_tracker.csv`;
-                    const trRes = await fetch(trackerUrl, { signal: AbortSignal.timeout(10000) });
+                    const trRes = await fetch(trackerUrl);
                     if (!trRes.ok) return;
                     const text = await trRes.text();
                     
@@ -503,7 +493,7 @@ const SyncManager = {
                 } catch (e) {
                     console.error("Failed to fetch tracker for", baseTicker, e);
                 }
-            });
+            }));
 
             const cachedExpiries = await this.getAllExpiries();
             const cacheMap = {};
@@ -590,16 +580,6 @@ const SyncManager = {
         }
     },
     
-    ensureRootSynced() {
-        if (!this._rootSyncPromise) {
-            const baseInit = this._syncPromise || this.init();
-            this._rootSyncPromise = baseInit.then(() => this.syncRoot()).catch((e) => {
-                console.warn("[SyncManager] ensureRootSynced error:", e);
-            });
-        }
-        return this._rootSyncPromise;
-    },
-
     async _processQueue(outdatedQueue) {
         if (this._isProcessingQueue) return;
         this._isProcessingQueue = true;
@@ -619,37 +599,18 @@ const SyncManager = {
 
 window.SyncManager = SyncManager;
 
-// Open local IndexedDB immediately (~2ms, zero network), and defer HF remote syncs until after tv:chartReady
-SyncManager._syncPromise = SyncManager.init();
-
-const _startSyncPostChart = () => {
-    let triggered = false;
-    const kick = () => {
-        if (triggered) return;
-        triggered = true;
-        setTimeout(() => {
-            SyncManager.ensureRootSynced();
-        }, 500);
-        setTimeout(() => {
-            SyncManager.garbageCollectCache().catch(e => console.debug("Startup Parquet GC note:", e));
-        }, 15000);
-    };
-    if (window.__tvChartReady) {
-        kick();
-    } else {
-        window.addEventListener('tv:chartReady', kick, { once: true });
-        setTimeout(kick, 12000);
-    }
-};
-_startSyncPostChart();
+// Start syncing immediately on page load — don't wait for Options Chain or TradingView
+SyncManager._syncPromise = SyncManager.init().then(() => SyncManager.syncRoot());
 
 // Poll every 60 seconds to detect new backend uploads (golden period rollover)
 setInterval(() => {
-    if (window.__tvChartReady || SyncManager._rootSyncPromise) {
-        SyncManager.syncRoot();
-    }
+    SyncManager.syncRoot();
 }, 60000);
 
+// Schedule 7-day LRU garbage collection (startup + hourly)
+setTimeout(() => {
+    SyncManager.garbageCollectCache().catch(e => console.debug("Startup Parquet GC note:", e));
+}, 5000);
 setInterval(() => {
     SyncManager.garbageCollectCache().catch(e => console.debug("Hourly Parquet GC note:", e));
 }, 3600000);

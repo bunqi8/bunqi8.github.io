@@ -1239,9 +1239,7 @@
                                 ${!isActive ? `<button class="mt5-btn-set-active" data-id="${acc.id}" style="background: ${theme.primarySoft}; color: ${theme.primary}; border: 1px solid ${theme.primaryBorder}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;" title="Show this account on chart">⚡ Feed</button>` : ''}
                                 ${acc.is_connected ? (() => {
                                     const algoOn = Boolean(acc.trade_allowed);
-                                    const hasActive = Boolean(window.MT5API && typeof window.MT5API.hasActiveTradesForAccount === 'function' && window.MT5API.hasActiveTradesForAccount(acc.id));
-                                    const algoLocked = Boolean(algoOn && hasActive);
-                                    return `<button class="mt5-btn-toggle-algo" data-id="${acc.id}" data-enabled="${algoOn ? '1' : '0'}" data-locked="${algoLocked ? '1' : '0'}" ${algoLocked ? 'disabled' : ''} style="background: ${algoOn ? theme.successSoft : 'rgba(242,54,69,0.12)'}; color: ${algoOn ? theme.success : '#f23645'}; border: 1px solid ${algoOn ? theme.successBorder : 'rgba(242,54,69,0.35)'}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; cursor: ${algoLocked ? 'not-allowed' : 'pointer'}; opacity: ${algoLocked ? '0.88' : '1'};" title="${algoLocked ? 'Algo Trading locked ON while positions or orders are active' : (algoOn ? 'Algo Trading ON in MT5 — click to disable' : 'Algo Trading OFF in MT5 (blocks orders & SL/TP drag) — click to enable')}">${algoLocked ? '🔒 Algo ON' : (algoOn ? '🤖 Algo ON' : '🤖 Algo OFF')}</button>`;
+                                    return `<button class="mt5-btn-toggle-algo" data-id="${acc.id}" data-enabled="${algoOn ? '1' : '0'}" style="background: ${algoOn ? theme.successSoft : 'rgba(242,54,69,0.12)'}; color: ${algoOn ? theme.success : '#f23645'}; border: 1px solid ${algoOn ? theme.successBorder : 'rgba(242,54,69,0.35)'}; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; cursor: pointer;" title="${algoOn ? 'Algo Trading ON in MT5 — click to disable' : 'Algo Trading OFF in MT5 (blocks orders & SL/TP drag) — click to enable'}">${algoOn ? '🤖 Algo ON' : '🤖 Algo OFF'}</button>`;
                                 })() : ''}
                                 <button class="mt5-btn-config-bridges mt5-ghost-btn" data-login="${acc.login}" data-server="${acc.server}" data-id="${acc.id}" style="padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;" title="Configure bridges">🔗 Bridges (${allowedEpIds.length})</button>
                                 ${isPaused
@@ -6397,14 +6395,7 @@
                     const btn = e.currentTarget;
                     const id = btn.getAttribute('data-id');
                     const curOn = btn.getAttribute('data-enabled') === '1';
-                    const isLocked = btn.getAttribute('data-locked') === '1' || (curOn && window.MT5API && typeof window.MT5API.hasActiveTradesForAccount === 'function' && window.MT5API.hasActiveTradesForAccount(id));
                     if (!id || !window.MT5API) return;
-                    if (curOn && isLocked) {
-                        if (window.FyersAPI && typeof window.FyersAPI.showToast === 'function') {
-                            window.FyersAPI.showToast('Algo Trading cannot be turned OFF while positions or orders are active', 'warning');
-                        }
-                        return;
-                    }
                     btn.disabled = true;
                     btn.style.opacity = '0.6';
                     const res = await window.MT5API.setAutoTrading(id, !curOn);

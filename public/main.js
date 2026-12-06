@@ -794,7 +794,7 @@ function bootWidget() {
     });
 }
 
-function startTvBoot() {
+window.onload = function() {
     const ensureDatafeedReady = async () => {
         if (typeof Datafeed !== 'undefined' || typeof window.Datafeed !== 'undefined') return true;
         const existingTag = Array.from(document.scripts || []).find(s => /datafeed\.js/i.test(s.getAttribute('src') || ''));
@@ -860,7 +860,19 @@ function startTvBoot() {
                 window.FlightRecorder.markBootPhase('bootWhenReady_start');
             }
         } catch (_) {}
-        console.log("Initializing TradingView widget immediately (Chart-First)...");
+        console.log("Waiting for DuckDB-WASM and SyncManager...");
+        
+        // Wait for DuckDB
+        if (!window.db) {
+            await new Promise(r => window.addEventListener('DuckDBReady', r, { once: true }));
+        }
+        
+        // Wait for SyncManager root sync
+        if (window.SyncManager && window.SyncManager._syncPromise) {
+            try {
+                await window.SyncManager._syncPromise;
+            } catch(e) {}
+        }
 
         const dfReady = await ensureDatafeedReady();
         if (!dfReady) {
@@ -889,7 +901,7 @@ function startTvBoot() {
             .catch((err) => console.error('[DraftOrderModes] Lazy load failed:', err));
         Promise.all([
             window.TVLazyLoadFeature('features/prop_audit.js?v=20261206prop7'),
-            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206prop12'),
+            window.TVLazyLoadFeature('features/broker_panel.js?v=20261206prop7'),
             window.TVLazyLoadFeature('features/bottom_dock.js?v=20261206prop7')
         ]).then(() => {
             if (window.TVBottomDock && typeof window.TVBottomDock.syncTradingControls === 'function') {
@@ -902,10 +914,4 @@ function startTvBoot() {
     });
 
     bootWhenReady();
-}
-
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', startTvBoot, { once: true });
-} else {
-    startTvBoot();
-}
+};

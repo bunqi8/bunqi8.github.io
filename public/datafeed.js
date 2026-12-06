@@ -2201,14 +2201,9 @@ const Datafeed = {
                 }
             }
 
-            // 3. Query DuckDB Parquet Data (load DuckDB & HF root sync on-demand for Indian/Parquet symbols)
-            if (!window.db && typeof window.__ensureDuckDB === 'function') {
-                try { await Promise.race([window.__ensureDuckDB(), new Promise(r => setTimeout(r, 12000))]); } catch (_) {}
-            }
+            // 3. Query DuckDB Parquet Data
             if (window.db && Datafeed.resolveParquetFiles) {
-                if (window.SyncManager && typeof window.SyncManager.ensureRootSynced === 'function') {
-                    try { await window.SyncManager.ensureRootSynced(); } catch (_) {}
-                } else if (window.SyncManager && window.SyncManager._syncPromise) {
+                if (window.SyncManager && window.SyncManager._syncPromise) {
                     try { await window.SyncManager._syncPromise; } catch (_) {}
                 }
                 const fileUrls = await Datafeed.resolveParquetFiles(symbolInfo, resolution, rawFrom, rawTo);

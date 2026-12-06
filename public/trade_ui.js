@@ -8618,14 +8618,6 @@
                             entryTimeframe: this._getActiveChartResolution()
                         });
                         if (!res || res.success === false) {
-                            if (res && res.cancelled) {
-                                if (this._pendingTargetConfirm === pending) {
-                                    pending.status = 'idle';
-                                    pending.statusText = '';
-                                    this._renderTargetConfirmBar();
-                                }
-                                return;
-                            }
                             throw new Error((res && res.error) ? res.error : 'Broker rejected order');
                         }
                         if (stagedDyn && res.ticket && typeof window.TradingEngine.setDynamicSlRule === 'function') {
@@ -15184,7 +15176,7 @@
                                         window.FyersAPI.showToast(`✓ BUY ${orderType.toUpperCase()} ${this.lots} ${this.currentSymbol} @ ${this.formatPrice(p)}`, 'success');
                                     }
                                     this.syncNativeChartLines();
-                                } else if (!(res && res.cancelled) && window.FyersAPI && window.FyersAPI.showToast) {
+                                } else if (window.FyersAPI && window.FyersAPI.showToast) {
                                     window.FyersAPI.showToast(`Order failed: ${(res && res.error) || 'Rejected'}`, 'error');
                                 }
                             });
@@ -15222,7 +15214,7 @@
                                         window.FyersAPI.showToast(`✓ SELL ${orderType.toUpperCase()} ${this.lots} ${this.currentSymbol} @ ${this.formatPrice(p)}`, 'success');
                                     }
                                     this.syncNativeChartLines();
-                                } else if (!(res && res.cancelled) && window.FyersAPI && window.FyersAPI.showToast) {
+                                } else if (window.FyersAPI && window.FyersAPI.showToast) {
                                     window.FyersAPI.showToast(`Order failed: ${(res && res.error) || 'Rejected'}`, 'error');
                                 }
                             });
@@ -17218,7 +17210,7 @@
                 }
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-            } else if (!(res && res.cancelled)) {
+            } else {
                 const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Connection or Margin Error');
                 if (window.FyersAPI && window.FyersAPI.showToast) {
                     window.FyersAPI.showToast(`Order Rejected: ${errMsg}`, 'error');
@@ -17364,7 +17356,7 @@
                 }
                 this.syncNativeChartLines();
                 if (this.isBottomPanelOpen) this.renderBottomTradingPanel();
-            } else if (!(res && res.cancelled)) {
+            } else {
                 const errMsg = res && res.error ? res.error : (res && res.details ? res.details.map(d => d.error).filter(Boolean).join('; ') : 'Execution rejected by broker');
                 this.logActivity('Order Rejected', `${type} ${lots} ${this.currentSymbol}: ${errMsg}`, brokerName, 'Failed');
                 if (window.FyersAPI && window.FyersAPI.showToast) {

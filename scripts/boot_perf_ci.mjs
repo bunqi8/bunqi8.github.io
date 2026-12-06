@@ -1342,92 +1342,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               const posPnlLive2 = document.querySelector('[data-live="pos-pnl-77701"]')?.textContent || '';
               const liveUpnlTxt2 = document.querySelector('[data-live="upnl"]')?.textContent || '';
               const liveDockSyncOk = eqDiffUpnlShown && posRecoveredTab && posPxLive.includes('89,100') && posPnlLive1 !== posPnlLive2 && liveUpnlTxt2.includes(posPnlLive2);
-
-              // Verify Algo Lock when active position exists + 1-Click Enable confirmation when placing order with Algo OFF
-              let algoLockAndPromptOk = false;
-              let algoDbg = {};
-              const teEng = window.TradingEngine;
-              const origSetAlgo2 = api.setAutoTrading.bind(api);
-              const origPlaceOrd2 = api.placeOrder.bind(api);
-              const prevModeEng = teEng ? teEng.activeBrokerMode : null;
-              try {
-                if (acc5ers) acc5ers.trade_allowed = true;
-                bp.renderOrPatch('mt5', true);
-                const lockBtn = document.querySelector('.tv-bp-algo-toggle');
-                const btnLockedWithPosOk = Boolean(lockBtn && lockBtn.disabled && lockBtn.getAttribute('data-locked') === '1' && lockBtn.textContent.includes('Algo ON'));
-                const apiDisableDenied = await api.setAutoTrading('acc_5ers', false);
-                const apiLockedOffOk = Boolean(apiDisableDenied && apiDisableDenied.success === false && apiDisableDenied.locked_by_active_trades === true);
-
-                if (acc5ers) acc5ers.positions = prev5ersPos;
-                api.positions = [];
-                bp.renderOrPatch('mt5', true);
-                const unlockBtn = document.querySelector('.tv-bp-algo-toggle');
-                const btnUnlockedNoPosOk = Boolean(unlockBtn && !unlockBtn.disabled && unlockBtn.getAttribute('data-locked') === '0');
-
-                if (teEng) {
-                  teEng.activeBrokerMode = 'mt5';
-                  if (acc5ers) acc5ers.trade_allowed = false;
-                  let placedCalls = 0;
-                  let setAlgoTrueCalls = 0;
-                  api.setAutoTrading = async (id, en) => {
-                    if (en === true) setAlgoTrueCalls += 1;
-                    const target = api.accounts.find((a) => String(a.id) === String(id));
-                    if (target) target.trade_allowed = Boolean(en);
-                    return { success: true, trade_allowed: Boolean(en), changed: true };
-                  };
-                  api.placeOrder = async (p) => {
-                    placedCalls += 1;
-                    const target = api.accounts.find((a) => String(a.id) === String(api.activeAccountId));
-                    if (target && !target.trade_allowed) {
-                      return { success: false, code: 'ALGO_TRADING_DISABLED', trade_allowed: false, error: 'Algo Trading is OFF in MT5 terminal' };
-                    }
-                    return { success: true, ticket: 90100 + placedCalls, price: 89100 };
-                  };
-
-                  // Case A: Cached OFF -> Cancel keeps placedCalls === 0
-                  const pCancel = teEng.placeOrder({ symbol: 'BTCUSD', type: 'BUY', lots: 0.01 });
-                  await new Promise((r) => setTimeout(r, 20));
-                  const modalOpenA = Boolean(document.getElementById('tv-algo-enable-confirm'));
-                  document.getElementById('tv-algo-confirm-cancel')?.click();
-                  const rCancel = await pCancel;
-                  const cancelCleanOk = modalOpenA && rCancel?.cancelled === true && placedCalls === 0;
-
-                  // Case B: Cached OFF -> 1-Click Turn On & Place executes immediately
-                  const pEnable = teEng.placeOrder({ symbol: 'BTCUSD', type: 'BUY', lots: 0.01 });
-                  await new Promise((r) => setTimeout(r, 20));
-                  document.getElementById('tv-algo-confirm-enable')?.click();
-                  const rEnable = await pEnable;
-                  const confirmPlaceOk = Boolean(rEnable?.success === true && setAlgoTrueCalls === 1 && placedCalls === 1);
-
-                  // Case C: Stale cache (trade_allowed appears true, backend rejects 10027) -> prompts 1-click & retries
-                  let forceBackendOff = true;
-                  api.placeOrder = async () => {
-                    placedCalls += 1;
-                    if (forceBackendOff) {
-                      forceBackendOff = false;
-                      if (acc5ers) acc5ers.trade_allowed = false;
-                      return { success: false, code: 'ALGO_TRADING_DISABLED', trade_allowed: false, error: 'Algo Trading is OFF in MT5 terminal' };
-                    }
-                    return { success: true, ticket: 90199, price: 89110 };
-                  };
-                  const pStale = teEng.placeOrder({ symbol: 'BTCUSD', type: 'SELL', lots: 0.01 });
-                  await new Promise((r) => setTimeout(r, 30));
-                  const modalOpenStale = Boolean(document.getElementById('tv-algo-enable-confirm'));
-                  document.getElementById('tv-algo-confirm-enable')?.click();
-                  const rStale = await pStale;
-                  const staleRetryOk = Boolean(modalOpenStale && rStale?.success === true && rStale.ticket === 90199 && setAlgoTrueCalls === 2);
-
-                  algoLockAndPromptOk = btnLockedWithPosOk && apiLockedOffOk && btnUnlockedNoPosOk && cancelCleanOk && confirmPlaceOk && staleRetryOk;
-                  algoDbg = { btnLockedWithPosOk, apiLockedOffOk, btnUnlockedNoPosOk, cancelCleanOk, confirmPlaceOk, staleRetryOk };
-                }
-              } finally {
-                api.setAutoTrading = origSetAlgo2;
-                api.placeOrder = origPlaceOrd2;
-                if (teEng && prevModeEng) teEng.activeBrokerMode = prevModeEng;
-                document.getElementById('tv-algo-enable-confirm')?.remove();
-                if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; }
-                api.positions = [];
-              }
+              if (acc5ers) { acc5ers.positions = prev5ersPos; acc5ers.equity = prev5ersEq; }
+              api.positions = [];
 
               api.activeAccountId = 'acc_regular';
               bp.renderOrPatch('mt5', true);
@@ -1440,8 +1356,8 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
               api.activeAccountId = prevActAcc;
               bp.inspectedMt5AccountId = prevInsp;
 
-              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && algoLockAndPromptOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && hiddenAgainOnRegular;
-              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, algoLockAndPromptOk, algoDbg, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
+              propAuditWorks = pairingOk && kpiCalcOk && mainKpisOk && presetsOk && hiddenOnRegular && shownOn5ers && compactHeightOk && ruleSelectGuideOk && secNormOk && histUiPairedOk && algoEnableOk && tzCycleOk && countsAlwaysShownOk && dblClickJumpOk && liveDockSyncOk && hiddenAgainOnRegular;
+              propAuditDbg = { pairingOk, kpiCalcOk, mainKpisOk, presetsOk, hiddenOnRegular, shownOn5ers, compactHeightOk, guardH: guardEl ? guardEl.getBoundingClientRect().height : 0, ruleSelectGuideOk, secNormOk, histUiPairedOk, algoEnableOk, tzCycleOk, countsAlwaysShownOk, dblClickJumpOk, liveDockSyncOk, eqDiffUpnlShown, posRecoveredTab, posPxLive, posPnlLive1, posPnlLive2, tzLbls: [tzLbl1, tzLbl2, tzLbl3, tzLbl4], hiddenAgainOnRegular, selGuideText };
             } catch (pe) {
               propAuditDbg = { err: String(pe && pe.message || pe) };
             }
