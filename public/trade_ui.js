@@ -6717,21 +6717,6 @@
 
         _refreshOrderGroupHighlight(iframeDocOverride = null) {
             const entries = this._getAllChartGroupEntries();
-            if (this._hoveredOrderTicket != null && !entries.some(([t, d]) => d && !d.destroyed && String(t) === String(this._hoveredOrderTicket))) {
-                this._hoveredOrderTicket = null;
-                this._touchHoverPinned = false;
-                this._touchPinnedKind = null;
-                this._hoveredStealthTarget = null;
-                this._hoveredLineTarget = null;
-                this._hideLineHoverProjection();
-                if (window.TVHoverPriceScale && typeof window.TVHoverPriceScale.sync === 'function') {
-                    window.TVHoverPriceScale.sync(this, null, null);
-                }
-            }
-            if (this._draggingTargetTicket != null && !entries.some(([t, d]) => d && !d.destroyed && String(t) === String(this._draggingTargetTicket))) {
-                this._draggingTargetTicket = null;
-                this._isDraggingTargetLine = false;
-            }
             const multi = this._getChartGroupCount() > 1;
             const dragActiveTicket = (this._posDragSession && this._posDragSession.pos && this._posDragSession.pos.ticket)
                 || this._draggingTargetTicket
@@ -6740,6 +6725,8 @@
             const hoverTicket = this._hoveredOrderTicket != null ? this._hoveredOrderTicket : null;
             const focusedTicket = multi ? this._focusedOrderTicket : null;
             const isDark = Boolean(this.getTheme && this.getTheme().isDark);
+            const isolateTarget = hoverTicket ?? dragActiveTicket ?? null;
+            const isolateExists = isolateTarget != null && entries.some(([t, d]) => d && !d.destroyed && String(t) === String(isolateTarget));
 
             for (const [ticket, data] of entries) {
                 if (!data || data.destroyed) continue;
@@ -6750,8 +6737,7 @@
 
                 const isHovered = hoverTicket != null && String(ticket) === String(hoverTicket);
                 const isDragActive = dragActiveTicket != null && String(ticket) === String(dragActiveTicket);
-                const isolateTarget = hoverTicket ?? dragActiveTicket ?? null;
-                const hiddenByHover = Boolean(isolateTarget != null && !isDraft && String(ticket) !== String(isolateTarget));
+                const hiddenByHover = Boolean(isolateExists && !isDraft && String(ticket) !== String(isolateTarget));
 
                 if (hiddenByHover) {
                     width = 1;

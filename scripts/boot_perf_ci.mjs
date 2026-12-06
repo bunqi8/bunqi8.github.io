@@ -1656,9 +1656,10 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     }
                     const openedOnDblTap = Boolean(ui._draftPendingOrder && Number(ui._draftPendingOrder.price) > 0);
                     ui.clearDraftOrderLine({ keepConfirmBar: false });
+                    ui.nativeLines.set(999888777, { destroyed: false, pos: { ticket: 999888777, symbol: 'BTCUSD', type: 'BUY' } });
                     ui._hoveredOrderTicket = 999888777;
                     ui._touchHoverPinned = true;
-                    ui._refreshOrderGroupHighlight(iframeDoc);
+                    ui.syncNativeChartLines();
                     const clearedGhostHover = ui._hoveredOrderTicket === null && !ui._touchHoverPinned;
                     doubleTapDraftOk = openedOnDblTap && clearedGhostHover;
                   } catch (_) {}
