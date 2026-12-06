@@ -1638,10 +1638,15 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                   let doubleTapDraftOk = false;
                   const origOneClick = ui.settings.oneClickTrading;
                   const origGuard = ui.settings.orderGuardEnabled;
+                  const origDblBid = ui.currentBid;
+                  const origDblAsk = ui.currentAsk;
+                  const origDraftOrd = ui._draftPendingOrder;
                   try {
                     ui.settings.oneClickTrading = false;
                     ui.settings.orderGuardEnabled = true;
                     ui.renderOnChartWidget();
+                    ui.currentBid = 89600;
+                    ui.currentAsk = 89610;
                     const domBuy = iframeDoc && iframeDoc.getElementById('tv-native-btn-ask-buy');
                     if (domBuy) {
                       domBuy.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
@@ -1649,7 +1654,7 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                       domBuy.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
                       domBuy.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
                     }
-                    const openedOnDblTap = Boolean(ui._draftPendingOrder);
+                    const openedOnDblTap = Boolean(ui._draftPendingOrder && Number(ui._draftPendingOrder.price) > 0);
                     ui.clearDraftOrderLine({ keepConfirmBar: false });
                     ui._hoveredOrderTicket = 999888777;
                     ui._touchHoverPinned = true;
@@ -1657,6 +1662,9 @@ async function runProfile(browser, baseUrl, profileName, adverseMode) {
                     const clearedGhostHover = ui._hoveredOrderTicket === null && !ui._touchHoverPinned;
                     doubleTapDraftOk = openedOnDblTap && clearedGhostHover;
                   } catch (_) {}
+                  ui.currentBid = origDblBid;
+                  ui.currentAsk = origDblAsk;
+                  ui._draftPendingOrder = origDraftOrd || null;
                   ui.settings.oneClickTrading = origOneClick;
                   ui.settings.orderGuardEnabled = origGuard;
                   ui.renderOnChartWidget();

@@ -1758,12 +1758,12 @@
                 this._isTouchConfirmNoFocus = isTouchViewport;
                 iframeDoc.addEventListener('touchstart', (e) => {
                     this._lastTouchInteractAt = Date.now();
-                    if (e && e.target && e.target.closest && e.target.closest('#mt5-trade-widget')) {
+                    if (e && e.target && e.target.closest && e.target.closest(`#${this.onChartWidgetId}, .tv-dock-card`)) {
                         try { e.stopPropagation(); } catch (_) {}
                     }
                 }, { passive: true, capture: true });
                 iframeDoc.addEventListener('contextmenu', (e) => {
-                    if (e && e.target && e.target.closest && e.target.closest('#mt5-trade-widget')) {
+                    if (e && e.target && e.target.closest && e.target.closest(`#${this.onChartWidgetId}, .tv-dock-card`)) {
                         if (e.pointerType === 'touch' || (Date.now() - (this._lastTouchInteractAt || 0)) < 1800) {
                             try { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); } catch (_) {}
                         }
@@ -1989,6 +1989,7 @@
                 position: relative !important;
                 user-select: none !important;
                 -webkit-user-select: none !important;
+                -webkit-touch-callout: none !important;
                 font-family: -apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif !important;
                 margin-top: 4px !important;
                 margin-bottom: 4px !important;
