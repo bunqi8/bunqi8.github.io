@@ -136,6 +136,29 @@
             var s = document.createElement('script');
             s.src = window.TV_APP_BASE + 'app_loader.js' + (v ? ('?v=' + encodeURIComponent(v)) : '');
             s.async = false;
+            s.onerror = function() {
+                if (window.TV_APP_CDN !== 'hf') return;
+                window.TV_APP_CDN = 'gh';
+                window.TV_APP_CDN_FALLBACK = 'hf_unavailable';
+                try {
+                    localStorage.setItem('tv_app_cdn_origin', 'gh');
+                    localStorage.removeItem('tv_app_ver');
+                } catch (_) {}
+                try {
+                    var u = new URL(window.location.href);
+                    if (u.searchParams.get('tv_cdn') === 'hf') {
+                        u.searchParams.delete('tv_cdn');
+                        window.history.replaceState(null, '', u.toString());
+                    }
+                } catch (_) {}
+                var slug = window.TV_APP_PREVIEW ? String(window.TV_APP_PREVIEW) : '';
+                var ghRoot = 'https://bunqi8.github.io/tv-app/';
+                window.TV_APP_BASE = slug ? (ghRoot + 'previews/' + slug + '/') : ghRoot;
+                var fb = document.createElement('script');
+                fb.src = window.TV_APP_BASE + 'app_loader.js';
+                fb.async = false;
+                document.head.appendChild(fb);
+            };
             document.head.appendChild(s);
         })();
     </script>
