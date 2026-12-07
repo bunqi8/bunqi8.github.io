@@ -75,9 +75,13 @@
         window.TV_APP_REPO = 'bunqi8/tv-app';
         (function() {
             var slug = '';
+            var cdn = '';
             try {
+                var host = (location && location.hostname) ? String(location.hostname) : '';
                 var prevSaved = (localStorage.getItem('tv_app_preview_branch') || '').trim();
-                var q = new URLSearchParams(location.search).get('tv_preview') || '';
+                var cdnSaved = (localStorage.getItem('tv_app_cdn_origin') || '').trim().toLowerCase();
+                var sp = new URLSearchParams(location.search);
+                var q = sp.get('tv_preview') || '';
                 if (q) {
                     if (/^(main|prod|default|clear)$/i.test(q.trim())) {
                         localStorage.removeItem('tv_app_preview_branch');
@@ -92,11 +96,36 @@
                 } else {
                     slug = prevSaved.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
                 }
+                var qc = (sp.get('tv_cdn') || '').trim().toLowerCase();
+                if (qc === 'hf' || qc === 'huggingface') {
+                    cdn = 'hf';
+                    localStorage.setItem('tv_app_cdn_origin', 'hf');
+                    if (cdnSaved !== 'hf') localStorage.removeItem('tv_app_ver');
+                } else if (qc === 'gh' || qc === 'github' || qc === 'default') {
+                    cdn = 'gh';
+                    localStorage.setItem('tv_app_cdn_origin', 'gh');
+                    if (cdnSaved !== 'gh') localStorage.removeItem('tv_app_ver');
+                } else if (qc === 'clear' || qc === 'reset') {
+                    localStorage.removeItem('tv_app_cdn_origin');
+                    if (cdnSaved) localStorage.removeItem('tv_app_ver');
+                    cdn = /\.hf\.space$/i.test(host) ? 'hf' : 'gh';
+                } else if (cdnSaved === 'hf' || cdnSaved === 'gh') {
+                    cdn = cdnSaved;
+                } else if (/\.hf\.space$/i.test(host)) {
+                    cdn = 'hf';
+                } else {
+                    cdn = 'gh';
+                }
             } catch (_) {}
+            if (cdn !== 'hf') cdn = 'gh';
+            var cdnRoot = (cdn === 'hf')
+                ? 'https://bunqi8-tv-app.static.hf.space/'
+                : 'https://bunqi8.github.io/tv-app/';
+            window.TV_APP_CDN = cdn;
             window.TV_APP_PREVIEW = slug;
             window.TV_APP_BASE = slug
-                ? ('https://bunqi8.github.io/tv-app/previews/' + slug + '/')
-                : 'https://bunqi8.github.io/tv-app/';
+                ? (cdnRoot + 'previews/' + slug + '/')
+                : cdnRoot;
         })();
     </script>
     <script src="chart_engine/core.standalone.js?v=20261022log3"></script>
