@@ -72,8 +72,32 @@
     </script>
     <script>
         window.TV_CHART_ENGINE_PATH = 'chart_engine/';
-        window.TV_APP_BASE = 'https://bunqi8.github.io/tv-app/';
         window.TV_APP_REPO = 'bunqi8/tv-app';
+        (function() {
+            var slug = '';
+            try {
+                var prevSaved = (localStorage.getItem('tv_app_preview_branch') || '').trim();
+                var q = new URLSearchParams(location.search).get('tv_preview') || '';
+                if (q) {
+                    if (/^(main|prod|default|clear)$/i.test(q.trim())) {
+                        localStorage.removeItem('tv_app_preview_branch');
+                        if (prevSaved) localStorage.removeItem('tv_app_ver');
+                    } else {
+                        slug = q.trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+                        if (slug) {
+                            localStorage.setItem('tv_app_preview_branch', slug);
+                            if (slug !== prevSaved) localStorage.removeItem('tv_app_ver');
+                        }
+                    }
+                } else {
+                    slug = prevSaved.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+                }
+            } catch (_) {}
+            window.TV_APP_PREVIEW = slug;
+            window.TV_APP_BASE = slug
+                ? ('https://bunqi8.github.io/tv-app/previews/' + slug + '/')
+                : 'https://bunqi8.github.io/tv-app/';
+        })();
     </script>
     <script src="chart_engine/core.standalone.js?v=20261022log3"></script>
     <script>
