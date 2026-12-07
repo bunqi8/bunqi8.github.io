@@ -105,6 +105,47 @@ def assemble_site(site_dir, repo_audit_path):
     return git_out(["log", "-1", "--format=%h"])
 
 
+def sync_source_branches_to_hf(remote_url, env):
+    # Replicate 100% of local/origin source branches + full commit history to HF Space:
+    # 'main' -> 'source-main' (so live static CDN on 'main' never breaks), and any extra
+    # branches under exact branch name while pruning deleted branches from HF.
+    branch_refs = {}
+    for line in git_out(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"]).splitlines():
+        if line == "refs/remotes/origin/HEAD":
+            continue
+        br = line[len("refs/remotes/origin/"):]
+        if br:
+            branch_refs[br] = line
+    for line in git_out(["for-each-ref", "--format=%(refname)", "refs/heads/"]).splitlines():
+        br = line[len("refs/heads/"):]
+        if br:
+            branch_refs[br] = line
+
+    refspecs = []
+    keep_hf_branches = {"main"}
+    for br, src_ref in sorted(branch_refs.items()):
+        dst_br = "source-main" if br == "main" else br
+        keep_hf_branches.add(dst_br)
+        refspecs.append(f"+{src_ref}:refs/heads/{dst_br}")
+
+    ls_out = subprocess.check_output(
+        ["git", "ls-remote", "--heads", remote_url],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        errors="replace",
+    ).splitlines()
+    for ln in ls_out:
+        parts = ln.split()
+        if len(parts) == 2 and parts[1].startswith("refs/heads/"):
+            hf_br = parts[1][len("refs/heads/"):]
+            if hf_br not in keep_hf_branches:
+                refspecs.append(f":{parts[1]}")
+
+    if refspecs:
+        subprocess.check_call(["git", "push", "--force", remote_url, *refspecs], cwd=REPO_ROOT, env=env)
+
+
 def push_to_hf_space(site_dir, space_id="bunqi8/tv-frontend", token_path="~/.cache/huggingface/token"):
     tok_file = os.path.expanduser(token_path)
     if not os.path.isfile(tok_file):
@@ -134,6 +175,7 @@ def push_to_hf_space(site_dir, space_id="bunqi8/tv-frontend", token_path="~/.cac
         subprocess.check_call(["git", "add", "-A"], cwd=site_dir)
         subprocess.check_call(["git", "commit", "-m", "deploy: sync sanitized tv_frontend static shell"], cwd=site_dir)
         subprocess.check_call(["git", "push", "--force", remote_url, "HEAD:refs/heads/main"], cwd=site_dir, env=env)
+        sync_source_branches_to_hf(remote_url, env)
 
 
 def main():
