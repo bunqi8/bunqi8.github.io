@@ -18,6 +18,8 @@ import tempfile
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_security_cache.json")
+DIR_CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_hf_dir_cache.json")
+HISTORY_CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_security_history_cache.json")
 
 
 def git_out(args, cwd=REPO_ROOT):
@@ -36,6 +38,18 @@ def run_pre_deploy_guards(repo_audit_out):
             CACHE_FILE,
             "--audit-out",
             repo_audit_out,
+        ],
+        cwd=REPO_ROOT,
+    )
+    subprocess.check_call(
+        [
+            sys.executable,
+            os.path.join(SCRIPT_DIR, "secret_guard.py"),
+            "--history",
+            "--repo",
+            REPO_ROOT,
+            "--cache",
+            HISTORY_CACHE_FILE,
         ],
         cwd=REPO_ROOT,
     )
@@ -78,7 +92,7 @@ def assemble_site(site_dir, repo_audit_path):
             "--repo",
             REPO_ROOT,
             "--cache",
-            CACHE_FILE,
+            DIR_CACHE_FILE,
             "--audit-out",
             os.path.join(site_dir, "security_audit.json"),
         ],
