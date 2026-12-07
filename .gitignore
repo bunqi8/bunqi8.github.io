@@ -31,8 +31,6 @@ data/accounts.json
 fyers_cache*
 *.sqlite
 *.sqlite3
-public/security_audit.json
-public/repo_security_audit.json
 
 # Logs & Temporary files
 logs/

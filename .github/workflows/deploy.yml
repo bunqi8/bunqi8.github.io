@@ -26,7 +26,7 @@ jobs:
 
       - name: Run Secret & Zero-Credential Guard
         run: |
-          python3 scripts/secret_guard.py --all --audit-out ./public/repo_security_audit.json
+          python3 scripts/secret_guard.py --all
           python3 scripts/secret_guard.py --history
 
       - name: Run Chart-First Performance Guard
@@ -138,8 +138,8 @@ jobs:
           print("Stamped public/build_info.json:", payload["short_sha"], payload["committed_at"])
           PY
 
-      - name: Scan & Audit Final Public Deploy Folder
-        run: python3 scripts/secret_guard.py --dir ./public --audit-out ./public/security_audit.json --force-rescan
+      - name: Scan Final Public Deploy Folder
+        run: python3 scripts/secret_guard.py --dir ./public --force-rescan
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

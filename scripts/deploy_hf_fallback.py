@@ -26,37 +26,19 @@ def git_out(args, cwd=REPO_ROOT):
     return subprocess.check_output(["git"] + args, cwd=cwd).decode("utf-8", errors="replace").strip()
 
 
-def run_pre_deploy_guards(repo_audit_out):
+def run_pre_deploy_guards():
     subprocess.check_call(
-        [
-            sys.executable,
-            os.path.join(SCRIPT_DIR, "secret_guard.py"),
-            "--all",
-            "--repo",
-            REPO_ROOT,
-            "--cache",
-            CACHE_FILE,
-            "--audit-out",
-            repo_audit_out,
-        ],
+        [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--all", "--repo", REPO_ROOT, "--cache", CACHE_FILE],
         cwd=REPO_ROOT,
     )
     subprocess.check_call(
-        [
-            sys.executable,
-            os.path.join(SCRIPT_DIR, "secret_guard.py"),
-            "--history",
-            "--repo",
-            REPO_ROOT,
-            "--cache",
-            HISTORY_CACHE_FILE,
-        ],
+        [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--history", "--repo", REPO_ROOT, "--cache", HISTORY_CACHE_FILE],
         cwd=REPO_ROOT,
     )
     subprocess.check_call([sys.executable, os.path.join(SCRIPT_DIR, "perf_guard.py"), "--all"], cwd=REPO_ROOT)
 
 
-def assemble_site(site_dir, repo_audit_path):
+def assemble_site(site_dir):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.check_call(["git", "worktree", "add", "--detach", tmp, "HEAD"], cwd=REPO_ROOT)
         try:
@@ -69,7 +51,6 @@ def assemble_site(site_dir, repo_audit_path):
         finally:
             subprocess.call(["git", "worktree", "remove", "--force", tmp], cwd=REPO_ROOT)
 
-    shutil.copy2(repo_audit_path, os.path.join(site_dir, "repo_security_audit.json"))
     with open(os.path.join(site_dir, ".nojekyll"), "w", encoding="utf-8") as nf:
         nf.write("")
     with open(os.path.join(site_dir, "README.md"), "w", encoding="utf-8") as rf:
@@ -84,22 +65,7 @@ def assemble_site(site_dir, repo_audit_path):
         )
 
     subprocess.check_call(
-        [
-            sys.executable,
-            os.path.join(SCRIPT_DIR, "secret_guard.py"),
-            "--dir",
-            site_dir,
-            "--repo",
-            REPO_ROOT,
-            "--cache",
-            DIR_CACHE_FILE,
-            "--audit-out",
-            os.path.join(site_dir, "security_audit.json"),
-        ],
-        cwd=REPO_ROOT,
-    )
-    subprocess.check_call(
-        [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--dir", site_dir, "--repo", REPO_ROOT],
+        [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--dir", site_dir, "--repo", REPO_ROOT, "--cache", DIR_CACHE_FILE],
         cwd=REPO_ROOT,
     )
     return git_out(["log", "-1", "--format=%h"])
@@ -184,12 +150,9 @@ def main():
     ap.add_argument("--token-file", default="~/.cache/huggingface/token", help="Path to HF token file")
     args = ap.parse_args()
 
-    with tempfile.TemporaryDirectory() as work_tmp:
-        repo_audit = os.path.join(work_tmp, "repo_security_audit.json")
-        site_dir = os.path.join(work_tmp, "site")
-        os.makedirs(site_dir, exist_ok=True)
-        run_pre_deploy_guards(repo_audit)
-        short_sha = assemble_site(site_dir, repo_audit)
+    with tempfile.TemporaryDirectory() as site_dir:
+        run_pre_deploy_guards()
+        short_sha = assemble_site(site_dir)
         push_to_hf_space(site_dir, space_id=args.space, token_path=args.token_file)
         print("HF_DEPLOY_OK", json.dumps({"space": args.space, "short_sha": short_sha}))
 
