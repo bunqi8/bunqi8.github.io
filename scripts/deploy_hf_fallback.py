@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Direct Hugging Face Static Space Deploy Fallback for bunqi8/tv-frontend (bunqi8.github.io mirror).
-Runs secret_guard.py + perf_guard.py, stages tv_frontend/public/, and force-pushes an
-orphan commit to https://huggingface.co/spaces/bunqi8/tv-frontend using runtime
-credentials from ~/.cache/huggingface/token (never stored in Git).
+Runs secret_guard.py + perf_guard.py with incremental SHA caching, exports clean
+committed HEAD public/ ONLY (never untracked files), stamps security_audit.json,
+re-scans 100% of assembled files, and force-pushes to https://huggingface.co/spaces/bunqi8/tv-frontend.
 """
 
 import argparse
@@ -17,24 +17,45 @@ import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
+CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_security_cache.json")
 
 
 def git_out(args, cwd=REPO_ROOT):
     return subprocess.check_output(["git"] + args, cwd=cwd).decode("utf-8", errors="replace").strip()
 
 
-def run_pre_deploy_guards():
-    subprocess.check_call([sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--all"], cwd=REPO_ROOT)
+def run_pre_deploy_guards(repo_audit_out):
+    subprocess.check_call(
+        [
+            sys.executable,
+            os.path.join(SCRIPT_DIR, "secret_guard.py"),
+            "--all",
+            "--repo",
+            REPO_ROOT,
+            "--cache",
+            CACHE_FILE,
+            "--audit-out",
+            repo_audit_out,
+        ],
+        cwd=REPO_ROOT,
+    )
     subprocess.check_call([sys.executable, os.path.join(SCRIPT_DIR, "perf_guard.py"), "--all"], cwd=REPO_ROOT)
 
 
-def assemble_site(site_dir):
-    shutil.copytree(
-        os.path.join(REPO_ROOT, "public"),
-        site_dir,
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns(".DS_Store", "Thumbs.db"),
-    )
+def assemble_site(site_dir, repo_audit_path):
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.check_call(["git", "worktree", "add", "--detach", tmp, "HEAD"], cwd=REPO_ROOT)
+        try:
+            shutil.copytree(
+                os.path.join(tmp, "public"),
+                site_dir,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".DS_Store", "Thumbs.db"),
+            )
+        finally:
+            subprocess.call(["git", "worktree", "remove", "--force", tmp], cwd=REPO_ROOT)
+
+    shutil.copy2(repo_audit_path, os.path.join(site_dir, "repo_security_audit.json"))
     with open(os.path.join(site_dir, ".nojekyll"), "w", encoding="utf-8") as nf:
         nf.write("")
     with open(os.path.join(site_dir, "README.md"), "w", encoding="utf-8") as rf:
@@ -47,6 +68,26 @@ def assemble_site(site_dir):
             "---\n\n"
             "Static boot shell mirror for `bunqi8/bunqi8.github.io`.\n"
         )
+
+    subprocess.check_call(
+        [
+            sys.executable,
+            os.path.join(SCRIPT_DIR, "secret_guard.py"),
+            "--dir",
+            site_dir,
+            "--repo",
+            REPO_ROOT,
+            "--cache",
+            CACHE_FILE,
+            "--audit-out",
+            os.path.join(site_dir, "security_audit.json"),
+        ],
+        cwd=REPO_ROOT,
+    )
+    subprocess.check_call(
+        [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--dir", site_dir, "--repo", REPO_ROOT],
+        cwd=REPO_ROOT,
+    )
     return git_out(["log", "-1", "--format=%h"])
 
 
@@ -77,7 +118,7 @@ def push_to_hf_space(site_dir, space_id="bunqi8/tv-frontend", token_path="~/.cac
         subprocess.check_call(["git", "config", "user.name", user], cwd=site_dir)
         subprocess.check_call(["git", "config", "user.email", f"{user}@users.noreply.huggingface.co"], cwd=site_dir)
         subprocess.check_call(["git", "add", "-A"], cwd=site_dir)
-        subprocess.check_call(["git", "commit", "-m", "deploy: sync tv_frontend static shell"], cwd=site_dir)
+        subprocess.check_call(["git", "commit", "-m", "deploy: sync sanitized tv_frontend static shell"], cwd=site_dir)
         subprocess.check_call(["git", "push", "--force", remote_url, "HEAD:refs/heads/main"], cwd=site_dir, env=env)
 
 
@@ -87,9 +128,12 @@ def main():
     ap.add_argument("--token-file", default="~/.cache/huggingface/token", help="Path to HF token file")
     args = ap.parse_args()
 
-    run_pre_deploy_guards()
-    with tempfile.TemporaryDirectory() as site_dir:
-        short_sha = assemble_site(site_dir)
+    with tempfile.TemporaryDirectory() as work_tmp:
+        repo_audit = os.path.join(work_tmp, "repo_security_audit.json")
+        site_dir = os.path.join(work_tmp, "site")
+        os.makedirs(site_dir, exist_ok=True)
+        run_pre_deploy_guards(repo_audit)
+        short_sha = assemble_site(site_dir, repo_audit)
         push_to_hf_space(site_dir, space_id=args.space, token_path=args.token_file)
         print("HF_DEPLOY_OK", json.dumps({"space": args.space, "short_sha": short_sha}))
 

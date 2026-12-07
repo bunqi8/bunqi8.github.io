@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run Secret & Zero-Credential Guard
-        run: python3 scripts/secret_guard.py --all
+        run: python3 scripts/secret_guard.py --all --audit-out ./public/repo_security_audit.json
 
       - name: Run Chart-First Performance Guard
         run: python3 scripts/perf_guard.py --all
@@ -133,6 +133,9 @@ jobs:
               json.dump(payload, f, indent=2)
           print("Stamped public/build_info.json:", payload["short_sha"], payload["committed_at"])
           PY
+
+      - name: Scan & Audit Final Public Deploy Folder
+        run: python3 scripts/secret_guard.py --dir ./public --audit-out ./public/security_audit.json --force-rescan
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
