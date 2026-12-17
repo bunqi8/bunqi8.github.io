@@ -37,6 +37,15 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Run Fast Unit Tests & E2E Runner Check
+        run: |
+          if ls tests/*.test.mjs >/dev/null 2>&1; then
+            node --test tests/*.test.mjs
+          fi
+          if [ -f tests/e2e/run.mjs ]; then
+            node tests/e2e/run.mjs --dry-run
+          fi
+
       - name: Run Playwright Cold & Heavy Dead-Tunnel Boot Gate
         run: |
           npm install --prefix /tmp/pw-ci --no-save playwright

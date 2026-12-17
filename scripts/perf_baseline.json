@@ -3,6 +3,8 @@
   "max_file_growth_kb": 15.0,
   "max_total_head_growth_kb": 60.0,
   "total_local_head_kb": 63.78,
+  "max_new_module_lines": 800,
+  "max_new_test_lines": 800,
   "head_scripts": [
     "chart_engine/core.standalone.js",
     "https://bunqi8.github.io/tv-app/app_loader.js"

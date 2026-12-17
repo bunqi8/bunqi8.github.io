@@ -144,6 +144,60 @@ def check_critical_files(repo_root: str, baseline: Dict, staged_only: bool) -> L
     return findings
 
 
+def check_module_sizes(repo_root: str, baseline: Dict, staged_only: bool = False) -> List[str]:
+    findings: List[str] = []
+    max_new = int(baseline.get("max_new_module_lines", 800))
+    max_test = int(baseline.get("max_new_test_lines", max_new))
+    if max_new <= 0 and max_test <= 0:
+        return findings
+    legacy_caps: Dict[str, int] = {
+        str(k): int(v) for k, v in (baseline.get("legacy_monolith_line_caps") or {}).items()
+    }
+    candidates = set()
+    test_exts = (".js", ".mjs", ".py")
+    try:
+        out = subprocess.check_output(["git", "-C", repo_root, "ls-files", "--", "public", "tests"], text=True)
+        for line in out.splitlines():
+            if (line.startswith("public/") and line.endswith(".js")) or (line.startswith("tests/") and line.endswith(test_exts)):
+                candidates.add(line)
+    except Exception:
+        pass
+    if staged_only:
+        try:
+            sout = subprocess.check_output(
+                ["git", "-C", repo_root, "diff", "--cached", "--name-only", "--diff-filter=AM", "--", "public", "tests"],
+                text=True,
+            )
+            for line in sout.splitlines():
+                if (line.startswith("public/") and line.endswith(".js")) or (line.startswith("tests/") and line.endswith(test_exts)):
+                    candidates.add(line)
+        except Exception:
+            pass
+
+    for rel in sorted(candidates):
+        if rel.startswith("public/chart_engine/"):
+            continue
+        full = os.path.join(repo_root, rel)
+        if not os.path.isfile(full):
+            continue
+        try:
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                lines = sum(1 for _ in f)
+        except Exception:
+            continue
+        is_test = rel.startswith("tests/")
+        default_cap = max_test if is_test else max_new
+        if default_cap <= 0:
+            continue
+        cap = legacy_caps.get(rel, default_cap)
+        if lines > cap:
+            label = "modular tests under tests/e2e/specs/ or tests/*.test.mjs" if is_test else "focused modules under public/features/<domain>/"
+            findings.append(
+                f"{rel} is {lines} lines (hard ceiling {cap} lines, target <= 400). Split into {label}."
+            )
+    return findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify chart-first boot budgets and non-blocking guards.")
     parser.add_argument("--staged", action="store_true", help="Inspect staged diff + working-tree <head> budget")
@@ -157,6 +211,7 @@ def main() -> int:
     findings = []
     findings.extend(check_head_scripts_and_budgets(repo_root, baseline))
     findings.extend(check_critical_files(repo_root, baseline, staged_only=args.staged))
+    findings.extend(check_module_sizes(repo_root, baseline, staged_only=args.staged))
 
     if findings:
         print("PERF GUARD BLOCKED OPERATION:", file=sys.stderr)

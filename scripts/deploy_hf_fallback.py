@@ -17,9 +17,23 @@ import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
-CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_security_cache.json")
-DIR_CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_hf_dir_cache.json")
-HISTORY_CACHE_FILE = os.path.join(REPO_ROOT, ".git", "tv_security_history_cache.json")
+
+
+def _resolve_git_common_dir(repo_root):
+    try:
+        out = subprocess.check_output(["git", "-C", repo_root, "rev-parse", "--git-common-dir"], text=True).strip()
+        if out:
+            return os.path.abspath(os.path.join(repo_root, out) if not os.path.isabs(out) else out)
+    except Exception:
+        pass
+    return os.path.join(repo_root, ".git")
+
+
+GIT_COMMON_DIR = _resolve_git_common_dir(REPO_ROOT)
+CACHE_FILE = os.path.join(GIT_COMMON_DIR, "tv_security_cache.json")
+DIR_CACHE_FILE = os.path.join(GIT_COMMON_DIR, "tv_hf_dir_cache.json")
+HISTORY_CACHE_FILE = os.path.join(GIT_COMMON_DIR, "tv_security_history_cache.json")
+sys.path.insert(0, SCRIPT_DIR)
 
 
 def git_out(args, cwd=REPO_ROOT):
@@ -39,8 +53,14 @@ def run_pre_deploy_guards():
 
 
 def assemble_site(site_dir):
+    cur_branch = git_out(["rev-parse", "--abbrev-ref", "HEAD"])
+    main_ref = "HEAD" if cur_branch == "main" else "origin/main"
+    try:
+        git_out(["rev-parse", "--verify", main_ref])
+    except subprocess.CalledProcessError:
+        main_ref = "HEAD"
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.check_call(["git", "worktree", "add", "--detach", tmp, "HEAD"], cwd=REPO_ROOT)
+        subprocess.check_call(["git", "worktree", "add", "--detach", tmp, main_ref], cwd=REPO_ROOT)
         try:
             shutil.copytree(
                 os.path.join(tmp, "public"),
@@ -68,7 +88,7 @@ def assemble_site(site_dir):
         [sys.executable, os.path.join(SCRIPT_DIR, "secret_guard.py"), "--dir", site_dir, "--repo", REPO_ROOT, "--cache", DIR_CACHE_FILE],
         cwd=REPO_ROOT,
     )
-    return git_out(["log", "-1", "--format=%h"])
+    return git_out(["log", "-1", "--format=%h", main_ref])
 
 
 def sync_source_branches_to_hf(remote_url, env):
@@ -112,34 +132,82 @@ def sync_source_branches_to_hf(remote_url, env):
         subprocess.check_call(["git", "push", "--force", remote_url, *refspecs], cwd=REPO_ROOT, env=env)
 
 
+def _clean_git_env(base_env):
+    """Strip parent git hook GIT_* repo overrides so nested `git init` operates strictly in `cwd`."""
+    cleaned = dict(base_env)
+    for k in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_SUPER_PREFIX",
+    ):
+        cleaned.pop(k, None)
+    return cleaned
+
+
+def resolve_hf_token(token_path="~/.cache/huggingface/token"):
+    """Resolve Hugging Face write token across machines without storing secrets in git."""
+    candidates = []
+    if token_path and token_path != "~/.cache/huggingface/token":
+        candidates.append(os.path.expanduser(token_path))
+    env_hf = os.environ.get("HF_TOKEN", "").strip() or os.environ.get("HUGGINGFACE_HUB_TOKEN", "").strip()
+    if env_hf:
+        return env_hf
+    try:
+        from git_credential_env import resolve_tokens
+        toks = resolve_tokens(REPO_ROOT)
+        env_tok = toks.get("HF_TOKEN") or toks.get("HUGGINGFACE_HUB_TOKEN") or ""
+        if env_tok and not env_tok.lower().startswith(("your_", "example")):
+            return env_tok
+    except Exception:
+        pass
+    candidates.append(os.path.expanduser("~/.cache/huggingface/token"))
+    for p in candidates:
+        if os.path.isfile(p):
+            tok = open(p, "r", encoding="utf-8", errors="replace").read().strip()
+            if tok:
+                return tok
+    raise FileNotFoundError(
+        "HF token not found. Add `HF_TOKEN=...` to gitignored `.env` (workspace/repo root) "
+        "or save it to ~/.cache/huggingface/token."
+    )
+
+
 def push_to_hf_space(site_dir, space_id="bunqi8/tv-frontend", token_path="~/.cache/huggingface/token"):
-    tok_file = os.path.expanduser(token_path)
-    if not os.path.isfile(tok_file):
-        raise FileNotFoundError(f"HF token file not found: {tok_file}")
+    tok_value = resolve_hf_token(token_path)
     user = space_id.split("/")[0]
     remote_url = f"https://huggingface.co/spaces/{space_id}"
 
     with tempfile.TemporaryDirectory() as helper_dir:
+        tok_tmp = os.path.join(helper_dir, ".hf_tok")
+        with open(tok_tmp, "w", encoding="utf-8") as tf:
+            tf.write(tok_value)
+        os.chmod(tok_tmp, stat.S_IRUSR | stat.S_IWUSR)
+
         askpass = os.path.join(helper_dir, "askpass.sh")
         with open(askpass, "w", encoding="utf-8") as af:
             af.write(
                 "#!/bin/sh\n"
                 "case \"$1\" in\n"
                 f"  *Username*) printf '%s' '{user}' ;;\n"
-                f"  *) cat '{tok_file}' | tr -d '\\r\\n' ;;\n"
+                f"  *) cat '{tok_tmp}' | tr -d '\\r\\n' ;;\n"
                 "esac\n"
             )
         os.chmod(askpass, stat.S_IRWXU)
 
-        env = os.environ.copy()
+        env = _clean_git_env(os.environ)
         env["GIT_ASKPASS"] = askpass
         env["GIT_TERMINAL_PROMPT"] = "0"
 
-        subprocess.check_call(["git", "init", "-b", "main"], cwd=site_dir)
-        subprocess.check_call(["git", "config", "user.name", user], cwd=site_dir)
-        subprocess.check_call(["git", "config", "user.email", f"{user}@users.noreply.huggingface.co"], cwd=site_dir)
-        subprocess.check_call(["git", "add", "-A"], cwd=site_dir)
-        subprocess.check_call(["git", "commit", "-m", "deploy: sync sanitized tv_frontend static shell"], cwd=site_dir)
+        subprocess.check_call(["git", "init", "-b", "main"], cwd=site_dir, env=env)
+        subprocess.check_call(["git", "config", "user.name", user], cwd=site_dir, env=env)
+        subprocess.check_call(["git", "config", "user.email", f"{user}@users.noreply.huggingface.co"], cwd=site_dir, env=env)
+        subprocess.check_call(["git", "add", "-A"], cwd=site_dir, env=env)
+        subprocess.check_call(["git", "commit", "-m", "deploy: sync sanitized tv_frontend static shell"], cwd=site_dir, env=env)
         subprocess.check_call(["git", "push", "--force", remote_url, "HEAD:refs/heads/main"], cwd=site_dir, env=env)
         sync_source_branches_to_hf(remote_url, env)
 
